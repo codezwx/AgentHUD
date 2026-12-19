@@ -165,6 +165,11 @@ fn is_symlink_md(md: &std::fs::Metadata) -> bool {
 ///
 /// 外部引用（包外路径）不在本函数职责内——适配器只报告不递归（契约 §3.5）。
 pub fn read_file_safely(root: &Path, rel: &str) -> Result<Vec<u8>, AssetError> {
+    read_file_bounded(root, rel, u64::MAX)
+}
+
+pub(super) fn read_file_bounded(root: &Path, rel: &str, limit: u64) -> Result<Vec<u8>, AssetError> {
+    use std::io::Read;
     validate_relative_path(rel)?;
     let mut cur = root.to_path_buf();
     let segs: Vec<&str> = rel.split('/').collect();
@@ -198,7 +203,20 @@ pub fn read_file_safely(root: &Path, rel: &str) -> Result<Vec<u8>, AssetError> {
     if !md.is_file() {
         return Err(AssetError::io(format!("{rel} 不是普通文件")));
     }
-    std::fs::read(&cur).map_err(|e| AssetError::io(format!("读取 {rel} 失败: {e}")))
+    let too_large = || AssetError::payload_too_large(format!("文件 {rel} 超过可用上限 {limit} 字节"));
+    if md.len() > limit {
+        return Err(too_large());
+    }
+    // 元数据检查后文件仍可能增长，实际读取也限制为剩余额度加一字节。
+    let file = std::fs::File::open(&cur)
+        .map_err(|e| AssetError::io(format!("读取 {rel} 失败: {e}")))?;
+    let mut bytes = Vec::with_capacity(md.len().min(8 * 1024 * 1024) as usize);
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
+        .map_err(|e| AssetError::io(format!("读取 {rel} 失败: {e}")))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
 }
 
 // ============================================================

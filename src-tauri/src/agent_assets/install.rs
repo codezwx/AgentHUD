@@ -592,7 +592,15 @@ pub fn install_bundle(
     project_root: Option<&Path>,
     overwrite: bool,
 ) -> Result<InstallResult, AssetError> {
-    let parsed = bundle::parse_bundle(bundle)?;
+    install_verified(bundle::parse_bundle(bundle)?, target_scope, project_root, overwrite)
+}
+
+pub(super) fn install_verified(
+    parsed: ParsedBundle,
+    target_scope: Scope,
+    project_root: Option<&Path>,
+    overwrite: bool,
+) -> Result<InstallResult, AssetError> {
     let m = &parsed.manifest;
     ensure_verified(
         &m.tool,
@@ -694,12 +702,7 @@ pub(crate) fn install_parsed_with_target(
                 .ok_or_else(|| AssetError::validation("目标文件缺少文件名"))?;
             let staged = staging.join(file_name);
             let (_, bytes) = &parsed.files[0];
-            let executable = m
-                .files
-                .iter()
-                .find(|f| f.path == parsed.files[0].0)
-                .map(|f| f.executable)
-                .unwrap_or(false);
+            let executable = m.files[0].executable;
             if let Err(e) = write_file(&staged, bytes, executable) {
                 let _ = std::fs::remove_dir_all(&staging);
                 return Err(e);
@@ -707,14 +710,9 @@ pub(crate) fn install_parsed_with_target(
             Some(staged)
         }
         PutTarget::Dir { .. } => {
-            for (rel, bytes) in &parsed.files {
+            for ((rel, bytes), file) in parsed.files.iter().zip(&m.files) {
                 let dest = staging.join(rel);
-                let executable = m
-                    .files
-                    .iter()
-                    .find(|f| f.path == *rel)
-                    .map(|f| f.executable)
-                    .unwrap_or(false);
+                let executable = file.executable;
                 if let Err(e) = write_file(&dest, bytes, executable) {
                     let _ = std::fs::remove_dir_all(&staging);
                     return Err(e);
@@ -799,7 +797,14 @@ pub fn export_bundle(
     dest_dir: &Path,
     overwrite: bool,
 ) -> Result<DiskExportResult, AssetError> {
-    let parsed = bundle::parse_bundle(bundle)?;
+    export_verified(bundle::parse_bundle(bundle)?, dest_dir, overwrite)
+}
+
+pub(super) fn export_verified(
+    parsed: ParsedBundle,
+    dest_dir: &Path,
+    overwrite: bool,
+) -> Result<DiskExportResult, AssetError> {
     let m = &parsed.manifest;
     ensure_verified(
         &m.tool,
@@ -867,14 +872,9 @@ pub fn export_bundle(
     let staging = unique_staging_dir(&dest_dir, "exp");
     std::fs::create_dir(&staging)
         .map_err(|e| AssetError::io(format!("创建暂存目录 {} 失败: {e}", staging.display())))?;
-    for (rel, bytes) in &parsed.files {
+    for ((rel, bytes), file) in parsed.files.iter().zip(&m.files) {
         let dest = staging.join(rel);
-        let executable = m
-            .files
-            .iter()
-            .find(|f| f.path == *rel)
-            .map(|f| f.executable)
-            .unwrap_or(false);
+        let executable = file.executable;
         if let Err(e) = write_file(&dest, bytes, executable) {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(e);

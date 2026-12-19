@@ -147,14 +147,13 @@ pub struct ParsedBundle {
 // ===== 指纹（契约 §3.3）=====
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    let out = h.finalize();
-    let mut s = String::with_capacity(64);
-    for b in out {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn hash_entry(hash: &mut Sha256, path: &str, bytes: &[u8]) {
+    hash.update(path.as_bytes());
+    hash.update([0u8]);
+    hash.update(bytes);
 }
 
 /// 清单规范 JSON：紧凑分隔符、键按字典序（serde_json 默认 BTreeMap）、files 需
@@ -185,16 +184,9 @@ pub fn bundle_digest(files: &[(String, Vec<u8>)]) -> String {
     sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let mut h = Sha256::new();
     for (path, content) in sorted {
-        h.update(path.as_bytes());
-        h.update([0u8]);
-        h.update(content);
+        hash_entry(&mut h, path, content);
     }
-    let out = h.finalize();
-    let mut s = String::with_capacity(64);
-    for b in out {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+    format!("{:x}", h.finalize())
 }
 
 // ===== 打包（磁盘 → 信封）=====
@@ -259,9 +251,17 @@ pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, Ass
         )));
     }
 
-    let mut collected: Vec<(String, Vec<u8>, bool, bool)> = Vec::with_capacity(paths.len());
-    for pf in &plan.files {
-        let bytes = crate::agent_assets::safety::read_file_safely(root, &pf.path)?;
+    let mut ordered: Vec<_> = plan.files.iter().collect();
+    ordered.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let mut remaining = MAX_BUNDLE_BYTES;
+    let mut files = Vec::with_capacity(ordered.len());
+    let mut contents = Vec::with_capacity(ordered.len());
+    let mut hash = Sha256::new();
+    for pf in ordered {
+        let bytes = crate::agent_assets::safety::read_file_bounded(
+            root, &pf.path, remaining.min(MAX_FILE_BYTES),
+        )?;
+        remaining -= bytes.len() as u64;
         // 可执行：适配器声明或文件系统实检取或；二进制：声明或内容嗅探
         let exec = pf.executable || {
             let md = std::fs::metadata(root.join(&pf.path))
@@ -269,9 +269,11 @@ pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, Ass
             detect_executable(&pf.path, &md)
         };
         let binary = pf.binary || sniff_binary(&bytes);
-        collected.push((pf.path.clone(), bytes, exec, binary));
+        let (file, content) = encode_entry(&mut hash, &pf.path, &bytes, exec, binary);
+        files.push(file);
+        contents.push(content);
     }
-    assemble_bundle(plan, collected)
+    Ok(finish_bundle(plan, files, contents, hash))
 }
 
 /// 按导出计划打包（统一入口）：普通资源从磁盘收集；`jsonc-inline` 使用
@@ -281,69 +283,48 @@ pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, Ass
 /// `ExportPlan` wire 形状；打包仍走同一套路径安全检查与指纹计算。
 pub fn pack_plan(plan: &ExportPlan) -> Result<AssetBundle, AssetError> {
     if let Some(fragment) = &plan.inline_fragment {
-        let path = plan.entry_path.clone();
-        return assemble_bundle(
-            plan,
-            vec![(path, fragment.as_bytes().to_vec(), false, false)],
+        if fragment.len() as u64 > MAX_FILE_BYTES {
+            return Err(AssetError::payload_too_large("内联片段超过单文件上限"));
+        }
+        crate::agent_assets::safety::validate_relative_path(&plan.entry_path)?;
+        let mut hash = Sha256::new();
+        let (file, content) = encode_entry(
+            &mut hash, &plan.entry_path, fragment.as_bytes(), false, false,
         );
+        return Ok(finish_bundle(plan, vec![file], vec![content], hash));
     }
     pack_from_disk(Path::new(&plan.source_root), plan)
 }
 
-/// 把已收集的内容组装成信封：路径安全、大小限制、排序、哈希与 base64。
-fn assemble_bundle(
+// 调用方按路径升序传入，每次只保留当前文件的原始字节。
+fn encode_entry(
+    hash: &mut Sha256,
+    path: &str,
+    bytes: &[u8],
+    executable: bool,
+    binary: bool,
+) -> (ManifestFile, FileContent) {
+    hash_entry(hash, path, bytes);
+    let file = ManifestFile {
+        path: path.to_owned(),
+        size: bytes.len() as u64,
+        sha256: sha256_hex(bytes),
+        executable,
+        binary,
+    };
+    let content = FileContent {
+        path: path.to_owned(),
+        content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+    };
+    (file, content)
+}
+
+fn finish_bundle(
     plan: &ExportPlan,
-    mut collected: Vec<(String, Vec<u8>, bool, bool)>,
-) -> Result<AssetBundle, AssetError> {
-    if collected.is_empty() {
-        return Err(AssetError::validation("导出计划没有文件条目"));
-    }
-    if collected.len() > MAX_ENTRIES {
-        return Err(AssetError::too_many_entries(format!(
-            "文件条目 {} 超过上限 {MAX_ENTRIES}",
-            collected.len()
-        )));
-    }
-    let paths: Vec<String> = collected.iter().map(|(p, _, _, _)| p.clone()).collect();
-    for p in &paths {
-        crate::agent_assets::safety::validate_relative_path(p)?;
-    }
-    crate::agent_assets::safety::check_case_collisions(&paths)?;
-    if !paths.iter().any(|p| p == &plan.entry_path) {
-        return Err(AssetError::validation(format!(
-            "入口文件 {} 不在文件清单内",
-            plan.entry_path
-        )));
-    }
-    let mut total: u64 = 0;
-    for (path, bytes, _, _) in &collected {
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err(AssetError::payload_too_large(format!(
-                "文件 {path} 为 {} 字节，超过单文件上限 {MAX_FILE_BYTES}",
-                bytes.len()
-            )));
-        }
-        total += bytes.len() as u64;
-        if total > MAX_BUNDLE_BYTES {
-            return Err(AssetError::payload_too_large(format!(
-                "资源包总大小超过上限 {MAX_BUNDLE_BYTES} 字节"
-            )));
-        }
-    }
-
-    // 清单条目按 path 的 UTF-8 字节序升序（契约 §3.2/§3.3）
-    collected.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-
-    let files: Vec<ManifestFile> = collected
-        .iter()
-        .map(|(path, bytes, exec, binary)| ManifestFile {
-            path: path.clone(),
-            size: bytes.len() as u64,
-            sha256: sha256_hex(bytes),
-            executable: *exec,
-            binary: *binary,
-        })
-        .collect();
+    files: Vec<ManifestFile>,
+    contents: Vec<FileContent>,
+    hash: Sha256,
+) -> AssetBundle {
     let manifest = AssetManifest {
         schema_version: SCHEMA_VERSION,
         tool: plan.tool.clone(),
@@ -362,23 +343,13 @@ fn assemble_bundle(
         files,
     };
     let manifest_sha256 = manifest_digest(&manifest);
-    let raw_files: Vec<(String, Vec<u8>)> =
-        collected.into_iter().map(|(p, b, _, _)| (p, b)).collect();
-    let bundle_sha256 = bundle_digest(&raw_files);
-    let contents = raw_files
-        .into_iter()
-        .map(|(path, bytes)| FileContent {
-            path,
-            content_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-        })
-        .collect();
-    Ok(AssetBundle {
+    AssetBundle {
         manifest,
         manifest_sha256,
-        bundle_sha256,
+        bundle_sha256: format!("{:x}", hash.finalize()),
         contents,
         raw_manifest: None,
-    })
+    }
 }
 
 // ===== 解析与复验（下载/安装前强制走）=====
@@ -390,6 +361,21 @@ fn assemble_bundle(
 /// 调用方是下载/预览/安装链路；命令层刻意不在下载时强制复验——下载只要
 /// 信封可反序列化即返回，复验留给预览/安装动作，避免双倍解码大包。
 pub fn parse_bundle(envelope: &AssetBundle) -> Result<ParsedBundle, AssetError> {
+    validate_envelope(envelope)?;
+    decode_contents(
+        envelope.manifest.clone(),
+        envelope.contents.iter().cloned(),
+        &envelope.bundle_sha256,
+    )
+}
+
+/// 安装和导出直接接管 IPC 信封，解码时复用各文件的字符串缓冲区。
+pub(super) fn parse_owned(envelope: AssetBundle) -> Result<ParsedBundle, AssetError> {
+    validate_envelope(&envelope)?;
+    decode_contents(envelope.manifest, envelope.contents.into_iter(), &envelope.bundle_sha256)
+}
+
+fn validate_envelope(envelope: &AssetBundle) -> Result<(), AssetError> {
     let m = &envelope.manifest;
     if m.schema_version != SCHEMA_VERSION {
         return Err(AssetError::bundle_invalid(format!(
@@ -437,7 +423,6 @@ pub fn parse_bundle(envelope: &AssetBundle) -> Result<ParsedBundle, AssetError> 
             m.files.len()
         )));
     }
-    let mut decoded: Vec<(String, Vec<u8>)> = Vec::with_capacity(m.files.len());
     let mut total: u64 = 0;
     for (f, c) in m.files.iter().zip(envelope.contents.iter()) {
         if f.path != c.path {
@@ -446,35 +431,16 @@ pub fn parse_bundle(envelope: &AssetBundle) -> Result<ParsedBundle, AssetError> 
                 c.path, f.path
             )));
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(c.content_base64.as_bytes())
-            .map_err(|e| AssetError::bundle_invalid(format!("{} base64 解码失败: {e}", f.path)))?;
-        if bytes.len() as u64 != f.size {
-            return Err(AssetError::bundle_invalid(format!(
-                "{} 大小不符：清单 {}，实际 {}",
-                f.path,
-                f.size,
-                bytes.len()
-            )));
+        if f.size > MAX_FILE_BYTES {
+            return Err(AssetError::payload_too_large(format!("文件 {} 超过单文件上限", f.path)));
         }
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err(AssetError::payload_too_large(format!(
-                "文件 {} 超过单文件上限",
-                f.path
-            )));
-        }
-        total += bytes.len() as u64;
+        total += f.size;
         if total > MAX_BUNDLE_BYTES {
             return Err(AssetError::payload_too_large("资源包总大小超过上限"));
         }
-        let actual = sha256_hex(&bytes);
-        if actual != f.sha256 {
-            return Err(AssetError::bundle_invalid(format!(
-                "{} 指纹不符：清单 {}，实际 {actual}",
-                f.path, f.sha256
-            )));
+        if c.content_base64.len() as u64 != f.size.div_ceil(3) * 4 {
+            return Err(AssetError::bundle_invalid(format!("{} 编码长度与清单不符", f.path)));
         }
-        decoded.push((f.path.clone(), bytes));
     }
     // 信封级指纹复验：解析侧对收到的原始 manifest JSON 计算（未知字段与
     // 缺省可选字段不受结构体默认值影响）；pack 自建信封按结构体序列化。
@@ -488,17 +454,54 @@ pub fn parse_bundle(envelope: &AssetBundle) -> Result<ParsedBundle, AssetError> 
             envelope.manifest_sha256
         )));
     }
-    let b_digest = bundle_digest(&decoded);
-    if b_digest != envelope.bundle_sha256 {
+    Ok(())
+}
+
+fn decode_contents(
+    manifest: AssetManifest,
+    contents: impl Iterator<Item = FileContent>,
+    expected: &str,
+) -> Result<ParsedBundle, AssetError> {
+    const BLOCK: usize = 64 * 1024;
+    let mut scratch = vec![0u8; BLOCK / 4 * 3];
+    let mut files = Vec::with_capacity(manifest.files.len());
+    let mut hash = Sha256::new();
+    for (file, content) in manifest.files.iter().zip(contents) {
+        let mut bytes = content.content_base64.into_bytes();
+        let mut written = 0;
+        // 每 4 字符最多产生 3 字节，写回位置永远不会覆盖下一块的输入。
+        for start in (0..bytes.len()).step_by(BLOCK) {
+            let end = (start + BLOCK).min(bytes.len());
+            let input = &bytes[start..end];
+            if end != bytes.len() && input.contains(&b'=') {
+                return Err(AssetError::bundle_invalid("base64 中间块含填充字符"));
+            }
+            let n = base64::engine::general_purpose::STANDARD
+                .decode_slice(input, &mut scratch)
+                .map_err(|e| AssetError::bundle_invalid(format!("{} base64 解码失败: {e}", file.path)))?;
+            bytes[written..written + n].copy_from_slice(&scratch[..n]);
+            written += n;
+        }
+        if written as u64 != file.size {
+            return Err(AssetError::bundle_invalid(format!("{} 大小不符", file.path)));
+        }
+        bytes.truncate(written);
+        let actual = sha256_hex(&bytes);
+        if actual != file.sha256 {
+            return Err(AssetError::bundle_invalid(format!(
+                "{} 指纹不符：清单 {}，实际 {actual}", file.path, file.sha256
+            )));
+        }
+        hash_entry(&mut hash, &file.path, &bytes);
+        files.push((content.path, bytes));
+    }
+    let actual = format!("{:x}", hash.finalize());
+    if actual != expected {
         return Err(AssetError::bundle_invalid(format!(
-            "bundle_sha256 不符：信封 {}，复验 {b_digest}",
-            envelope.bundle_sha256
+            "bundle_sha256 不符：信封 {expected}，复验 {actual}"
         )));
     }
-    Ok(ParsedBundle {
-        manifest: m.clone(),
-        files: decoded,
-    })
+    Ok(ParsedBundle { manifest, files })
 }
 
 // ============================================================
@@ -650,6 +653,40 @@ mod tests {
         let parsed = parse_bundle(&envelope).unwrap();
         assert_eq!(parsed.files.len(), 4);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn owned_decode_reuses_buffers_and_checks_padding() {
+        let root = crate::agent_assets::tests_support::temp_root("owned-chunks");
+        std::fs::create_dir_all(&root).unwrap();
+        let plan = plan_for(&["x.md"], "x.md", AssetKind::Agent, "x");
+        for n in [0, 1, 2, 49_151, 49_152, 49_153, 98_305] {
+            let original = vec![0x9b; n];
+            std::fs::write(root.join("x.md"), &original).unwrap();
+            let envelope = pack_from_disk(&root, &plan).unwrap();
+            let input = envelope.contents[0].content_base64.as_ptr();
+            let parsed = parse_owned(envelope).unwrap();
+            assert_eq!(parsed.files[0].1, original);
+            assert_eq!(parsed.files[0].1.as_ptr(), input);
+        }
+        let mut broken = pack_from_disk(&root, &plan).unwrap();
+        broken.contents[0].content_base64.replace_range(65535..65536, "=");
+        assert!(parse_owned(broken).unwrap_err().message.contains("填充"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn limits_are_checked_before_decoding_or_reading_large_files() {
+        let root = crate::agent_assets::tests_support::temp_root("bundle-limits");
+        std::fs::create_dir_all(&root).unwrap();
+        let plan = plan_for(&["x.md"], "x.md", AssetKind::Agent, "x");
+        std::fs::write(root.join("x.md"), b"x").unwrap();
+        let mut envelope = pack_from_disk(&root, &plan).unwrap();
+        envelope.manifest.files[0].size = u64::MAX;
+        assert_eq!(parse_owned(envelope).unwrap_err().code(), "PAYLOAD_TOO_LARGE");
+        std::fs::File::create(root.join("x.md")).unwrap().set_len(MAX_FILE_BYTES + 1).unwrap();
+        assert_eq!(pack_from_disk(&root, &plan).unwrap_err().code(), "PAYLOAD_TOO_LARGE");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

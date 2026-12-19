@@ -476,7 +476,7 @@ pub async fn agent_assets_export_to_disk(
     overwrite: bool,
 ) -> Result<DiskExportResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
-        install::export_bundle(&bundle, std::path::Path::new(&dest_dir), overwrite)
+        install::export_verified(bundle::parse_owned(bundle)?, std::path::Path::new(&dest_dir), overwrite)
     })
     .await
     .map_err(join_error)?
@@ -492,8 +492,8 @@ pub async fn agent_assets_install(
     overwrite: bool,
 ) -> Result<InstallResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
-        install::install_bundle(
-            &bundle,
+        install::install_verified(
+            bundle::parse_owned(bundle)?,
             target_scope,
             project_root.as_deref().map(std::path::Path::new),
             overwrite,
