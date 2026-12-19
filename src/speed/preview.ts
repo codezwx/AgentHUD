@@ -3,7 +3,8 @@
  * 生产窗口不会走这里：Tauri 环境 IS_TAURI=true，全部数据经 Rust 真实命令。
  *
  * URL 参数（验证用）：
- *   mode=dashboard|character       初始模式
+ *   mode=dashboard|character|race  初始模式（支持全部 HUD_MODES）
+ *   cast=solo|all                  单模型 / 全角色阵容
  *   pack=gpt|<packId>|auto         固定角色包（auto = 自动跟随最快模型）
  *   pose=idle|cruise|boost|...     强制姿势（验证本地 rig 各档位）
  *   state=live|idle|mixed          速度数据形态
@@ -12,6 +13,8 @@
  *   freeze=<ms>                    冻结动画时钟（确定性多帧截图；缺省按真实时钟播放）
  *   packs=0                        不加载本地角色包（验证空库）
  */
+import { VENDORS } from "./vendors";
+import { HUD_MODES } from "./types";
 import type {
   CharacterSourceAdapter,
   SpeedCharacterPack,
@@ -31,7 +34,7 @@ export function previewParams(): URLSearchParams {
 
 export function createPreviewConfig(): SpeedHudConfig {
   const q = previewParams();
-  const mode = q.get("mode") === "character" ? "character" : "dashboard";
+  const mode = HUD_MODES.find(m => m === q.get("mode")) ?? "dashboard";
   const pack = q.get("pack");
   const pin = pack && pack !== "auto" ? pack : null;
   return {
@@ -61,11 +64,14 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
   const t0 = nowMs;
   const tpsRaw = q.get("tps");
   const scaleParam = tpsRaw != null && tpsRaw !== "" ? Number(tpsRaw) : NaN;
-  const rawTotal = DEMO_MODELS.reduce((a, m) => a + m.tps, 0);
+  // Preview-only cast sheet for visual regression checks of every builtin vendor.
+  const solo = q.get("cast")==="solo";
+  const demo = solo ? [DEMO_MODELS[1]] : q.get("cast")==="all" ? VENDORS.map((v,i)=>({...DEMO_MODELS[1],source:v.id,provider:v.id,modelId:v.packId,tps:90-i*3,measuredTps:90-i*3,sessions:1,streams:1})) : DEMO_MODELS;
+  const rawTotal = demo.reduce((a, m) => a + m.tps, 0);
   const scale = Number.isFinite(scaleParam) && scaleParam >= 0 ? scaleParam / rawTotal : 1;
   const models: SpeedHudModel[] = idle
     ? []
-    : DEMO_MODELS.map((m, i) => ({
+    : demo.map((m, i) => ({
         ...m,
         tps: m.tps * scale,
         measuredTps: m.measuredTps * scale,
@@ -90,17 +96,20 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
   }
   const reset = t0 + 2 * 3600_000 + 32 * 60_000;
   return {
+    actions: idle || solo || q.get("cast")==="all" ? [] : [{source:"codex",model:"gpt-6.3-astra",kind:"edit",at:t0},{source:"claude",model:"claude-opus-4-5",kind:"read",at:t0}],
     ts: t0,
     network:q.has("network") ? { status:q.get("network") || "ws", devices:[
-      {id:"desktop",name:"Desktop",local:true,estimated:false,included:true,tps:totalTps*.4},
-      {id:"laptop",name:"Laptop",local:false,estimated:true,included:true,tps:totalTps*.6},
+      {id:"desktop",name:"Desktop",local:true,estimated:false,included:true,tps:solo?totalTps:totalTps*.4,
+        models:solo?models:models.slice(1).map(m=>({...m,tps:m.tps*totalTps*.4/(totalTps-models[0].tps||1)}))},
+      {id:"laptop",name:"Laptop",local:false,estimated:!solo,included:true,tps:solo?0:totalTps*.6,
+        models:solo?[]:models.slice(0,1).map(m=>({...m,tps:totalTps*.6}))},
     ]} : null,
     windowMs: 3000,
     totalTps,
     outputUsdPerSec: idle ? null : totalTps * 0.000012,
     estimated,
-    activeStreams: idle ? 0 : 8,
-    activeSessions: idle ? 0 : 5,
+    activeStreams: idle ? 0 : demo.reduce((a,m)=>a+m.streams,0),
+    activeSessions: idle ? 0 : demo.length,
     models,
     performance: {
       ttftAvgMs: idle ? null : 612,

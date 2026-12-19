@@ -1,0 +1,163 @@
+.live-office .room {
+  isolation: isolate;
+  background: linear-gradient(#263e56, #212741 79%, #121522);
+}
+.live-office .room:before {
+  background-size:
+    100% 100%,
+    100% 74%;
+  background-position: top;
+  mask-image: linear-gradient(black 58%, transparent 74%);
+  z-index: -1;
+}
+.live-office .room.night:before {
+  filter: brightness(0.96);
+}
+.live-office .room:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse at 50% 75%, #41789944, transparent 64%),
+    linear-gradient(transparent 75%, #0c0c1b77);
+}
+.live-office .desks {
+  inset: 177px 24px 2px;
+  column-gap: 8px;
+  grid-template-columns: repeat(3, 190px);
+  grid-template-rows: repeat(2, 161px);
+}
+.live-office .desk {
+  z-index: 286;
+}
+.live-office .desk:nth-of-type(n + 4) {
+  z-index: 447;
+}
+.live-office .desk-top {
+  width: 153px;
+  bottom: 33px;
+  height: 25px;
+}
+.live-office .desk-top:before {
+  left: 33px;
+  width: 55px;
+  height: 10px;
+}
+.live-office .desk .computer {
+  width: 57px;
+  height: 44px;
+}
+.live-office .computer b {
+  inset: 12px 18px;
+}
+.live-office .desk .nameplate {
+  width: 146px;
+  bottom: 1px;
+  height: 26px;
+  gap: 5px;
+  font-size: 13px;
+}
+.live-office .desk[data-motion="moving"] .nameplate em {
+  color: #ffe3b4;
+}
+.live-office .desk[data-motion="moving"] .computer {
+  filter: brightness(0.82);
+}
+.live-office .office-mail {
+  z-index: 601;
+}
+.live-office .desk .office-sign {
+  top: 11px;
+}
+.live-office .desk .office-sign.left {
+  left: 9px;
+}
+.live-office .office-actions button {
+  font-size: 13px;
+  padding: 5px 8px;
+}
+.interior {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+}
+
+.studio-entry {
+  position: absolute;
+  left: 3.6%;
+  top: 14%;
+  width: 11%;
+  height: 23%;
+  background: linear-gradient(#46557e, #fbb679);
+  box-shadow:
+    inset 0 0 8px #432132,
+    0 0 14px #ffce8466;
+  clip-path: inset(0 50%);
+  transition: clip-path 0.46s ease;
+}
+.studio-entry[data-open="true"] {
+  clip-path: inset(0 0);
+}
+.studio-brew {
+  position: absolute;
+  left: 93%;
+  top: 24%;
+  width: 4px;
+  height: 17px;
+  background: #ffebcd;
+  filter: blur(2px);
+  border-radius: 50%;
+  animation: steam 2s ease-out infinite;
+}
+.studio-brew[data-brewing="true"] {
+  width: 9px;
+  animation-duration: 1.25s;
+}
+@keyframes steam {
+  0% {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  30% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate(4px, -12px);
+    opacity: 0;
+  }
+}
+.live-office .room:before,
+.live-office .room:after,
+.live-office .interior {
+  transition: filter 1.5s;
+}
+.live-office .room[data-vacant="true"]:before,
+.live-office .room[data-vacant="true"]:after {
+  filter: brightness(0.68) saturate(0.87);
+}
+.live-office .room[data-vacant="true"] .interior {
+  filter: brightness(0.77);
+}
+.live-office .desk:enabled .computer b {
+  animation: office-light 3.2s var(--lag) ease-in-out infinite;
+}
+@keyframes office-light {
+  50% {
+    opacity: 0.46;
+  }
+}
+.live-office .studio-entry[data-open="true"] {
+  box-shadow: 0 4px 12px #ffbc7199;
+}
+.live-office .desk .desk-top:after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  top: 3px;
+  left: 38px;
+  width: 47px;
+  height: 8px;
+  background: repeating-linear-gradient(90deg, #a69eac 0 4px, transparent 4px 6px);
+  opacity: 0.8;
+}

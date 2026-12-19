@@ -291,6 +291,16 @@ struct Reply {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RoomModel {
+    source: String,
+    model_id: String,
+    streams: usize,
+    tps: f64,
+    estimated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Device {
     id: String,
     name: String,
@@ -298,6 +308,8 @@ pub(super) struct Device {
     tps: f64,
     estimated: bool,
     included: bool,
+    // UI only. Never expose request/session keys, accounts or per-request parts.
+    models: Vec<RoomModel>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -389,6 +401,10 @@ fn combine(
             cfg.speed_scope == "all" || cfg.speed_devices.iter().any(|d| d == id)
         }
     };
+    if !included(&owner.id) {
+        s.actions.clear();
+        s.delegations.clear();
+    }
     let mut frames = vec![(owner.id.as_str(), owner.name.as_str(), true, &local)];
     seen.insert(owner.id.as_str());
     if !fallback {
@@ -413,6 +429,15 @@ fn combine(
             tps: frame.tps(),
             estimated: frame.models.iter().any(|m| m.estimated > 0.),
             included,
+            models: frame.models.iter()
+                .filter(|m| included && (m.measured + m.estimated > 0. || m.streams > 0))
+                .map(|m| RoomModel {
+                    source: m.source.clone(),
+                    model_id: m.model_id.clone(),
+                    streams: m.streams,
+                    tps: m.measured + m.estimated,
+                    estimated: m.estimated > 0.,
+                }).collect(),
         });
         if !included {
             return;
@@ -789,6 +814,8 @@ mod tests {
 
     fn local() -> SpeedHudSnapshot {
         SpeedHudSnapshot {
+            actions: vec![],
+            delegations: vec![],
             activity: Default::default(),
             ts: 999,
             window_ms: 3000,
@@ -855,6 +882,27 @@ mod tests {
     }
 
     #[test]
+    fn actions_stay_local_and_follow_device_selection() {
+        let mut s=local();
+        s.actions.push(super::super::activity::Action{source:"codex".into(),model:"gpt".into(),kind:"local_action",at:1});
+        s.delegations.push(super::super::activity::Delegation {
+            source: "codex".into(), model: "gpt".into(), target: Some("private_child".into()), at: 1,
+        });
+        let wire=message(&device(),"run",1,Some(&Frame::local(&s)));
+        assert!(!wire.contains("private_child"));
+        assert!(!wire.contains("local_action"));
+        let cfg=SpeedHudConfig{speed_scope:"selected".into(),speed_devices:vec!["b".into()],..Default::default()};
+        combine(&mut s,&cfg,&device(),&[remote("b")],0,"ws");
+        assert!(s.actions.is_empty());
+        assert!(s.delegations.is_empty());
+        let devices = &s.network.as_ref().unwrap().devices;
+        assert!(devices[0].models.is_empty());
+        assert_eq!(devices[1].models[0].tps, 120.);
+        assert!(devices[1].models[0].estimated);
+        assert!(!serde_json::to_string(devices).unwrap().contains("private account"));
+    }
+
+    #[test]
     fn distinct_devices_once_and_no_feedback() {
         let original = local();
         let mut s = original.clone();
@@ -876,7 +924,10 @@ mod tests {
         assert_eq!(s.performance.ttft_avg_ms, Some(250.));
         assert_eq!(s.performance.ttft_min_ms, Some(100.));
         assert!(s.estimated);
-        assert_eq!(s.network.unwrap().devices.len(), 2);
+        let devices = s.network.unwrap().devices;
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].models[0].tps, 85.);
+        assert_eq!(devices[1].models[0].tps, 120.);
         let wire = message(&device(), "run", 1, Some(&Frame::local(&original)));
         assert!(!wire.contains("private") && !wire.contains("secret") && !wire.contains("quota"));
         assert_eq!(Frame::local(&original).tps(), 85.);

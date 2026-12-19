@@ -1,0 +1,377 @@
+.desk .chibi {
+  overflow: visible;
+  bottom: 54px;
+  z-index: 2;
+}
+.chibi .head {
+  transform-origin: 58px 84px;
+  animation: office-nod 3.8s ease-in-out infinite var(--lag, 0s);
+}
+.chibi .eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: office-blink 4.6s ease-in-out infinite var(--lag, 0s);
+}
+.chibi .sleeve {
+  d: path("M34 97 Q21 107 42 109");
+}
+.chibi .arm {
+  transform-origin: 34px 97px;
+}
+.chibi.pose-work .arm {
+  animation: office-type var(--pace, 0.33s) ease-in-out infinite alternate;
+}
+.chibi.pose-work .arm1 {
+  animation-direction: alternate-reverse;
+}
+.chibi .mug {
+  transform: translate(17px, 99px);
+}
+.chibi .steam {
+  animation: office-steam 2.5s ease-out infinite var(--lag, 0s);
+}
+.crew .mug {
+  display: none;
+}
+@keyframes office-nod {
+  50% {
+    transform: rotate(2deg) translateY(2px);
+  }
+}
+@keyframes office-blink {
+  0%,
+  91%,
+  96%,
+  100% {
+    transform: scaleY(1);
+  }
+  93% {
+    transform: scaleY(0.06);
+  }
+}
+@keyframes office-type {
+  to {
+    transform: rotate(-18deg);
+  }
+}
+@keyframes office-steam {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.65;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(3px, -10px);
+  }
+}
+
+.chibi.pose-coffee .mug {
+  animation: sip 4.2s ease-in-out both;
+}
+.chibi.pose-coffee .arm0 .sleeve {
+  animation: reach 4.2s ease-in-out both;
+}
+.chibi.pose-coffee .head {
+  animation: sip-head 4.2s ease-in-out both;
+}
+.chibi.pose-coffee .steam {
+  opacity: 0;
+  animation: none;
+}
+@keyframes sip {
+  0%,
+  18%,
+  87%,
+  100% {
+    transform: translate(17px, 99px);
+  }
+  40%,
+  68% {
+    transform: translate(53px, 78px) rotate(10deg);
+  }
+  54% {
+    transform: translate(54px, 75px) rotate(21deg);
+  }
+}
+@keyframes reach {
+  0%,
+  100% {
+    d: path("M34 97 Q21 107 42 109");
+  }
+  18%,
+  87% {
+    d: path("M34 97 Q33 111 14 108");
+  }
+  40%,
+  68% {
+    d: path("M34 97 Q16 100 39 85");
+  }
+  54% {
+    d: path("M34 97 Q17 94 38 79");
+  }
+}
+@keyframes sip-head {
+  0%,
+  100% {
+    transform: none;
+  }
+  20% {
+    transform: rotate(-9deg);
+  }
+  40%,
+  68% {
+    transform: rotate(-4deg);
+  }
+  54% {
+    transform: translateY(-3px) rotate(4deg);
+  }
+}
+.chibi.pose-stretch .sleeve {
+  animation: stretch-arms 3.5s ease-in-out both;
+}
+.chibi.pose-stretch .head {
+  animation: stretch-neck 3.5s ease-in-out both;
+}
+@keyframes stretch-arms {
+  0%,
+  100% {
+    d: path("M34 97 Q21 107 42 109");
+  }
+  20%,
+  85% {
+    d: path("M34 97 Q5 111 3 82");
+  }
+  40%,
+  68% {
+    d: path("M34 94 Q8 83 -1 46");
+  }
+  56% {
+    d: path("M34 94 Q6 79 -4 43");
+  }
+}
+@keyframes stretch-neck {
+  0%,
+  100% {
+    transform: none;
+  }
+  38% {
+    transform: translateY(-6px) rotate(-6deg);
+  }
+  68% {
+    transform: translateY(-6px) rotate(7deg);
+  }
+}
+.chibi.pose-nap .head {
+  animation:
+    lower-head 0.8s ease-out both,
+    office-breathe 3.2s ease-in-out 0.8s infinite;
+}
+.chibi.pose-nap .sleeve {
+  d: path("M34 99 Q31 110 58 107");
+}
+.chibi.pose-nap .mug {
+  transform: translate(7px, 99px);
+}
+@keyframes lower-head {
+  to {
+    transform: translate(-5px, 17px) rotate(-17deg);
+  }
+}
+@keyframes office-breathe {
+  0%,
+  100% {
+    transform: translate(-5px, 17px) rotate(-17deg);
+  }
+  50% {
+    transform: translate(-5px, 19px) rotate(-16deg);
+  }
+}
+.pose-wave,
+.pose-reply {
+  --lean: 1;
+}
+.pose-wave[data-direction="-1"],
+.pose-reply[data-direction="-1"] {
+  --lean: -1;
+}
+.chibi:is(.pose-wave, .pose-reply) .head {
+  animation: greet-head 3.6s ease-in-out both;
+}
+.chibi:is(.pose-wave, .pose-reply)[data-direction="1"] .arm1 .sleeve,
+.chibi:is(.pose-wave, .pose-reply)[data-direction="-1"] .arm0 .sleeve {
+  animation: greet-palm 3.6s ease-in-out both;
+}
+.chibi.pose-reply .arm .sleeve,
+.chibi.pose-reply .head {
+  animation-delay: 0.62s !important;
+  animation-duration: 2.9s !important;
+}
+@keyframes greet-head {
+  0%,
+  100% {
+    transform: none;
+  }
+  25%,
+  65% {
+    transform: translateX(calc(var(--lean) * 6px)) rotate(calc(var(--lean) * 8deg));
+  }
+  45% {
+    transform: translate(calc(var(--lean) * 5px), -3px) rotate(calc(var(--lean) * 4deg));
+  }
+}
+@keyframes greet-palm {
+  0%,
+  100% {
+    d: path("M34 97 Q21 107 42 109");
+  }
+  18%,
+  42%,
+  66% {
+    d: path("M34 97 Q10 102 -6 61");
+  }
+  30%,
+  54%,
+  78% {
+    d: path("M34 97 Q7 93 13 59");
+  }
+}
+.office-sign {
+  z-index: 4;
+  left: 114px;
+  top: 24px;
+  font: bold 20px/1 var(--font-sans);
+  color: #fff7ba;
+  text-shadow: 0 1px 5px #361736;
+  animation: signal 2.1s ease-in-out infinite;
+}
+.office-sign.awake {
+  color: #ff9ebb;
+  font-size: 26px;
+  -webkit-text-stroke: 1px #fff;
+}
+.office-sign.left {
+  left: 0;
+}
+.office-sign small {
+  font-size: 13px;
+  vertical-align: super;
+}
+@keyframes signal {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(4px) scale(0.88);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-6px);
+  }
+}
+.desk .desk-top {
+  z-index: auto;
+}
+.desk .computer {
+  z-index: 3;
+  right: 3px;
+  width: 63px;
+}
+.desk .nameplate {
+  z-index: 4;
+}
+.desk[data-motion="nap"] .computer {
+  filter: brightness(0.75);
+}
+.live-office .office-actions {
+  gap: 6px;
+  padding: 0 12px;
+}
+.office-actions .office-model {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.live-office .office-actions button {
+  font-size: 14px;
+  flex-shrink: 0;
+  padding: 5px 10px;
+  margin: 0;
+}
+.office-actions button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.live-office .office-actions button[aria-pressed="true"] {
+  background: #ffe3aa;
+  color: #432439;
+}
+.live-office .office-actions button:hover:not(:disabled) {
+  background: #ffe3aa;
+  color: #432439;
+}
+.desk[aria-pressed="true"] .nameplate {
+  outline: 1px solid #ffe3aa;
+}
+.speed-hud.is-reduced .pose-nap .head {
+  transform: translate(-5px, 17px) rotate(-16deg);
+}
+.speed-hud.is-reduced .pose-coffee .mug {
+  transform: translate(53px, 78px);
+}
+.speed-hud.is-reduced .pose-coffee .arm0 .sleeve {
+  d: path("M34 97 Q16 100 39 85");
+}
+.speed-hud.is-reduced .pose-stretch .sleeve {
+  d: path("M34 94 Q8 83 -1 46");
+}
+.speed-hud.is-reduced .chibi:is(.pose-wave, .pose-reply)[data-direction="1"] .arm1 .sleeve,
+.speed-hud.is-reduced .chibi:is(.pose-wave, .pose-reply)[data-direction="-1"] .arm0 .sleeve {
+  d: path("M34 97 Q10 102 -6 61");
+}
+
+.chibi.pose-nap .rear-hair {
+  animation: none;
+  transform: translate(-3px, 2px);
+}
+.office-mail {
+  position: absolute;
+  z-index: 8;
+  pointer-events: none;
+  animation: fly-note 1.6s 0.25s ease-in-out both;
+}
+.office-mail svg {
+  width: 37px;
+  filter: drop-shadow(0 4px 4px #201b5a66);
+  animation: lift-note 1.6s 0.25s ease-in-out both;
+}
+@keyframes fly-note {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  20%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--dx), var(--dy));
+    opacity: 0;
+  }
+}
+@keyframes lift-note {
+  0% {
+    transform: translateY(16px) rotate(-14deg) scale(0.4);
+  }
+  50% {
+    transform: translateY(-60px) rotate(4deg) scale(1.08);
+  }
+  100% {
+    transform: translateY(0) rotate(24deg) scale(0.65);
+  }
+}
+.is-reduced .office-mail {
+  display: none;
+}

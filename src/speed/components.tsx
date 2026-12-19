@@ -1,4 +1,4 @@
-import type { SpeedHudConfig } from "./types";
+import { HUD_MODES, type SpeedHudConfig } from "./types";
 import type { SpeedT } from "./i18n";
 
 const iconProps = {
@@ -139,8 +139,11 @@ export function MiniToolbar({
           <IconUser />
           <span>{t("mode.character")}</span>
         </button>
+        {HUD_MODES.slice(2).map(mode=><button key={mode} type="button" role="tab"
+          className={"mini-btn"+(config.mode===mode?" is-active":"")} aria-selected={config.mode===mode}
+          onClick={()=>onMode(mode)}>{t(`mode.${mode}`)}</button>)}
       </div>
-      <span className="mini-toolbar__sep" aria-hidden="true" />
+      {config.mode==="character" && <><span className="mini-toolbar__sep" aria-hidden="true" />
       <button
         type="button"
         className={`mini-btn mini-btn--pin ${pinned ? "is-active" : ""}`}
@@ -151,6 +154,7 @@ export function MiniToolbar({
         <IconPin off={pinned} />
         <span className="mini-btn__label">{pinned ? `${t("toolbar.fixed")} · ${pinnedName}` : t("toolbar.auto")}</span>
       </button>
+      </>}
       {config.clickThrough && (
         <>
           <span className="mini-toolbar__sep" aria-hidden="true" />

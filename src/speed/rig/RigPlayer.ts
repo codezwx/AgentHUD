@@ -14,6 +14,10 @@
  */
 import { stabilizeLegSeams } from "./legSeams";
 import { applyTurn, canTurn } from "./poseSwitch";
+import type { TypingMotion } from "./typingPose";
+import type { Motion } from "../officeModel";
+import { officeMotion, officeFraming } from "./officeMotion";
+import { crewMotion, type CrewGesture } from "./crewMotion";
 import { CharacterMotion, placeWings } from "./motion";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "../types";
 import {
@@ -40,6 +44,8 @@ layout(location = 3) in vec4 a_weights;
 uniform vec4 u_boneMat[${MAX_BONE_SLOTS}];
 uniform vec2 u_boneT[${MAX_BONE_SLOTS}];
 uniform vec2 u_canvas;
+uniform vec4 u_step; // stride, raised foot, centre line and waist
+
 uniform vec2 u_atlas;
 out vec2 v_uv;
 void main() {
@@ -50,6 +56,16 @@ void main() {
     vec2 t = u_boneT[bi];
     vec2 q = vec2(m.x * a_pos.x + m.y * a_pos.y, m.z * a_pos.x + m.w * a_pos.y) + t;
     p += a_weights[i] * q;
+  }
+  // Anchor the upper body. The two sides of the lower mesh alternate
+  // smoothly with the feet; skirt and footwear use the same displacement.
+  if (u_step.x != 0.0 || u_step.y != 0.0) {
+    float leg = smoothstep(u_step.w, u_canvas.y * .96, a_pos.y);
+    float side = smoothstep(-.04,.04,(a_pos.x-u_step.z)/u_canvas.x)*2.0-1.0;
+    p.x += leg * side * u_step.x * u_canvas.x;
+    float lift = max(0.0, side * u_step.y);
+    float rise = .39 * abs(u_step.y);
+    p.y -= mix(rise, lift, leg) * u_canvas.y;
   }
   vec2 ndc = vec2(p.x / u_canvas.x * 2.0 - 1.0, 1.0 - p.y / u_canvas.y * 2.0);
   gl_Position = vec4(ndc / ${OVERSCAN}, 0.0, 1.0);
@@ -97,6 +113,9 @@ export interface RigPlayerStatus {
 }
 
 export interface RigPlayerOptions {
+  initialTime?: number;
+  crossfade?: boolean;
+  office?: boolean;
   motion?: SpeedCharacterPack["motion"];
   canvas: HTMLCanvasElement;
   reducedMotion?: boolean;
@@ -171,11 +190,35 @@ export class RigPlayer {
 
   private uBoneMat: WebGLUniformLocation | null = null;
   private uBoneT: WebGLUniformLocation | null = null;
+  private uStep: WebGLUniformLocation | null = null;
+  private walk = { phase: 0, weight: 0, facing: 0 };
+  private officeSize = 610;
+  private coveredBySheet = false;
+  private renderedSize = 0;
+  setStep(phase: number, weight: number, facing: number, size: number, covered = false) {
+    this.coveredBySheet = covered;
+    this.officeSize = size < 200 ? 150 : size < 420 ? 300 : 610;
+    this.walk = { phase, weight, facing };
+  }
   private uCanvas: WebGLUniformLocation | null = null;
   private uAtlas: WebGLUniformLocation | null = null;
   private uOpacity: WebGLUniformLocation | null = null;
   private uTex: WebGLUniformLocation | null = null;
 
+  private readonly office: boolean;
+  private activity: Motion = "work";
+  private direction = 1;
+  private desk?: TypingMotion;
+  setOfficeActivity(activity: Motion, direction: number, desk?: TypingMotion) {
+    this.activity = activity;
+    this.direction = direction;
+    this.desk = desk;
+  }
+  private gesture?: CrewGesture;
+  setCrewGesture(gesture?: CrewGesture) {
+    this.gesture = gesture;
+  }
+  private readonly crossfade: boolean;
   private readonly seated: boolean;
   private turnTime: number | null = null;
   private staged: { pose: PoseResources; resolve: (ok:boolean)=>void } | null = null;
@@ -199,8 +242,10 @@ export class RigPlayer {
   private contextLost = false;
 
   constructor(opts: RigPlayerOptions) {
+    this.office = !!opts.office;
+    this.crossfade = !!opts.crossfade;
     this.seated = opts.motion?.seated === true;
-    this.motion = new CharacterMotion(opts.motion);
+    this.motion = new CharacterMotion(opts.motion, opts.initialTime);
     this.canvas = opts.canvas;
     this.onStatus = opts.onStatus;
     this.reducedMotion = !!opts.reducedMotion;
@@ -212,6 +257,7 @@ export class RigPlayer {
       const prog = this.program;
       this.uBoneMat = gl.getUniformLocation(prog, "u_boneMat");
       this.uBoneT = gl.getUniformLocation(prog, "u_boneT");
+      this.uStep = gl.getUniformLocation(prog, "u_step");
       this.uCanvas = gl.getUniformLocation(prog, "u_canvas");
       this.uAtlas = gl.getUniformLocation(prog, "u_atlas");
       this.uOpacity = gl.getUniformLocation(prog, "u_opacity");
@@ -352,7 +398,8 @@ export class RigPlayer {
       if (rig.maxInfluences > MAX_GPU_INFLUENCES) {
         throw new Error(`rig 每顶点影响骨骼数 ${rig.maxInfluences} 超出 ${MAX_GPU_INFLUENCES}`);
       }
-      const image = await decodeImage(new Blob([atlasBuf], { type: "image/png" }));
+      const webp = atlasBuf.byteLength >= 12 && new DataView(atlasBuf).getUint32(8) === 0x57454250;
+      const image = await decodeImage(new Blob([atlasBuf], { type: webp ? "image/webp" : "image/png" }));
       if (this.disposed || seq !== this.requestSeq) {
         if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) image.close();
         return false;
@@ -395,7 +442,8 @@ export class RigPlayer {
     this.current = next;
     this.loadingKey = null;
     this.resizeCanvasForRig(next.rig);
-    placeWings(this.canvas,next.rig);
+    if (this.office) officeFraming(this.canvas, next.rig);
+    else placeWings(this.canvas,next.rig);
     if (old) this.destroyPose(old);
     this.emitStatus({ phase:"ready", packId:next.packId, pose:next.pose, error:null, loadMs:next.loadMs, webgl2:true });
   }
@@ -411,7 +459,7 @@ export class RigPlayer {
   private beginTransition() {
     if (!this.staged || !this.current) return;
     const next = this.staged.pose;
-    if (!this.seated && next.pose !== "sleepy" && next.pose !== "wait" &&
+    if (!this.crossfade && !this.office && !this.seated && next.pose !== "sleepy" && next.pose !== "wait" &&
         canTurn(this.current.rig) && canTurn(next.rig)) {
       this.turnTime = 0;
       return;
@@ -425,9 +473,11 @@ export class RigPlayer {
       ctx.drawImage(this.canvas,0,0);
       frame.className = "char-stage__outgoing";
       frame.style.transform = this.canvas.style.transform;
+      if (this.office) frame.style.cssText = this.canvas.style.cssText;
       frame.setAttribute("aria-hidden","true");
       this.canvas.after(frame);
-      const timing = { duration: next.pose === "sleepy" ? 420 : 300, easing:"ease-in-out" };
+      const duration = this.crossfade ? 180 : this.office ? (next.pose === "sleepy" ? 240 : 135) : next.pose === "sleepy" ? 420 : 300;
+      const timing = { duration, easing:"ease-in-out" };
       const animation = this.canvas.animate([{opacity:0},{opacity:1}],timing);
       frame.animate([{opacity:1},{opacity:0}],timing);
       this.fade = { frame, animation };
@@ -450,7 +500,11 @@ export class RigPlayer {
 
   private resizeCanvasForRig(rig: CompiledRig): void {
     this.canvas.style.transform = "scale(" + OVERSCAN + ")";
-    const dpr = Math.min(1, Math.max(.5, 484 * OVERSCAN * (window.devicePixelRatio || 1) * 1.6 / Math.max(rig.canvasW, rig.canvasH)));
+    const maxSide = Math.max(rig.canvasW, rig.canvasH);
+    this.renderedSize = this.officeSize;
+    const dpr = this.office
+      ? Math.min(1, this.officeSize * OVERSCAN * (window.devicePixelRatio || 1) * Math.max(1, Math.min(window.innerWidth / 660, window.innerHeight / 600)) * 1.2 / maxSide)
+      : Math.min(1, Math.max(.5, 484 * OVERSCAN * (window.devicePixelRatio || 1) * 1.6 / Math.max(rig.canvasW, rig.canvasH)));
     // 设计画布比例决定内部像素尺寸；外层 CSS 决定显示大小
     const targetW = Math.max(1, Math.round(rig.canvasW * dpr));
     const targetH = Math.max(1, Math.round(rig.canvasH * dpr));
@@ -589,7 +643,10 @@ export class RigPlayer {
     if (!gl || !this.current || !prog || this.contextLost || this.disposed) return;
     if (!force) {
       // 空闲约 30fps，活动约 60fps，省 CPU/GPU；姿势切换与冻结时钟走 force
-      if (timeMs - this.lastDrawMs < (this.reducedMotion ? 500 : this.turnTime === null && this.intensity < .01 ? 32 : 15)) return;
+      const active = this.office
+        ? this.walk.weight > 0 || (!!this.desk && this.activity === "work" && this.officeSize >= 300)
+        : this.turnTime !== null || this.intensity >= .01;
+      if (timeMs - this.lastDrawMs < (this.reducedMotion ? 500 : active ? 15 : 32)) return;
     }
     const dt = (timeMs - this.lastDrawMs) / 1000;
     this.lastDrawMs = timeMs;
@@ -604,8 +661,17 @@ export class RigPlayer {
     }
     const res = this.current;
     const rig = res.rig;
+    if (this.office && this.renderedSize !== this.officeSize) this.resizeCanvasForRig(rig);
     if (this.values.length !== rig.params.length) this.values = defaultParams(rig);
-    this.motion.update(rig, this.values, res.pose, this.intensity, dt, this.reducedMotion, this.frozenTimeSec);
+    if (this.desk) {
+      this.desk.update(rig, this.values, dt, this.activity === "work", this.intensity);
+    } else {
+      this.motion.update(rig, this.values, res.pose, this.intensity, dt, this.reducedMotion, this.frozenTimeSec);
+      if (this.office) {
+        officeMotion(rig, this.values, this.activity, this.reducedMotion ? 0 : timeMs / 1000,
+          this.direction, this.seated, this.walk, res.packId);
+      }
+    }
     if (this.world.length !== rig.bones.length * 6) this.world = new Float64Array(rig.bones.length * 6);
     let values = this.values;
     if (this.turnTime !== null) {
@@ -613,6 +679,13 @@ export class RigPlayer {
       this.turnValues.set(values);
       values = this.turnValues;
       applyTurn(rig,values,this.turnTime);
+    }
+    if (this.gesture && !this.reducedMotion && this.frozenTimeSec === null && this.turnTime === null) {
+      // Don't accumulate the gesture on the live pose during forced redraws.
+      if (this.turnValues.length !== values.length) this.turnValues = new Float64Array(values.length);
+      this.turnValues.set(values);
+      values = this.turnValues;
+      crewMotion(rig, values, this.gesture, timeMs, this.seated);
     }
     computeWorld(rig, values, this.world);
 
@@ -636,6 +709,14 @@ export class RigPlayer {
     gl.uniform4fv(this.uBoneMat, this.boneMat);
     gl.uniform2fv(this.uBoneT, this.boneT);
     gl.uniform2f(this.uCanvas, rig.canvasW, rig.canvasH);
+    if (this.office) {
+      const { phase, weight } = this.walk;
+      const stride = this.seated || this.reducedMotion ? 0 : weight;
+      const { waist, feet } = rig.landmarks;
+      const x = Array.isArray(feet) && Number.isFinite(feet[0]) ? feet[0] : rig.canvasW / 2;
+      const y = Array.isArray(waist) && Number.isFinite(waist[1]) ? Math.min(waist[1], rig.canvasH * .85) : rig.canvasH * .42;
+      gl.uniform4f(this.uStep, Math.sin(phase) * stride * .022, Math.cos(phase) * stride * .039, x, y);
+    }
     gl.uniform2f(this.uAtlas, rig.atlasW, rig.atlasH);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, res.texture);
@@ -661,6 +742,7 @@ export class RigPlayer {
       this.raf = requestAnimationFrame(tick);
       if (document.hidden) return;
       if (this.staged && this.turnTime === null && !this.fade) this.beginTransition();
+      if (this.coveredBySheet) return;
       if (this.frozenTimeSec != null) return; // 冻结时钟不自动重绘（setPose/setFrozenTime 触发）
       this.drawFrame(performance.now());
     };

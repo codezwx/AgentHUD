@@ -9,11 +9,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "../../i18n";
 import type { MessageKey } from "../../i18n";
 import {
-  getSpeedHudConfig, previewSpeedHudZoom,
+  getSpeedHudConfig, onSpeedHudConfig, previewSpeedHudZoom,
   listSpeedCharacters, installSpeedCharacter, onPackChange,
   setSpeedHudConfig,
 } from "../../speed/api";
-import type { SpeedCharacterPack, SpeedHudConfig, SpeedHudMode } from "../../speed/types";
+import { HUD_MODES, type SpeedCharacterPack, type SpeedHudConfig } from "../../speed/types";
 import {
   AGENT_VENDOR,
   characterDisplayName,
@@ -25,6 +25,8 @@ import {
 } from "../../speed/vendors";
 import { CharacterCredit, CharacterThanks, libraryRows } from "../../speed/CharacterCredits";
 import { useCharacterCatalog, type CatalogPack } from "../../speed/catalog";
+import { makeT } from "../../speed/i18n";
+import { AmbientSettings } from "./AmbientSettings";
 import { LiveSpeedSettings } from "./LiveSpeedSettings";
 import { ToggleSwitch } from "./controls";
 import "./speedHudSettings.css";
@@ -131,6 +133,7 @@ export function SpeedHudSettings() {
 
   useEffect(() => {
     alive.current = true;
+    const unsubscribe = onSpeedHudConfig(c=>{if(alive.current)setConfig(c)}).catch(()=>undefined);
     getSpeedHudConfig()
       .then((c) => {
         if (alive.current) setConfig(c);
@@ -140,6 +143,7 @@ export function SpeedHudSettings() {
       });
     return () => {
       alive.current = false;
+      void unsubscribe.then(stop=>stop?.());
       if (flashTimer.current) window.clearTimeout(flashTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -307,10 +311,10 @@ export function SpeedHudSettings() {
           <section className="db-set-row">
             <div className="db-set-row__text">
               <h2 className="db-set-row__title">{t("speedHud.mode")}</h2>
-              <p className="db-set-row__desc">{t("speedHud.modeHint")}</p>
+              <p className="db-set-row__desc">{t(config.mode==="office"?"speedHud.officeHint":"speedHud.modeHint")}</p>
             </div>
-            <div className="db-seg db-set-seg" role="radiogroup" aria-label={t("speedHud.mode")}>
-              {(["dashboard", "character"] as SpeedHudMode[]).map((mode) => (
+            <div className="db-seg db-set-seg" style={{flexWrap:"wrap",maxWidth:"60%",flexShrink:1}} role="radiogroup" aria-label={t("speedHud.mode")}>
+              {HUD_MODES.map((mode) => (
                 <button
                   key={mode}
                   type="button"
@@ -320,12 +324,13 @@ export function SpeedHudSettings() {
                   className={`db-seg__btn ${config.mode === mode ? "db-seg__btn--active" : ""}`}
                   onClick={() => void update({ mode })}
                 >
-                  {mode === "dashboard" ? t("speedHud.modeDashboard") : t("speedHud.modeCharacter")}
+                  {makeT(locale)(`mode.${mode}`)}
                 </button>
               ))}
             </div>
           </section>
 
+          <AmbientSettings config={config} disabled={disabled} update={update} zh={locale==="zh"}/>
           {/* 窗口缩放 */}
           <section className="db-set-row">
             <div className="db-set-row__text">

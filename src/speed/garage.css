@@ -1,0 +1,145 @@
+.live-race .race-car,
+.live-race .race-spokes {
+  display: block;
+  background-image: url("/race/grid.webp");
+  background-repeat: no-repeat;
+}
+.live-race .race-car {
+  position: relative;
+  aspect-ratio: 512/166;
+  width: 100%;
+  filter: drop-shadow(0 3px 3px #000b);
+}
+.live-race .race-car:is([data-car="perplexity"], [data-car="qwen"], [data-car="carbon"]) {
+  clip-path: inset(8% 0 0);
+}
+.live-race .race-spokes {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.live-race .race-pilot {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1;
+  pointer-events: none;
+}
+.live-race .race-pilot img {
+  position: absolute;
+  width: 300%;
+  max-width: none;
+}
+
+.live-race .garage-bay .race-pilot {
+  position: absolute;
+  top: 3px;
+  height: 100%;
+  mask-image:
+    linear-gradient(90deg, transparent, #000 20% 88%, transparent), linear-gradient(black 64%, transparent);
+  mask-composite: intersect;
+}
+.live-race .garage-bay .race-pilot img {
+  width: 202%;
+  transform: translate(21%, -2%);
+  top: var(--face-y) !important;
+}
+.live-race .garage-bay .race-pilot[data-pilot="gpt"] img {
+  width: 160%;
+  left: -37% !important;
+  top: -2px !important;
+  transform: none;
+}
+.live-race .garage {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  background: #091322;
+}
+.garage-bay {
+  position: relative;
+  height: 225px;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(112deg, transparent 0 42px, #ffffff08 42px 44px),
+    radial-gradient(ellipse at 72% 56%, color-mix(in srgb, var(--paint) 55%, #142138), transparent 65%),
+    #081225;
+  padding: 25px;
+}
+.garage-bay > b {
+  color: #bacfe7;
+  letter-spacing: 1px;
+  font-size: 15px;
+}
+.garage-bay > strong {
+  display: block;
+  font-size: 39px;
+  font-style: italic;
+  margin: 28px 0 9px;
+}
+.garage-bay > span:not([class]) {
+  font-size: 22px;
+  color: var(--paint);
+}
+.garage-charm {
+  position: absolute;
+  left: 246px;
+  bottom: 105px;
+  width: 76px;
+  filter: drop-shadow(0 5px 10px #071323bb);
+}
+.garage-bay > small {
+  display: block;
+  color: #c6d6e8;
+  margin-top: 10px;
+  font-size: 14px;
+}
+.live-race .garage-bay .race-pilot {
+  left: 315px;
+  width: 300px;
+}
+.live-race .garage-bay .race-car {
+  position: absolute;
+  right: 29px;
+  bottom: 5px;
+  width: 367px;
+}
+.live-race .garage-bay button {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  background: #172a40;
+  border-radius: 20px;
+  width: 36px;
+  height: 36px;
+  font-size: 24px;
+}
+.garage-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 10px;
+}
+.garage-grid button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: #152437;
+  border-radius: 8px;
+  text-align: left;
+  padding: 6px;
+}
+.garage-grid button:hover,
+.garage-grid button[aria-pressed="true"] {
+  background: #25445a;
+  box-shadow: inset 0 0 0 1px var(--paint);
+}
+.garage-grid b {
+  font-size: 15px;
+}
+.live-race .garage-grid .race-car {
+  width: 104px;
+}
+.live-race .garage .race-spokes {
+  animation: none;
+}

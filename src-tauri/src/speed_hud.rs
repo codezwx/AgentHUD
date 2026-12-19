@@ -24,6 +24,7 @@
 pub mod library;
 pub mod catalog;
 mod activity;
+mod ambient;
 mod live;
 mod network;
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,7 @@ pub struct SpeedHudConfig {
     pub speed_devices: Vec<String>,
     /// `dashboard`（速度仪表盘）| `character`（角色模式）。
     pub mode: String,
+    pub wallpaper: bool,
     /// 手选固定：`None` = 自动跟随最快模型；`Some(vendor 或 pack id)` = 固定显示。
     pub pin: Option<String>,
     /// 额外角色包目录（父目录或包目录），只读。
@@ -130,6 +132,7 @@ impl Default for SpeedHudConfig {
             live_sync: false,
             speed_scope: "all".into(),
             speed_devices: Vec::new(),
+            wallpaper: false,
             mode: "dashboard".to_string(),
             pin: None,
             extra_dirs: Vec::new(),
@@ -144,7 +147,7 @@ impl Default for SpeedHudConfig {
 impl SpeedHudConfig {
     /// 归一非法/越界值：模式白名单、pin 仅接受 `[a-z0-9-]`、目录去重去空、坐标必须有限。
     pub fn clamped(mut self) -> Self {
-        if self.mode != "character" {
+        if !matches!(self.mode.as_str(), "character" | "office" | "crew" | "race" | "monitor" | "city") {
             self.mode = "dashboard".to_string();
         }
 
@@ -266,11 +269,12 @@ pub async fn set_speed_hud_config(config: SpeedHudConfig, app: AppHandle) -> Res
 
 /// 主线程执行：按配置建窗/关窗并应用穿透；已存在窗口同时推送配置。
 fn apply_config_on_main(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), String> {
+    let _ = app.emit_to(crate::main_window::MAIN_WINDOW_LABEL, SPEED_HUD_CONFIG_EVENT, cfg);
     if !cfg.enabled {
         if let Some(win) = app.get_webview_window(SPEED_HUD_WINDOW_LABEL) {
             let _ = win.close();
         }
-        return Ok(());
+        return ambient::wallpaper(app, false);
     }
     let existed = app.get_webview_window(SPEED_HUD_WINDOW_LABEL).is_some();
     ensure_window(app, cfg)?;
@@ -284,7 +288,24 @@ fn apply_config_on_main(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), Str
             .map_err(|e| format!("应用速度悬浮窗鼠标穿透失败: {e}"))?;
         let _ = app.emit_to(SPEED_HUD_WINDOW_LABEL, SPEED_HUD_CONFIG_EVENT, cfg);
     }
+    if let Err(err) = ambient::wallpaper(app, cfg.wallpaper) {
+        if cfg.wallpaper {
+            clear_wallpaper(app);
+        }
+        return Err(err);
+    }
     Ok(())
+}
+
+fn clear_wallpaper(app: &AppHandle) {
+    let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(path) = config_path() else { return };
+    let Some(mut cfg) = read_config_at(&path) else { return };
+    cfg.wallpaper = false;
+    let _ = write_config_at(&path, &cfg);
+    for label in [SPEED_HUD_WINDOW_LABEL, crate::main_window::MAIN_WINDOW_LABEL] {
+        let _ = app.emit_to(label, SPEED_HUD_CONFIG_EVENT, &cfg);
+    }
 }
 
 /// Slider preview runs on the main thread. Never create a window or write
@@ -346,6 +367,12 @@ fn sync_window_geometry(win: &tauri::WebviewWindow, mon: Option<&tauri::Monitor>
 pub fn start_if_enabled(app: &AppHandle) {
     let cfg = load_speed_hud_config();
     network::configure(cfg.live_sync);
+    if cfg.enabled && cfg.wallpaper {
+        if let Err(e) = ambient::wallpaper(app, true) {
+            clear_wallpaper(app);
+            eprintln!("[speed-hud] {e}");
+        }
+    }
     if !cfg.enabled {
         return;
     }
@@ -500,6 +527,7 @@ pub fn handle_speed_hud_window_moved(win: &tauri::Window, pos: PhysicalPosition<
 /// 把总开关复位为 false，避免设置页显示与实况脱节。程序内主动关窗（配置已先写
 /// enabled=false）不会触发复位。
 pub fn handle_speed_hud_window_destroyed(_app: &AppHandle) {
+    let _ = ambient::wallpaper(_app, false);
     let pos = pos_slot().lock().ok().and_then(|g| *g);
     if let Some(p) = pos {
         POS_SAVED_AT.store(
@@ -998,6 +1026,8 @@ pub struct SpeedHudPerformance {
 pub struct SpeedHudSnapshot {
     #[serde(skip)]
     activity: activity::Keys,
+    actions: Vec<activity::Action>,
+    delegations: Vec<activity::Delegation>,
     network: Option<network::Network>,
     /// 采样时刻（epoch 毫秒）。
     pub ts: i64,
@@ -1458,7 +1488,8 @@ fn collect_snapshot(now_ms: i64) -> SpeedHudSnapshot {
     activity.native(now_ms);
     live::merge(&mut samples, now_ms, &mut activity);
     let (mut models, mut performance, total_tps, estimated) = aggregate_live(&samples, now_ms, LIVE_WINDOW_MS);
-    let activity = activity.finish(&mut models);
+    let delegations = std::mem::take(&mut activity.delegations);
+    let mut activity = activity.finish(&mut models);
     let active_streams = activity.streams.len();
     let active_sessions = activity.sessions.len();
     performance.active_sessions = active_sessions;
@@ -1476,6 +1507,8 @@ fn collect_snapshot(now_ms: i64) -> SpeedHudSnapshot {
         usage
     });
     SpeedHudSnapshot {
+        actions: std::mem::take(&mut activity.actions),
+        delegations,
         activity,
         network: None,
         ts: now_ms,
@@ -1551,6 +1584,16 @@ mod tests {
             unfinalized: false,
             ttft_ms: Some(400.0),
             generation: true,
+        }
+    }
+
+    #[test]
+    fn scene_options_are_opt_in() {
+        let legacy: SpeedHudConfig = serde_json::from_str(r#"{"mode":"character"}"#).unwrap();
+        assert!(!legacy.wallpaper);
+        for mode in ["office","race","city","monitor","crew","character","dashboard"] {
+            let cfg = SpeedHudConfig { mode:mode.into(), ..Default::default() }.clamped();
+            assert_eq!(cfg.mode,mode);
         }
     }
 

@@ -1,0 +1,718 @@
+/* Side elevation, on the native 660 x 600 HUD canvas. */
+.live-scene.live-race {
+  --banner: 185px;
+  background: #060d19;
+  grid-template-rows: var(--banner) minmax(0, 1fr) 43px;
+  border-color: #8dc8ec65;
+}
+.live-race:is([data-count="3"], [data-count="4"]) {
+  --banner: 204px;
+}
+.live-race:is([data-count="1"], [data-count="2"]) {
+  --banner: 222px;
+}
+.live-race[data-count="0"] {
+  --banner: 302px;
+}
+.live-scene.live-race header {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 14px 22px;
+  background:
+    linear-gradient(0deg, #060d19, transparent 21%),
+    linear-gradient(90deg, #020d1bf7, transparent 60%),
+    url("./circuit.webp") 92% 55%/151% auto;
+}
+.live-scene.live-race:not([data-count="0"]) header {
+  background: #060e20;
+}
+.live-scene.live-race header section {
+  flex-direction: row;
+  gap: 12px;
+  position: relative;
+  width: fit-content;
+  text-shadow: 0 2px 5px #030b1b;
+}
+.live-scene.live-race header section b {
+  font-size: 20px;
+  font-weight: 850;
+  letter-spacing: 0.2px;
+}
+.live-race header section b:before {
+  content: "";
+  display: inline-block;
+  width: 22px;
+  height: 15px;
+  transform: skew(-16deg);
+  margin-right: 10px;
+  background: repeating-conic-gradient(#f4fbff 0 25%, transparent 0 50%) 0 0/11px 10px;
+}
+.live-race .race-hero {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  z-index: -1;
+}
+.race-hero:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: url("./harbor.webp") center/100% 100%;
+  z-index: -2;
+}
+.race-hero:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(100deg, #050d1e 3%, #061127f7 24%, #070f2285 47%, #08122a00 76%),
+    linear-gradient(0deg, #050c19d4, transparent 14%, transparent 70%, #030c2544);
+}
+.race-horizon,
+.race-asphalt {
+  position: absolute;
+  right: -110px;
+  left: 36%;
+  z-index: -1;
+  animation: race-road calc(var(--pace) * 0.7) linear infinite;
+}
+.race-horizon {
+  bottom: 23%;
+  height: 4px;
+  background: linear-gradient(90deg, transparent, currentColor 32%, white 36%, transparent 40%) 0/110px;
+  opacity: 0.65;
+  color: var(--paint);
+}
+.race-asphalt {
+  bottom: 0;
+  height: 16%;
+  background:
+    linear-gradient(90deg, transparent, #b4dbffaa, transparent) 0 31%/110px 1px repeat-x,
+    linear-gradient(90deg, transparent 22%, #75d5ff5c 24% 70%, transparent) 0 86%/110px 3px repeat-x;
+  animation-duration: calc(var(--pace) * 0.44);
+}
+.live-race header .race-controls {
+  position: absolute;
+  right: 14px;
+  top: 12px;
+  display: flex;
+  gap: 6px;
+  z-index: 3;
+  pointer-events: auto;
+}
+.live-race header button,
+.live-race .race-idle button,
+.live-race .race-unpin {
+  background: #061629dc;
+  color: #dcf9ff;
+  border: 1px solid #a7e9ff69;
+  font-size: 14px;
+  font-weight: 650;
+  padding: 6px 13px;
+  border-radius: 7px;
+  letter-spacing: 0.3px;
+  box-shadow: 0 2px 7px #02071844;
+}
+.live-race header button:hover,
+.live-race .race-idle button:hover,
+.live-race .race-unpin:hover {
+  color: #051123;
+  background: #89ffff;
+}
+.live-race .race-hero .race-pilot {
+  position: absolute;
+  left: 216px;
+  top: 0;
+  width: 243px;
+  height: 100%;
+  aspect-ratio: auto;
+  mask-image:
+    linear-gradient(90deg, transparent, #000 25% 82%, transparent),
+    linear-gradient(black 52%, transparent 101%);
+  mask-composite: intersect;
+  animation: race-cut 0.38s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+}
+.live-race .race-hero .race-pilot img {
+  width: 192%;
+  transform: translate(24%, -1%);
+  top: var(--face-y) !important;
+  filter: drop-shadow(2px 0 9px color-mix(in srgb, var(--paint) 33%, transparent));
+}
+.live-race .race-hero .race-pilot[data-pilot="gpt"] img {
+  width: 155%;
+  left: -37% !important;
+  top: 0 !important;
+  transform: none;
+}
+.live-race header .race-headline {
+  position: absolute;
+  left: 21px;
+  bottom: 9%;
+  letter-spacing: 0;
+  text-shadow: 0 2px 4px #020817;
+  max-width: 285px;
+}
+.race-headline strong {
+  display: block;
+  max-width: 268px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 750 20px/1.35 var(--font-sans);
+  animation: race-cut 0.28s ease-out;
+}
+.race-headline strong span {
+  display: inline-block;
+  vertical-align: 2px;
+  margin: 0 9px 0 3px;
+  padding: 3px 8px;
+  transform: skew(-12deg);
+  background: var(--paint);
+  color: #071127;
+  font: bold 15px/1 var(--font-sans);
+  text-shadow: none;
+}
+.live-race header .race-headline div {
+  font: italic 900 57px/1.09 var(--font-sans);
+  letter-spacing: -2px;
+  text-shadow: 0 0 23px #85d3ff40;
+}
+.live-race header .race-headline small {
+  font: italic 650 17px var(--font-sans);
+  color: #c8e9ff;
+}
+.live-race header .race-headline em {
+  display: block;
+  color: var(--paint);
+  font: 700 14px var(--font-sans);
+  margin: 4px 0 0 3px;
+  white-space: nowrap;
+}
+.race-headline em span {
+  letter-spacing: 0;
+  color: #d3e8fe;
+  margin-left: 10px;
+  padding-left: 9px;
+  border-left: 1px solid #aad3ff66;
+  font-weight: 500;
+}
+.live-race:is([data-count="1"], [data-count="2"]) header .race-headline div {
+  font-size: 68px;
+}
+.live-scene.live-race header .race-headline[data-long="true"] div {
+  font-size: 44px;
+}
+.race-board {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 3px;
+}
+.race-legend {
+  height: 36px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #a6c1dc;
+  background: #08101e;
+  border-block: 1px solid #82afdb30;
+}
+.race-legend b {
+  color: #eaf5ff;
+  font-size: 15px;
+}
+.race-legend b span {
+  margin-left: 4px;
+  color: #93b0cb;
+  font-size: 13px;
+}
+.race-legend strong {
+  margin-left: 3px;
+  color: white;
+  font-style: italic;
+  font-size: 16px;
+}
+.live-race .race-unpin {
+  font-size: 13px;
+  padding: 3px 9px;
+  color: #a8ffef;
+  border-color: #4ecaba70;
+}
+.race-hint {
+  font-size: 12px;
+  color: #9fb5cc;
+}
+.race-hint:before {
+  content: "◎";
+  margin-right: 5px;
+  color: #82efec;
+}
+.race-grid {
+  position: relative;
+  flex: 1;
+}
+.live-race .race-lane {
+  --car: 110px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: 45px 170px minmax(0, 1fr) 89px;
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% / var(--lanes) * var(--slot));
+  height: calc(100% / var(--lanes));
+  /* Switch rank in place so crossing rows never hide another driver. */
+  color: var(--paint);
+  padding: 0;
+  text-align: left;
+  isolation: isolate;
+  border-bottom: 1px solid #90c6ff26;
+  background: linear-gradient(
+    102deg,
+    color-mix(in srgb, var(--paint) 13%, #081426),
+    #0c192b 37%,
+    #091220 84%,
+    #101c30
+  );
+}
+.live-race .race-lane:has(.race-pilot) {
+  grid-template-columns: 44px 39px 151px minmax(0, 1fr) 89px;
+}
+.live-race[data-count="6"] .race-lane {
+  --car: 97px;
+}
+.live-race:is([data-count="3"], [data-count="4"]) .race-lane {
+  --car: 132px;
+}
+.live-race[data-count="2"] .race-lane {
+  --car: 158px;
+}
+.live-race .race-lane[data-first="true"] {
+  z-index: 2;
+  background: linear-gradient(
+    103deg,
+    color-mix(in srgb, var(--paint) 24%, #071428),
+    #102545 40%,
+    #0b1830 86%,
+    #162947
+  );
+}
+.live-race .race-lane:is(:hover, [aria-pressed="true"]) {
+  box-shadow:
+    inset 4px 0 var(--paint),
+    inset 0 0 22px color-mix(in srgb, var(--paint) 18%, transparent);
+}
+.live-race .race-lane[aria-pressed="true"] {
+  outline: 1px solid var(--paint);
+  outline-offset: -1px;
+}
+.race-place {
+  display: grid;
+  place-items: center;
+  font: italic 850 20px var(--font-sans);
+  color: #b0c6db;
+  height: 100%;
+  background: linear-gradient(115deg, #53789a42, #3148650a);
+  clip-path: polygon(0 0, 100% 0, 76% 100%, 0 100%);
+  padding-right: 5px;
+}
+.race-lane[data-first="true"] .race-place {
+  color: #071224;
+  background: linear-gradient(115deg, #f4fdff, var(--paint) 59%);
+}
+.live-race .race-lane .race-pilot {
+  width: 37px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  background: linear-gradient(145deg, #0b1022, var(--paint));
+}
+.race-driver {
+  padding: 0 4px 0 7px;
+  min-width: 0;
+}
+.race-driver b,
+.race-driver small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.race-driver b {
+  font-size: 15px;
+  color: #f9fbff;
+  letter-spacing: -0.24px;
+}
+.race-driver small {
+  font-size: 12px;
+  margin-top: 2px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+.race-driver small:before {
+  content: "";
+  display: inline-block;
+  width: 13px;
+  height: 7px;
+  background: currentColor;
+  transform: skew(-20deg);
+  margin: 0 6px 1px 1px;
+}
+.race-rate {
+  text-align: right;
+  padding-right: 13px;
+  white-space: nowrap;
+}
+.race-rate strong {
+  display: block;
+  font: italic 810 21px/1.06 var(--font-sans);
+  letter-spacing: -0.5px;
+  color: #f9fcff;
+}
+.race-rate[data-long="true"] strong {
+  font-size: 16px;
+}
+.race-rate small {
+  font-size: 13px;
+  color: #aec4dc;
+}
+.race-lane[data-first="true"] .race-rate > * {
+  color: var(--paint);
+}
+.race-track {
+  color: var(--paint);
+  height: 100%;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background: linear-gradient(0deg, #1b2e46 0%, #101a2b 22%, #080f1d 54%, #142742 98%);
+  mask-image: linear-gradient(90deg, transparent, #000 7% 100%);
+}
+.race-track:after {
+  content: "";
+  position: absolute;
+  bottom: 11%;
+  right: 2px;
+  width: 11px;
+  height: 76%;
+  opacity: 0.6;
+  background: repeating-conic-gradient(#badfff 0 25%, #0a1729 0 50%) 0 0/11px 11px;
+  transform: skew(-8deg);
+}
+.race-tarmac,
+.race-markers {
+  position: absolute;
+  inset: 0 -110px 0 0;
+  animation: race-road var(--pace) linear infinite;
+}
+.race-tarmac {
+  background:
+    linear-gradient(110deg, transparent 12%, #edf5ff55 13% 62%, transparent 63%) left 96%/55px 3px repeat-x,
+    linear-gradient(110deg, transparent 15%, #b4dafa42 16% 52%, transparent 53%) left 7%/55px 2px repeat-x;
+}
+.race-markers {
+  background:
+    linear-gradient(90deg, transparent, currentColor 64%, transparent 68%) 0 86%/110px 1px repeat-x,
+    repeating-linear-gradient(115deg, transparent 0 12px, #aacbff38 13px 14px, transparent 15px 25px) 0
+      16%/55px 6px repeat-x;
+  opacity: 0.45;
+  animation-duration: calc(var(--pace) * 0.64);
+}
+.race-engine {
+  position: absolute;
+  width: var(--car);
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  left: calc((100% - var(--car) - 14px) * var(--position));
+  transition: left 0.45s cubic-bezier(0.25, 0.7, 0.3, 1);
+}
+.race-engine:after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 5%;
+  right: 4%;
+  height: 5%;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 1px 7px currentColor;
+  filter: blur(1.5px);
+}
+.race-engine:before {
+  content: "";
+  position: absolute;
+  left: 93%;
+  top: 49%;
+  width: 51%;
+  height: 36%;
+  background: linear-gradient(90deg, #dbffffe3, #80eeff61 30%, transparent);
+  clip-path: polygon(0 19%, 100% 2%, 100% 100%, 0 33%);
+}
+.race-spokes {
+  transform-origin: center;
+  animation: race-wheel calc(var(--pace) * 0.78) linear infinite;
+}
+.race-exhaust,
+.race-burn {
+  position: absolute;
+  right: 94%;
+  bottom: 21%;
+  width: 264px;
+  height: 46%;
+  background: linear-gradient(90deg, transparent, currentColor 96%, #fff);
+  mask-image: linear-gradient(
+    0deg,
+    transparent,
+    #000 7%,
+    transparent 18%,
+    #0007 31%,
+    transparent 40%,
+    #000 53%,
+    #0004 71%,
+    #000 79%,
+    transparent 90%
+  );
+}
+.race-burn {
+  bottom: 26%;
+  height: 14%;
+  width: 40%;
+  filter: drop-shadow(0 0 4px currentColor);
+  background: linear-gradient(90deg, transparent, currentColor, #fff);
+  clip-path: polygon(0 50%, 96% 0, 100% 50%, 96% 100%);
+  mask-image: none;
+  transform-origin: right;
+  animation: race-fire 0.28s alternate ease-in-out infinite;
+}
+.race-hero .race-engine {
+  width: 275px;
+  left: auto;
+  right: 10px;
+  top: auto;
+  bottom: 12px;
+  transform: none;
+  color: var(--paint);
+  animation: race-arrive 0.5s ease-out both;
+}
+.race-hero .race-engine .race-exhaust {
+  height: 18%;
+  width: 43%;
+  bottom: 22%;
+  opacity: 0.85;
+}
+.race-hero .race-engine .race-burn {
+  width: 24%;
+  height: 7%;
+}
+.race-hero .race-engine:after {
+  bottom: 5%;
+  filter: blur(3px);
+}
+.live-race:is([data-count="1"], [data-count="2"]) .race-hero .race-engine {
+  width: 316px;
+  bottom: 17px;
+}
+.live-race header:not([data-team]) .race-engine {
+  width: 333px;
+}
+.race-lane[data-pass="true"] {
+  z-index: 3;
+}
+.race-lane[data-pass="true"] .race-pilot {
+  box-shadow: 0 0 12px currentColor;
+  animation: race-punch 0.47s ease-out;
+}
+.race-lane[data-pass="true"] .race-driver small {
+  color: #7dffe2;
+}
+.race-lane[data-pass="true"] .race-driver small:before {
+  clip-path: polygon(
+    0 0,
+    33% 0,
+    52% 50%,
+    36% 100%,
+    0 100%,
+    19% 50%,
+    48% 50%,
+    31% 0,
+    74% 0,
+    100% 50%,
+    78% 100%,
+    44% 100%,
+    60% 50%
+  );
+  width: 17px;
+  height: 10px;
+}
+.race-lane[data-pass="true"] .race-track:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 25%, currentColor 50%, transparent 76%);
+  opacity: 0;
+  animation: race-pass 0.62s ease-out forwards;
+}
+.live-race [data-pass="true"] .race-sparks {
+  position: absolute;
+  left: 4%;
+  bottom: 14%;
+  width: 13px;
+  height: 1px;
+  color: #ffde8a;
+  box-shadow:
+    0 -1px,
+    14px -4px white,
+    -10px 4px,
+    -28px -6px #ff9959,
+    6px 1px;
+  animation: race-trail 0.47s 2 ease-out both;
+}
+.live-race [data-pass="true"] .race-burn {
+  width: 66%;
+  filter: brightness(1.35);
+}
+.live-race header[data-pass="true"] .race-pilot {
+  animation: race-punch 0.48s ease-out;
+}
+.live-race header[data-pass="true"] .race-headline em {
+  color: #84ffdf;
+}
+.race-board > .race-track {
+  --car: 219px;
+  margin: 0 18px;
+  flex: 1;
+  background:
+    linear-gradient(180deg, #050e29c9, #09132766 56%, #050e1cc4),
+    url("./harbor.webp") center 92%/105% auto;
+}
+.race-board > .race-track .race-exhaust {
+  width: 420px;
+}
+@keyframes race-cut {
+  from {
+    translate: -12px 0;
+    opacity: 0.76;
+  }
+}
+@keyframes race-arrive {
+  from {
+    translate: -30px 0;
+  }
+}
+@keyframes race-road {
+  to {
+    transform: translateX(-110px);
+  }
+}
+@keyframes race-wheel {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes race-fire {
+  to {
+    transform: scaleX(0.66);
+  }
+}
+@keyframes race-pass {
+  from {
+    transform: translateX(-100%);
+    opacity: 0.12;
+  }
+  65% {
+    opacity: 0.34;
+  }
+  to {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+@keyframes race-trail {
+  0% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-76px) scaleX(0.2);
+    opacity: 0;
+  }
+}
+@keyframes race-punch {
+  35% {
+    scale: 1.045;
+  }
+  to {
+    scale: 1;
+  }
+}
+.race-solo {
+  height: 132px;
+  padding: 16px 24px 0;
+}
+.race-solo div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 15px;
+}
+.race-solo span {
+  color: var(--paint);
+}
+.race-solo svg {
+  margin-top: 8px;
+  width: 100%;
+  color: var(--paint);
+  background: linear-gradient(0deg, #aabbdd21 1px, transparent 1px) 0 0/100% 24px;
+}
+.race-idle {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+.race-idle div {
+  display: flex;
+  gap: 14px;
+}
+.race-idle i {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: #ff493c;
+  box-shadow:
+    0 0 16px #fa3628aa,
+    inset 0 2px 3px #ffa58b;
+}
+.race-idle b {
+  font-size: 23px;
+}
+.live-race .race-idle button {
+  padding: 9px 24px;
+}
+.live-scene.live-race footer {
+  background: #060d18;
+}
+.live-race footer span:only-child {
+  margin: auto;
+  color: #abeced;
+}
+
+.live-race .race-idle button {
+  cursor: pointer;
+}
+.live-race:has(.garage) :is(.race-board, header) * {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .speed-hud .live-race *,
+  .speed-hud .live-race *:before,
+  .speed-hud .live-race *:after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

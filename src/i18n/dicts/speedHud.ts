@@ -6,14 +6,15 @@
 export const speedHud = {
   "speedHud.title": "桌面速度悬浮窗",
   "speedHud.desc":
-    "可选的透明置顶小窗：速度仪表盘或角色模式，实时显示输出速度、首字性能、费用、各模型速度、今日用量与额度。",
+    "透明置顶小窗，支持仪表盘、角色、全员、办公室、竞速、监控和都市。可查看实时速度、工作状态、今日用量与额度。",
   "speedHud.enable": "启用速度悬浮窗",
   "speedHud.enableHint":
     "默认约 462×420，紧凑贴内容不铺满屏幕；可调缩放。关闭后不建窗，另行开启的实时共享仍可运行。",
   "speedHud.windowNote":
     "窗口透明置顶、不抢焦点，按住卡片/胶囊/角色区域即可拖动，位置自动记忆；Alt+F4 等关闭窗口会同时关闭此开关。",
   "speedHud.mode": "显示模式",
-  "speedHud.modeHint": "仪表盘与角色模式可随时切换；两种模式共用同一份实时数据与模型胶囊。",
+  "speedHud.modeHint": "七种视图共享实时数据。全员模式可切换舞台和总览。舞台内置 17 位动态角色，点击「互动」可以让她们互相回应。",
+  "speedHud.officeHint": "办公室内置 17 位角色的移动、落座和咖啡动作。安装完整角色包可解锁动态立绘与互动。点击工位体验动作，点击「全员」跨楼层定位。",
   "speedHud.modeDashboard": "速度仪表盘",
   "speedHud.modeCharacter": "角色模式",
   "speedHud.live": "多设备实时速度",
@@ -94,14 +95,15 @@ export type SpeedHudMessageKey = keyof typeof speedHud;
 export const speedHudEn: Record<SpeedHudMessageKey, string> = {
   "speedHud.title": "Desktop speed overlay",
   "speedHud.desc":
-    "Optional transparent always-on-top window: speed gauge or character mode, showing live output speed, TTFT, cost, per-model speed, today's usage and quota.",
+    "An optional always-on-top overlay with seven views for live speed, activity, usage and quota.",
   "speedHud.enable": "Enable speed overlay",
   "speedHud.enableHint":
     "Defaults to about 462×420, sized to its content instead of filling the screen; zoom is adjustable. When off, the window closes. Live sharing can still run independently.",
   "speedHud.windowNote":
     "The window is transparent, always on top and does not steal focus. Drag from cards, the pill or the character; position is remembered. Closing the window also turns this switch off.",
   "speedHud.mode": "Display mode",
-  "speedHud.modeHint": "Switch between the gauge and character modes at any time; both share the same live data and model pill.",
+  "speedHud.officeHint": "Office includes movement, seating and coffee poses for 17 characters. Install full packs for animated portraits and interactions. Select a desk for actions or Team to switch floors.",
+  "speedHud.modeHint": "Seven views share live data. Crew offers Stage and All views. The stage includes 17 animated characters. Select Pair to make them interact.",
   "speedHud.modeDashboard": "Speed gauge",
   "speedHud.modeCharacter": "Character",
   "speedHud.live": "Live speed across devices",

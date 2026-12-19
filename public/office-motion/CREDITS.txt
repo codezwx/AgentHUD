@@ -1,0 +1,34 @@
+AgentHUD 办公室动作图集 / Office animation sheets
+仅供非商业使用 / Non-commercial use only
+
+原画 / Artwork by ZipZipPipe
+角色包 / Character packs by Agent Speed (zoefix)
+https://github.com/zoefix/agent-speed
+https://github.com/codezwx/AI-Character-Packs
+
+Office poses adapted with image_gen from the pack previews, then converted to WebP at 62.5% resolution for AgentHUD. The original illustrations and these assets are not covered by the software's MIT license.
+工位近景来自原角色包的 wait、focus 骨骼姿势，经 AgentHUD 渲染并以面部为中心取景，沿用各自角色的署名与许可。
+The desk-wait and desk-focus portraits are native renders of the packs' wait and focus rigs, framed around the face by AgentHUD. Original character credits and terms apply.
+office-rig 目录包含同版本角色包的 wait 骨骼与纹理（gzip 和 WebP 转码）。17 张 *-seated.webp 坐姿图集由 image_gen 分别参考各自的 wait 近景改绘，每张含静置、左右手敲键和眨眼四个完整姿势，沿用下方各角色原始署名与许可。
+The office-rig files contain the same packs' wait rigs and textures, converted to gzip and WebP. Each of the 17 seated sheets was adapted with image_gen from the corresponding wait portrait and includes four full illustrations for resting, typing and blinking. The original credits and terms apply.
+DeepSeek 原角色创作者为上善无形，插画为 ZipZipPipe。DeepSeek 动作图集为改编作品，沿用 CC BY-NC-SA 4.0。
+DeepSeek original character by 上善无形, illustrated by ZipZipPipe. DeepSeek adaptations are shared under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+Claude-chan · claude-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/claude
+DeepSeek-chan · deepseek-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/deepseek
+Gemini-chan · gemini-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/gemini
+GLM-chan · glm-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/glm
+GPT-chan · gpt-6.zip · https://genderswapai.com/zh-CN/ai-gijinka/gpt
+Grok-chan · grok-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/grok
+Hunyuan-chan · hunyuan-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/hunyuan
+JEV-chan · jev-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/jev
+Kimi-chan · kimi-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/kimi
+Llama-chan · llama-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/llama
+MiniMax-chan · minimax-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/minimax
+Mistral-chan · mistral-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/mistral
+Perplexity-chan · perplexity-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/perplexity
+Qwen-chan · qwen-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/qwen
+RWKV-chan · rwkv-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/rwkv
+Seed-chan · seed-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/seed
+Wenxin-chan · wenxin-5.zip · https://genderswapai.com/zh-CN/ai-gijinka/wenxin

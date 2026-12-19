@@ -1,0 +1,217 @@
+.live-crew header nav:has(.crew-play) button {
+  padding-inline: 10px;
+  white-space: nowrap;
+}
+.live-crew header:has(.crew-play) section {
+  gap: 6px;
+}
+.live-crew header .crew-play {
+  color: var(--gold);
+  min-width: 71px;
+}
+.live-crew header .crew-play:disabled {
+  color: #fff5cd;
+  background: #e4ab512a;
+  cursor: default;
+}
+.crew-exchange {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  top: 85px;
+  left: calc(50% - 103px);
+  translate: -50% 0;
+  width: 138px;
+  height: 100px;
+}
+.crew-exchange[data-left="1"] {
+  left: calc(50% + 103px);
+}
+.crew-stage[data-size="2"] .crew-exchange {
+  left: 50%;
+  width: 194px;
+}
+.crew-signal {
+  --sign: 1;
+  --delay: 0.54s;
+  position: absolute;
+  inset: 0;
+  color: var(--hue);
+}
+.crew-signal[data-side="1"] {
+  --sign: -1;
+}
+.crew-signal[data-reply="true"] {
+  --delay: 2.04s;
+}
+.crew-flight {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  left: 50%;
+  top: 50%;
+  width: 44px;
+  height: 44px;
+  translate: -50% -50%;
+  opacity: 0;
+  filter: drop-shadow(0 1px 2px #0a0c2e) drop-shadow(0 0 6px var(--hue));
+}
+.crew-flight i {
+  display: block;
+  width: 100%;
+  background-repeat: no-repeat;
+}
+.crew-flight:before,
+.crew-flight:after {
+  content: "✦";
+  color: #fff8df;
+  position: absolute;
+  font-size: 15px;
+  top: -8px;
+  left: 1px;
+}
+.crew-flight:after {
+  top: auto;
+  left: auto;
+  bottom: -2px;
+  right: -4px;
+  font-size: 12px;
+}
+.crew-exchange[data-kind="gift"] .crew-signal {
+  animation: crew-toss 1.36s var(--delay) ease-in-out both;
+}
+.crew-exchange[data-kind="gift"] .crew-flight {
+  animation: crew-arc 1.36s var(--delay) ease-in-out both;
+}
+@keyframes crew-toss {
+  from {
+    transform: translateX(calc(-50% * var(--sign)));
+  }
+  to {
+    transform: translateX(calc(50% * var(--sign)));
+  }
+}
+@keyframes crew-arc {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translateY(22px) scale(0.33);
+  }
+  17%,
+  83% {
+    opacity: 1;
+    transform: translateY(7px) scale(0.9);
+  }
+  49% {
+    opacity: 1;
+    transform: translateY(-46px) rotate(calc(var(--sign) * 12deg)) scale(1.1);
+  }
+}
+.crew-exchange[data-kind="wave"] .crew-flight {
+  left: calc(50% - var(--sign) * 31%);
+  top: 0;
+  animation: crew-heart 1.5s var(--delay) ease-out both;
+}
+@keyframes crew-heart {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.3);
+  }
+  21% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1.18);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-12px) scale(0.95);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-45px) rotate(13deg) scale(0.55);
+  }
+}
+.crew-exchange[data-kind="cheer"] .crew-signal {
+  animation: crew-join 0.92s 0.83s ease-in-out both;
+}
+.crew-exchange[data-kind="cheer"] .crew-flight {
+  animation: crew-glint 1s 0.82s ease-in-out both;
+}
+@keyframes crew-join {
+  from {
+    transform: translate(calc(-50% * var(--sign)), 15px);
+  }
+  to {
+    transform: translate(0, -53px);
+  }
+}
+@keyframes crew-glint {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  22%,
+  89% {
+    opacity: 1;
+    rotate: 90deg;
+  }
+}
+.crew-burst {
+  position: absolute;
+  top: -3px;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  color: #ffedac;
+  translate: -50% -50%;
+  filter: drop-shadow(0 0 7px #ffbb32);
+  animation: crew-bloom 1.65s 1.59s ease-out both;
+}
+.crew-burst i {
+  position: absolute;
+  width: 3px;
+  height: 13px;
+  border-radius: 60%;
+  background: white;
+  transform: translateY(-34px);
+}
+.crew-burst i:nth-child(odd) {
+  height: 6px;
+  background: #ffcf77;
+}
+@keyframes crew-bloom {
+  0% {
+    opacity: 0;
+    scale: 0.12;
+  }
+  17% {
+    opacity: 1;
+    scale: 1.25;
+  }
+  55% {
+    opacity: 0.95;
+    scale: 1;
+    rotate: 11deg;
+  }
+  100% {
+    opacity: 0;
+    scale: 1.45;
+    rotate: 22deg;
+  }
+}
+.crew-player[data-gesture] .crew-orbit {
+  animation: crew-answer 1.62s 0.3s both;
+}
+.crew-player[data-gesture="reply"] .crew-orbit {
+  animation-delay: 1.84s;
+}
+@keyframes crew-answer {
+  45% {
+    filter: brightness(1.52);
+    scale: 1.08;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crew-exchange {
+    display: none;
+  }
+}

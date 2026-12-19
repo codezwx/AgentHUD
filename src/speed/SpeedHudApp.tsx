@@ -5,7 +5,7 @@
  * - 角色：自动跟随最快模型厂商，或按 config.pin 手选固定（按需安装）；
  * - 配置：Tauri 下经 set_speed_hud_config 落盘 + 热推，预览模式下仅本地生效。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { PoseBand, SpeedCharacterPack, SpeedHudConfig, SpeedHudSnapshot } from "./types";
 import {
   IS_TAURI,
@@ -28,13 +28,17 @@ import {
   intensityForTps,
   type CharacterChoice,
 } from "./speedModel";
-import type { VendorDef } from "./vendors";
+import { resolveVendor, type VendorDef } from "./vendors";
+import { usePulse } from "./usePulse";
+import { appendReading, type Reading } from "./monitorModel";
+import { Scene, Companion } from "./Scene";
 import { MiniToolbar } from "./components";
 import { Dashboard } from "./Dashboard";
 import { Wings } from "./Wings";
 import { CharacterStage, type StageInfo } from "./CharacterStage";
 import { charDisplayName } from "./stageName";
 
+const MemoCompanion=memo(Companion);
 const DRAG: Record<string, string> = IS_TAURI ? { "data-tauri-drag-region": "" } : {};
 
 const EMPTY_STAGE: StageInfo = { source: "empty", packId: null, pose: null, phase: "empty", error: null };
@@ -122,10 +126,18 @@ export function SpeedHudApp() {
     applyConfig({ ...config, ...patch });
   }, [applyConfig, config]);
 
-  // ===== 数据轮询（1s；页面隐藏不查；请求完成后才排下一次，绝不重叠）=====
+  // ===== 数据轮询（500ms；页面隐藏不查；请求完成后才排下一次，绝不重叠）=====
   const [snapshot, setSnapshot] = useState<SpeedHudSnapshot | null>(null);
+  const pulse = usePulse(snapshot);
   const [stale, setStale] = useState(false);
-  const [history, setHistory] = useState<number[]>([]);
+  const [series, setSeries] = useState<Reading[]>([]);
+  const history = useMemo(() => series.slice(-48).map(p => p.tps ?? 0), [series]);
+  const scopeKey = JSON.stringify([config?.speedScope, config?.speedDevices, config?.liveSync]);
+  const currentScope = useRef(scopeKey);
+  useEffect(() => {
+    currentScope.current = scopeKey;
+    setSeries([]);
+  }, [scopeKey]);
   const snapshotRef = useRef<SpeedHudSnapshot | null>(null);
   snapshotRef.current = snapshot;
   useEffect(() => {
@@ -133,7 +145,6 @@ export function SpeedHudApp() {
     let timer = 0;
     let failures = 0;
     let busy = false;
-    let lastBucket = 0;
     const tick = async () => {
       if (stopped || busy) return;
       if (document.hidden) {
@@ -143,19 +154,21 @@ export function SpeedHudApp() {
       busy = true;
       const started = performance.now();
       try {
+        const scope = currentScope.current;
         const s = await getSpeedHudSnapshot();
         if (stopped) return;
+        if (scope !== currentScope.current) {
+          timer = window.setTimeout(tick, 50);
+          return;
+        }
         failures = 0;
         setSnapshot(s);
         setStale(false);
-        const bucket = Math.floor(s.ts / 1000);
-        const sameSecond = bucket === lastBucket;
-        lastBucket = bucket;
-        setHistory(prev => [...(sameSecond ? prev.slice(0,-1) : prev.slice(-47)), s.totalTps]);
+        setSeries(prev => appendReading(prev, s));
       } catch {
         if (stopped) return;
         failures += 1;
-        if (failures >= 2) { setStale(true); setSnapshot(null); }
+        if (failures >= 2) { setStale(true); setSnapshot(null); setSeries([]); }
       } finally { busy = false; }
       if (!stopped) timer = window.setTimeout(tick, Math.max(50,500-(performance.now()-started)));
     };
@@ -184,7 +197,7 @@ export function SpeedHudApp() {
     const stop = onPackChange(() => rescan(v => v+1));
     return () => { void stop.then(unlisten => unlisten()); };
   }, []);
-  const needsPacks = config?.mode === "character" && !config.customImage;
+  const needsPacks = config?.mode === "office" || config?.mode === "crew" || (config?.mode === "character" && !config.customImage);
   useEffect(() => {
     if (!needsPacks) { setScanned(false); return; }
     let cancelled = false;
@@ -210,6 +223,7 @@ export function SpeedHudApp() {
     setViewRaw((prev) => (prev.band === next.band && Math.abs(prev.tps - next.tps) < 0.015 ? prev : next));
   }, []);
   useEffect(() => {
+    if (config?.mode !== "character" && config?.mode !== "dashboard") return;
     let raf = 0;
     let last = performance.now();
     let lastStateAt = 0;
@@ -238,11 +252,12 @@ export function SpeedHudApp() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [setView]);
+  }, [setView, config?.mode]);
 
   // ===== 角色选择：最快模型自动 / 手选固定；空闲保持上一次厂商 =====
   const lastVendorRef = useRef<VendorDef | null>(null);
-  const autoVendor = fastestVendor(snapshot, vendors);
+  const latest = snapshot?.actions?.[0];
+  const autoVendor = fastestVendor(snapshot, vendors) ?? (latest && (resolveVendor(latest.model,null,vendors) ?? resolveVendor(latest.source,null,vendors)));
   if (autoVendor) lastVendorRef.current = autoVendor;
   const choice: CharacterChoice = useMemo(() => {
     if (!config) {
@@ -253,7 +268,7 @@ export function SpeedHudApp() {
 
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, retry] = useState(0);
-  const missingId = needsPacks && scanned && catalogReady && !choice.pack && IS_TAURI && choice.vendor.id !== "agent" ? choice.vendor.packId : null;
+  const missingId = config?.mode === "character" && needsPacks && scanned && catalogReady && !choice.pack && IS_TAURI && choice.vendor.id !== "agent" ? choice.vendor.packId : null;
   useEffect(() => {
     if (!missingId) return;
     let cancelled = false;
@@ -310,7 +325,8 @@ export function SpeedHudApp() {
     if (config && config.mode !== mode) patchConfig({ mode });
   }, [config, patchConfig]);
 
-  if (!config) {
+  // Resolve installed/custom packs before any worker requests the bundled sheets.
+  if (!config || (config.mode === "office" && !scanned)) {
     return <div className={`speed-hud is-booting ${preview ? "is-preview" : ""}`} aria-busy="true" />;
   }
 
@@ -342,6 +358,8 @@ export function SpeedHudApp() {
 
       {config.mode === "dashboard" ? (
         <Dashboard reduced={reducedMotion} snapshot={snapshot} speed={view.tps} band={view.band} locale={locale} history={history} t={t} preview={preview} />
+      ) : config.mode !== "character" ? (
+        <Scene key={scopeKey} pulse={pulse} mode={config.mode} s={snapshot} vendors={vendors} packs={packs} locale={locale} reduced={reducedMotion} series={series}/>
       ) : (
         <CharacterStage
           key={choice.pack ? choice.pack.dir + ":" + choice.pack.packVersion : config.customImage ?? "none"}
@@ -360,6 +378,7 @@ export function SpeedHudApp() {
       )}
 
       {config.mode === "character" && <Wings snapshot={snapshot} reduced={reducedMotion} band={active ? view.band : "idle"} locale={locale} fallback={displayName} history={history} />}
+      {config.mode==="character" && <MemoCompanion fallback={displayName} s={snapshot} locale={locale} vendor={choice.vendor} vendors={vendors} pinned={pinned}/>}
       <MiniToolbar
         config={config}
         pinnedName={pinned ? displayName : ""}

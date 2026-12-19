@@ -2,6 +2,7 @@
  * 桌面速度悬浮窗入口（speed-hud.html）。独立于 panel/dashboard 入口，单独打包。
  */
 import { createRoot } from "react-dom/client";
+import { Wallpaper } from "./speed/City";
 import { SpeedHudApp } from "./speed/SpeedHudApp";
 import { IS_TAURI } from "./speed/preview";
 import "./speed/speed-hud.css";
@@ -33,5 +34,7 @@ document.addEventListener(
 
 const root = document.getElementById("root");
 if (root) {
-  createRoot(root).render(<SpeedHudApp />);
+  const wall = new URLSearchParams(location.search).get("wall")==="1";
+  if(wall) root.classList.add("wallpaper");
+  createRoot(root).render(wall?<Wallpaper/>:<SpeedHudApp />);
 }

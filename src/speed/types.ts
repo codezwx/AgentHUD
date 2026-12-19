@@ -3,7 +3,9 @@
  * 序列化一一对应；浏览器预览模式使用 `preview.ts` 生成同构假数据（不发生产用）。
  */
 
-export type SpeedHudMode = "dashboard" | "character";
+export const HUD_MODES = ["dashboard","character","crew","office","race","monitor","city"] as const;
+export type SpeedHudMode = typeof HUD_MODES[number];
+export type WorkKind = "read"|"edit"|"search"|"delegate"|"shell"|"tool"|"active"|"output"|"idle"|"recent";
 
 /** 落盘 `~/.agenthud/speed_hud.json` 的配置（get/set_speed_hud_config）。 */
 export interface SpeedHudConfig {
@@ -12,6 +14,7 @@ export interface SpeedHudConfig {
   speedScope?: "local" | "all" | "selected";
   speedDevices?: string[];
   mode: SpeedHudMode;
+  wallpaper?: boolean;
   /** null = 自动跟随最快模型；否则为固定展示的 vendor key 或角色包 id。 */
   pin: string | null;
   /** 额外角色包目录（父目录或包目录），只读。 */
@@ -118,6 +121,7 @@ export interface QuotaUsage {
 }
 
 export interface SpeedDevice {
+  models?: Pick<SpeedHudModel,"source"|"modelId"|"tps"|"streams"|"estimated">[];
   id: string;
   name: string;
   tps: number;
@@ -126,7 +130,15 @@ export interface SpeedDevice {
   included: boolean;
 }
 
+export interface Delegation {
+  source: string;
+  model: string;
+  target?: string | null;
+  at: number;
+}
 export interface SpeedHudSnapshot {
+  delegations?: Delegation[];
+  actions?: {source:string;model:string;kind:WorkKind;at:number}[];
   network?: {status:string;devices:SpeedDevice[]} | null;
   ts: number;
   windowMs: number;

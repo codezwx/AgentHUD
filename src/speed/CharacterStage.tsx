@@ -5,6 +5,7 @@ import { pickAvailablePose } from "./speedModel";
 import { characterAdapter, loadSpeedLocalImage } from "./api";
 import { IS_TAURI } from "./preview";
 import { RigPlayer, type RigPlayerStatus } from "./rig/RigPlayer";
+import type { CrewGesture } from "./rig/crewMotion";
 import type { SpeedT } from "./i18n";
 import { charDisplayName } from "./stageName";
 
@@ -30,6 +31,9 @@ interface Props {
   t: SpeedT;
   onInfo: (info: StageInfo) => void;
   adapter?: CharacterSourceAdapter;
+  initialTime?: number;
+  crossfade?: boolean;
+  gesture?: CrewGesture;
 }
 
 interface LoadedImage {
@@ -49,6 +53,9 @@ export function CharacterStage({
   t,
   onInfo,
   adapter,
+  initialTime,
+  crossfade,
+  gesture,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const playerRef = useRef<RigPlayer | null>(null);
@@ -122,6 +129,8 @@ export function CharacterStage({
     const player = new RigPlayer({
       canvas,
       motion: pack?.motion,
+      initialTime,
+      crossfade,
       reducedMotion,
       frozenTimeSec,
       onStatus: (st) => {
@@ -149,6 +158,10 @@ export function CharacterStage({
     // canTryPack 由 packKey/failed/usingImage 推导；reducedMotion 中途变化用下方 effect 同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canTryPack, packKey, usingImage, imageFailed, adapter]);
+
+  useEffect(() => {
+    playerRef.current?.setCrewGesture(gesture);
+  }, [gesture, canTryPack, packKey, adapter]);
 
   // 播放器参数：强度 / 冻结时钟 / 减少动态
   useEffect(() => {

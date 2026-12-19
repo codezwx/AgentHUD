@@ -14,8 +14,18 @@ use std::{
 const STALE: i64 = 300_000;
 const TAIL: u64 = 512 * 1024;
 
+const DISPATCH_MS: i64 = 6_000;
+
+struct Dispatch {
+    at: i64,
+    model: String,
+    call: String,
+    child: Option<String>,
+}
+
 #[derive(Default)]
 struct Stream {
+    dispatches: VecDeque<Dispatch>,
     offset: u64,
     model: String,
     provider: String,
@@ -24,6 +34,7 @@ struct Stream {
     generating: bool,
     task: Option<bool>,
     tool: bool,
+    action: Option<&'static str>,
     last: i64,
     modern: bool,
     legacy_total: Option<(i64, i64)>,
@@ -39,7 +50,51 @@ fn stamp(v: &Value) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
+fn tool_kind(name: &str) -> &'static str {
+    match name {
+        "Read" | "read_file" => "read",
+        "Write" | "Edit" | "MultiEdit" | "apply_patch" | "patch_apply_begin" => "edit",
+        "Grep" | "Glob" | "WebSearch" | "web_search_call" | "search" => "search",
+        "Bash" | "shell" | "exec_command" | "exec_command_begin" | "shell_command" => "shell",
+        "Agent" | "Task" | "spawn_agent" => "delegate",
+        _ => "tool",
+    }
+}
+
 impl Stream {
+    fn dispatch(&mut self, ts: i64, call: &Value) {
+        let id = call.as_str().filter(|id| id.len() <= 256).unwrap_or("");
+        if !id.is_empty() && self.dispatches.iter().any(|d| d.call == id) {
+            return;
+        }
+        if self.dispatches.len() == 8 {
+            self.dispatches.pop_front();
+        }
+        self.dispatches.push_back(Dispatch {
+            at: ts, model: self.model.clone(), call: id.into(), child: None,
+        });
+    }
+
+    // Resolve only an explicit child id from a matching Codex spawn response.
+    // Neither tool arguments nor responses nor thread ids enter the snapshot.
+    fn spawn_result(&mut self, payload: &Value) {
+        let Some(call) = payload["call_id"].as_str().filter(|s| !s.is_empty()) else { return };
+        let Some(index) = self.dispatches.iter().position(|d| d.call == call) else { return };
+        let output = &payload["output"];
+        let decoded = output.as_str().filter(|s| s.len() <= 4096)
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let result = decoded.as_ref().unwrap_or(output);
+        if !result["error"].is_null() || !payload["error"].is_null() {
+            self.dispatches.remove(index);
+            return;
+        }
+        if let Some(id) = result["agent_id"].as_str().or_else(|| payload["new_thread_id"].as_str())
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+        {
+            self.dispatches[index].child = Some(format!("codex:{id}"));
+        }
+    }
+
     fn begin(&mut self, ts: i64) {
         if let Some(partial) = self.partial.take() {
             self.completed.push_back(partial);
@@ -47,6 +102,7 @@ impl Stream {
                 self.completed.pop_front();
             }
         }
+        self.action = None;
         self.step_id.clear();
         self.task = Some(true);
         self.tool = false;
@@ -112,6 +168,12 @@ impl Stream {
                     self.first.get_or_insert(ts);
                 }
                 "tool.execution_start" | "tool.execution_complete" => {
+                    self.action = (kind == "tool.execution_start").then(|| {
+                        tool_kind(v["data"]["toolName"].as_str().unwrap_or(""))
+                    });
+                    if self.action == Some("delegate") {
+                        self.dispatch(ts, &v["data"]["toolCallId"]);
+                    }
                     self.task = Some(true);
                     self.tool = true;
                     self.stop();
@@ -144,6 +206,12 @@ impl Stream {
                 }
                 "turn/end" | "turn/abort" | "step/error" | "turn/error" => self.task = Some(false),
                 _ if kind.starts_with("tool/") => {
+                    self.action = (kind == "tool/start").then(|| {
+                        tool_kind(v["data"]["name"].as_str().unwrap_or(""))
+                    });
+                    if self.action == Some("delegate") {
+                        self.dispatch(ts, &v["data"]["id"]);
+                    }
                     self.task = Some(true);
                     self.tool = true;
                 }
@@ -199,6 +267,9 @@ impl Stream {
         if source == "claude" {
             let msg = &v["message"];
             if kind == "assistant" {
+                self.action = msg["content"].as_array()
+                    .and_then(|a| a.iter().find(|b| b["type"] == "tool_use"))
+                    .map(|b| tool_kind(b["name"].as_str().unwrap_or("")));
                 self.tool = msg["stop_reason"] == "tool_use"
                     || msg["content"]
                         .as_array()
@@ -236,6 +307,13 @@ impl Stream {
                         self.model = m.into()
                     } else {
                         return;
+                    }
+                    for block in msg["content"].as_array().into_iter().flatten() {
+                        if block["type"] == "tool_use"
+                            && tool_kind(block["name"].as_str().unwrap_or("")) == "delegate"
+                        {
+                            self.dispatch(ts, &block["id"]);
+                        }
                     }
                     self.first.get_or_insert(ts);
                     if !msg["stop_reason"].is_null() {
@@ -278,6 +356,18 @@ impl Stream {
         }
         let p = &v["payload"];
         let ty = p["type"].as_str().unwrap_or("");
+        if kind == "response_item" && ty.ends_with("_call")
+            && tool_kind(p["name"].as_str().unwrap_or("")) == "delegate"
+        {
+            self.dispatch(ts, &p["call_id"]);
+        } else if (kind == "response_item" && ty == "function_call_output")
+            || (kind == "event_msg" && ty == "collab_agent_spawn_end")
+        {
+            self.spawn_result(p);
+        }
+        if kind == "event_msg" && ty.ends_with("_end") {
+            self.action = None;
+        }
         let role = p["role"].as_str().unwrap_or("");
         if kind == "event_msg"
             && matches!(
@@ -294,6 +384,7 @@ impl Stream {
         {
             self.task = Some(true);
             self.tool = true;
+            self.action = Some(tool_kind(ty));
         } else if kind == "event_msg"
             && matches!(ty, "agent_message_delta" | "agent_reasoning_delta")
         {
@@ -308,6 +399,7 @@ impl Stream {
                 || (ty == "message" && role == "assistant"))
         {
             self.task = Some(true);
+            self.action = ty.ends_with("_call").then(|| tool_kind(p["name"].as_str().unwrap_or(ty)));
             self.tool = ty.ends_with("_call") || ty.ends_with("_output");
         }
         match kind {
@@ -622,6 +714,8 @@ impl Monitor {
         self.discover(now);
         let mut active = HashMap::new();
         let mut raw = Vec::new();
+        let mut dispatched = Vec::new();
+        let mut models = HashMap::new();
         for (path, (source, key)) in &self.paths {
             let Some(len) = recent(path, now) else {
                 continue;
@@ -629,6 +723,15 @@ impl Monitor {
             let stream = self.streams.entry(path.clone()).or_default();
             if stream.refresh(path, source, key, len).is_err() {
                 continue;
+            }
+            if !stream.model.is_empty() {
+                models.insert(key.as_str(), stream.model.clone());
+            }
+            stream.dispatches.retain(|d| now.saturating_sub(d.at) <= DISPATCH_MS);
+            for d in &stream.dispatches {
+                if d.at <= now {
+                    dispatched.push((*source, d.model.clone(), d.child.clone(), d.at));
+                }
             }
             raw.extend(
                 stream
@@ -656,6 +759,14 @@ impl Monitor {
                         && (*source == "dsh" || now - stream.last <= super::IN_FLIGHT_STALE_MS)
                 });
                 tasks.tail(key, busy, output, &stream.model);
+                if busy {
+                    let kind = if stream.tool {
+                        stream.action.unwrap_or("active")
+                    } else if output.is_some() { "output" } else { "active" };
+                    tasks.actions.push(super::activity::Action {
+                        source: (*source).into(), model: stream.model.clone(), at: stream.last, kind,
+                    });
+                }
             }
             if *source == "copilot" {
                 continue;
@@ -682,6 +793,14 @@ impl Monitor {
                     );
                 }
             }
+        }
+        // All tails have been read so parent/child discovery order does not matter.
+        dispatched.sort_by_key(|d| std::cmp::Reverse(d.3));
+        for (source, model, child, at) in dispatched.into_iter().take(64) {
+            tasks.delegations.push(super::activity::Delegation {
+                source: source.into(), model, at,
+                target: child.as_deref().and_then(|id| models.get(id)).cloned(),
+            });
         }
         for (path, state) in &self.streams {
             if !self.paths.contains_key(path) {
@@ -970,6 +1089,59 @@ mod tests {
     }
 
     #[test]
+    fn crew_dispatch_survives_tool_output_and_resolves_only_its_child() {
+        let mut parent = tempfile::NamedTempFile::new().unwrap();
+        let mut child = tempfile::NamedTempFile::new().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut monitor = Monitor::default();
+        monitor.paths.insert(parent.path().to_owned(), ("codex", "codex:parent".into()));
+        monitor.paths.insert(child.path().to_owned(), ("codex", "codex:secret".into()));
+        writeln!(parent, "{}", event("turn_context", now, json!({"model":"gpt"}))).unwrap();
+        let spawn = event("response_item", now, json!({
+            "type":"function_call","name":"spawn_agent","arguments":"private prompt","call_id":"a"
+        }));
+        writeln!(parent, "{spawn}\n{spawn}").unwrap();
+        let response = event("response_item", now+10, json!({
+            "type":"function_call_output","call_id":"a","output":json!({"agent_id":"secret"}).to_string()
+        }));
+        writeln!(parent, "{response}").unwrap();
+        writeln!(child, "{}", event("turn_context", now, json!({"model":"mini"}))).unwrap();
+        for age in [500, DISPATCH_MS+1] {
+            monitor.checked = now+age;
+            let mut tasks = super::super::activity::Activity::default();
+            monitor.merge(&mut vec![], now+age, &mut tasks);
+            if age > DISPATCH_MS {
+                assert!(tasks.delegations.is_empty());
+            } else {
+                assert_eq!(tasks.delegations.len(), 1);
+                let d = &tasks.delegations[0];
+                assert_eq!(d.target.as_deref(), Some("mini"));
+                assert_eq!(d.model, "gpt");
+                assert_eq!(d.at, now);
+                let text = serde_json::to_string(d).unwrap();
+                assert!(!text.contains("secret") && !text.contains("private prompt"));
+            }
+        }
+    }
+
+    #[test]
+    fn crew_dispatch_no_target_guess_and_failed_spawn_is_dropped() {
+        let mut s = Stream::default();
+        s.event("claude","claude:b",&event("assistant",12000,json!({})));
+        s.event("claude","claude:b",&json!({
+            "type":"assistant","timestamp":"2026-01-01T00:00:00Z",
+            "message":{"model":"sonnet","content":[{"type":"text"},{"type":"tool_use","name":"Agent","id":"x"}]}
+        }));
+        assert_eq!(s.dispatches.len(),1);
+        assert_eq!(s.dispatches[0].model, "sonnet");
+        assert!(s.dispatches[0].child.is_none());
+        s.spawn_result(&json!({"call_id":"wrong","output":{"agent_id":"other"}}));
+        assert!(s.dispatches[0].child.is_none());
+        s.spawn_result(&json!({"call_id":"x","output":{"error":"aborted"}}));
+        assert!(s.dispatches.is_empty());
+    }
+
+    #[test]
     fn task_survives_tool_gap_and_ends_without_output() {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         let now = chrono::Utc::now().timestamp_millis();
@@ -995,6 +1167,8 @@ mod tests {
                 assert_eq!(aggregate_live(&samples, ts, 3000).2, 0.);
             }
             let keys = tasks.finish(&mut []);
+            assert_eq!(keys.actions.len(),want.0);
+            if ty == "exec_command_begin" { assert_eq!(keys.actions[0].kind,"shell"); }
             assert_eq!((keys.sessions.len(), keys.streams.len()), want, "{ty}");
         }
     }

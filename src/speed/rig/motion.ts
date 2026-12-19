@@ -63,7 +63,9 @@ export class CharacterMotion {
   private resting = true;
   private readonly profile;
 
-  constructor(profile?: SpeedCharacterPack["motion"]) {
+  constructor(profile?: SpeedCharacterPack["motion"], initialTime = 0) {
+    this.time = initialTime;
+    this.beat = initialTime * this.bpm / 60;
     this.profile = {
       tempo:Math.max(.25,factor(profile?.tempo)), sway:factor(profile?.sway),
       energy:factor(profile?.energy), bounce:factor(profile?.bounce), seated:profile?.seated===true,

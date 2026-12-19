@@ -16,12 +16,34 @@ fn fresh(now: i64, at: i64, ttl: i64) -> bool {
 
 #[derive(Default)]
 pub(super) struct Activity {
+    pub delegations: Vec<Delegation>,
+    pub actions: Vec<Action>,
     // Keep requests separate even if multiple streams belong to one session.
     tasks: HashMap<String, HashMap<String, String>>,
 }
 
+// A dispatch can start and finish between HUD polls. Keep it separate from the
+// current activity so it never creates a session, stream, or extra roster entry.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct Delegation {
+    pub source: String,
+    pub model: String,
+    pub target: Option<String>,
+    pub at: i64,
+}
+
+// Local view only. No arguments, session keys or file names.
+#[derive(Clone, Debug, serde::Serialize)]
+pub(super) struct Action {
+    pub source: String,
+    pub model: String,
+    pub kind: &'static str,
+    pub at: i64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Keys {
+    pub actions: Vec<Action>,
     pub sessions: Vec<String>,
     pub streams: Vec<String>,
     pub model_streams: HashMap<(String, String), Vec<String>>,
@@ -131,6 +153,9 @@ impl Activity {
                 }
             }
         }
+        keys.actions = self.actions;
+        keys.actions.sort_by_key(|a| std::cmp::Reverse(a.at));
+        keys.actions.truncate(64);
         keys.sessions.sort_unstable();
         keys.streams.sort_unstable();
         keys

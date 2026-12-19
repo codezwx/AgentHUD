@@ -5,6 +5,7 @@
 export type SpeedLocale = "zh" | "en";
 
 const zh = {
+  "mode.crew":"全员", "mode.office":"办公室", "mode.race":"竞速", "mode.monitor":"监控", "mode.city":"都市",
   "status.idle": "待命",
   "status.cruise": "巡航",
   "status.boost": "加速",
@@ -86,6 +87,7 @@ const zh = {
 export type SpeedMessageKey = keyof typeof zh;
 
 const en: Record<SpeedMessageKey, string> = {
+  "mode.crew":"Crew", "mode.office":"Office", "mode.race":"Race", "mode.monitor":"Metrics", "mode.city":"City",
   "status.idle": "Idle",
   "status.cruise": "Cruising",
   "status.boost": "Boosting",

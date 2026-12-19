@@ -1,0 +1,41 @@
+AgentHUD 全员舞台 / Crew stage
+仅供非商业使用 / Non-commercial only
+Illustrations by ZipZipPipe. Character packs and rigs by Agent Speed (zoefix), see ../agent-speed-LICENSE.txt.
+https://github.com/codezwx/AI-Character-Packs
+DeepSeek character by 上善无形, illustrated by ZipZipPipe. CC BY-NC-SA 4.0 https://creativecommons.org/licenses/by-nc-sa/4.0/
+Adapted for AgentHUD (offline WebP atlases, compressed rig data, runtime animation). DeepSeek adaptations retain CC BY-NC-SA 4.0.
+
+claude v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/claude
+Illustration by ZipZipPipe, used with the artist's permission.
+deepseek v5  ZipZipPipe (original character: 上善无形)  https://genderswapai.com/zh-CN/ai-gijinka/deepseek
+CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/). Original character: 上善无形; illustration: ZipZipPipe; rigged and posed for AgentSpeed.
+gemini v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/gemini
+Illustration by ZipZipPipe, used with the artist's permission.
+glm v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/glm
+Illustration by ZipZipPipe, used with the artist's permission.
+gpt v6  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/gpt
+Illustration by ZipZipPipe, used with the artist's permission.
+grok v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/grok
+Illustration by ZipZipPipe, used with the artist's permission.
+hunyuan v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/hunyuan
+Illustration by ZipZipPipe, used with the artist's permission.
+jev v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/jev
+Illustration by ZipZipPipe, used with the artist's permission.
+kimi v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/kimi
+Illustration by ZipZipPipe, used with the artist's permission.
+llama v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/llama
+Illustration by ZipZipPipe, used with the artist's permission.
+minimax v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/minimax
+Illustration by ZipZipPipe, used with the artist's permission.
+mistral v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/mistral
+Illustration by ZipZipPipe, used with the artist's permission.
+perplexity v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/perplexity
+Illustration by ZipZipPipe, used with the artist's permission.
+qwen v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/qwen
+Illustration by ZipZipPipe, used with the artist's permission.
+rwkv v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/rwkv
+Illustration by ZipZipPipe, used with the artist's permission.
+seed v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/seed
+Illustration by ZipZipPipe, used with the artist's permission.
+wenxin v5  ZipZipPipe  https://genderswapai.com/zh-CN/ai-gijinka/wenxin
+Illustration by ZipZipPipe, used with the artist's permission.

@@ -31,6 +31,19 @@ function near(a, b, eps, name) { ok(Math.abs(a - b) <= eps, name, `got ${a} want
 // 打包纯 TS 模块（无 React / Tauri 依赖）
 const entry = path.join(TMP, "entry.ts");
 fs.writeFileSync(entry, [
+  `export { chooseFrame, deskPortrait, deskAsset, hasOfficeSheets,loadOfficeSheet } from ${JSON.stringify(path.join(ROOT, "src/speed/officeFrames.ts"))};`,
+  `export { officeMotion } from ${JSON.stringify(path.join(ROOT, "src/speed/rig/officeMotion.ts"))};`,
+  `export { typingRig, typingAsset, TypingMotion } from ${JSON.stringify(path.join(ROOT, "src/speed/rig/typingPose.ts"))};`,
+  `export * as trips from ${JSON.stringify(path.join(ROOT, "src/speed/officeTrips.ts"))};`,
+  `export * as office from ${JSON.stringify(path.join(ROOT, "src/speed/officeModel.ts"))};`,
+  `export * as scenes from ${JSON.stringify(path.join(ROOT, "src/speed/roster.ts"))};`,
+  `export * as crewWork from ${JSON.stringify(path.join(ROOT, "src/speed/crewWork.ts"))};`,
+  `export * as crewAssets from ${JSON.stringify(path.join(ROOT, "src/speed/crewAssets.ts"))};`,
+  `export * as gestures from ${JSON.stringify(path.join(ROOT,"src/speed/rig/crewMotion.ts"))};`,
+  `export * as crew from ${JSON.stringify(path.join(ROOT, "src/speed/crewModel.ts"))};`,
+  `export * as monitor from ${JSON.stringify(path.join(ROOT, "src/speed/monitorModel.ts"))};`,
+  `export * as race from ${JSON.stringify(path.join(ROOT, "src/speed/raceModel.ts"))};`,
+  `export {teams,characterPaint} from ${JSON.stringify(path.join(ROOT,"src/speed/teams.ts"))};`,
   `export * as vendors from ${JSON.stringify(path.join(ROOT, "src/speed/vendors.ts"))};`,
   `export * as model from ${JSON.stringify(path.join(ROOT, "src/speed/speedModel.ts"))};`,
   `export * as fmt from ${JSON.stringify(path.join(ROOT, "src/speed/format.ts"))};`,
@@ -43,7 +56,446 @@ fs.writeFileSync(entry, [
 ].join("\n"));
 const outfile = path.join(TMP, "bundle.mjs");
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "node", outfile, logLevel: "silent" });
-const { stabilizeLegSeams, applyTurn, canTurn, CharacterMotion, vendors, model, fmt, rig, maskAccountText, speedHud, speedHudEn } = await import(pathToFileURL(outfile).href);
+const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, stabilizeLegSeams, applyTurn, canTurn, CharacterMotion, vendors, model, fmt, rig, maskAccountText, speedHud, speedHudEn } = await import(pathToFileURL(outfile).href);
+
+// Crew seats follow identities across sampling ticks. Never sort a focused actor away.
+{
+  const {crew:{arrangeCrew,crewPage,sampleCrew}}=await import(pathToFileURL(outfile).href);
+  const cast=sampleCrew(0);
+  eq(cast.length,17,"all builtin crew members in idle preview");
+  eq(new Set(cast.map(m=>m.vendor.packId)).size,17,"unique crew artwork keys");
+  const [a,b,c,d]=cast;
+  const ids=[a.id,b.id,c.id];
+  const faster={...c,tps:1200};
+  const steady=arrangeCrew([faster,b,a],ids);
+  eq(steady.map(m=>m.id).join(),ids.join(),"speed changes do not swap crew seats");
+  eq(steady[2].tps,1200,"seats display updated observations");
+  eq(arrangeCrew([c,d,a],ids)[1],d,"new member fills a vacancy");
+  eq(arrangeCrew([c,b],ids)[1],b,"keep surviving seat when the page shrinks");
+  eq(arrangeCrew([c,b],ids)[0],c,"move trailing member into vacant seat");
+  eq(arrangeCrew([],ids).length,0,"no stale crew after work ends");
+  eq(crewPage(17,6,16).pages,3,"17 members fit in three overview pages");
+  eq(crewPage(17,3,16).start,15,"stage page containing the last member");
+  eq(crewPage(17,6,15).start,12,"return to the selected member's overview");
+  eq(crewPage(3,3,16).page,0,"keep the current page in bounds after departures");
+  eq(crewPage(0,3,9).start,0,"no phantom page on standby");
+  for(let n=1;n<=17;n++){
+    const members=cast.slice(0,n);
+    const result=arrangeCrew(members.slice().reverse(),cast.filter((_,i)=>i%2).map(m=>m.id));
+    ok(result.length===n && new Set(result).size===n && result.every(r=>members.includes(r)), "no duplicates or missing actors at size "+n);
+  }
+}
+
+// Work notices use snapshot identities and timestamps, never guesses based on ranking.
+{
+  const {crew:{sampleCrew},crewWork:{WorkTracker,workingSeats,localDelegations,rehearseCrew}}=await import(pathToFileURL(outfile).href);
+  const [a,b,c]=sampleCrew(0);
+  const cast=[a,b,c], t=Date.UTC(2026,0,5,9);
+  const d={at:t,model:a.name,source:a.source,target:c.name};
+  const tracker=new WorkTracker();
+  eq(tracker.sample(t,cast,[],cast,false),undefined,"first observation is not a record");
+  const high={...b,tps:500,estimated:true},faster=[a,high,c];
+  const send=tracker.sample(t+200,faster,[d],cast,false);
+  eq(send.kind,"dispatch","task before celebration");
+  eq(send.target,c.id,"known child across a nonadjacent seat");
+  eq(tracker.sample(t+400,faster,[d],cast,true),undefined,"repeated snapshots do not replay dispatch");
+  const win=tracker.sample(t+4400,faster,[d],cast,false);
+  eq(win.actor,b.id,"queued record follows the right member");
+  ok(win.kind==="record"&&win.value===500&&win.estimated,"preserve estimated peak and sampled value");
+  eq(tracker.sample(t+4700,cast,[d],cast,false),undefined,"one dispatch per action");
+  eq(tracker.sample(t+5200,[{...b,tps:501}],[],cast,false),undefined,"suppress celebration storms");
+  eq(tracker.sample(t+25000,[{...b,tps:501}],[],cast,false),undefined,"cooldown still advances peak");
+  eq(tracker.sample(t+26000,[{...b,tps:502}],[],cast,false).actor,b.id,"new peak after cooldown");
+  eq(tracker.sample(t+86400000,[{...b,tps:503}],[],cast,false),undefined,"fresh baseline on a new day");
+  const other=new WorkTracker();
+  const unresolved={...d,target:null};
+  eq(other.sample(t,cast,[unresolved],cast,false),undefined,"allow time for child discovery");
+  eq(other.sample(t+2300,cast,[unresolved],cast,false).target,undefined,"unresolved child uses helper");
+  eq(other.sample(t+3000,cast,[d],cast,false),undefined,"late resolution is not a second dispatch");
+  eq(new WorkTracker().sample(t+50,cast,[{...d,target:a.name}],cast,false).target,undefined,"same model uses helper");
+  eq(new WorkTracker().sample(t+6100,cast,[d],cast,false),undefined,"do not replay old tools");
+  eq(new WorkTracker().sample(t,cast,[d],[],false),undefined,"no off-page celebrations");
+  eq(workingSeats([{...a,streams:0,kind:"recent"},{...b,streams:0,kind:"active",taskActive:true},c]).join(","),"1,2","links exclude stale speeds");
+  eq(workingSeats([{...a,streams:0,kind:"active"},{...b,streams:0,kind:"idle"}]).length,0,"no passive roster links");
+  eq(localDelegations({actions:[{kind:"delegate"},{kind:"read"}]}).length,1,"older snapshots support helper animation");
+  const demo=new WorkTracker();
+  const events=[];
+  for(let i=0;i<20000;i+=500){
+    const {cast:live,dispatches}=rehearseCrew(cast,i,t+i);
+    const e=demo.sample(t+i,live,dispatches,live,false);
+    if(e)events.push(e.kind);
+  }
+  eq(events.join(","),"dispatch,record","demo uses live event ordering");
+}
+
+// Check the exact offline rigs and atlases shipped to the crew, including all speed bands.
+{
+  const {crewAssets:{crewPack,crewAsset},gestures:{nextExchange,gestureFor,crewMotion,exchangeMs}}=await import(pathToFileURL(outfile).href);
+  const {gunzipSync}=await import("node:zlib");
+  eq(nextExchange(1,0,0),null,"solo display cannot start a pair gesture");
+  const events=Array.from({length:6},(_,i)=>nextExchange(3,i,0));
+  eq(new Set(events.map(e=>e.kind)).size,3,"three exchange styles");
+  eq(new Set(events.flatMap(e=>[e.from,e.to])).size,3,"both sides of the stage participate");
+  ok(events.every(e=>Math.abs(e.from-e.to)===1 && gestureFor(e,e.from).direction===-gestureFor(e,e.to).direction),"partners look toward one another");
+  eq(gestureFor(events[0],2),undefined,"unrelated crew member keeps working");
+  eq(crewPack("unknown"),undefined,"unknown model does not borrow a character");
+  for(const v of vendors.VENDORS){
+    const pack=crewPack(v.packId);
+    eq(pack.poses.length,5,"all speed poses "+v.packId);
+    for(const pose of [...pack.poses,"greet"]){
+      const read=ext=>fs.readFileSync(path.join(ROOT,"public",crewAsset(pack.id,pose,ext)));
+      const r=rig.compileRig(JSON.parse(gunzipSync(read("rig"))));
+      const atlas=read("webp");
+      const tag=pack.id+"/"+pose;
+      ok(atlas.toString("ascii",8,12)==="WEBP" && atlas.readUIntLE(24,3)+1===r.atlasW && atlas.readUIntLE(27,3)+1===r.atlasH,"matching crew texture "+tag);
+      ok(r.boneCount<=112&&r.maxInfluences<=4,"crew rig fits WebGL limits "+tag);
+      const values=rig.defaultParams(r);
+      const get=k=>values[r.paramIndex.get(k)];
+      const update=(cue,time)=>{values.set(rig.defaultParams(r));crewMotion(r,values,cue,time,!!pack.motion?.seated)};
+      const call=gestureFor(events[0],0),reply=gestureFor(events[0],1);
+      update(call,900);const right=get("EyeBallX");
+      update(reply,900);
+      ok(right>0&&get("EyeBallX")<0,"mirrored gaze "+tag);
+      update(call,exchangeMs);
+      ok(values.every((value,i)=>value===r.params[i].def),"gesture releases all bones "+tag);
+      if(pose==="boost"){
+        const mover=new CharacterMotion(pack.motion);
+        const blink=[],hair=[];
+        for(let frame=0;frame<155;frame++){
+          mover.update(r,values,pose,.75,1/30);
+          blink.push(get("EyeOpen.left"));
+          hair.push(get("HairBack1"));
+        }
+        ok(Math.max(...blink)-Math.min(...blink)>.5,"blink "+tag);
+        ok(Math.max(...hair)-Math.min(...hair)>.005,"hair dynamics "+tag);
+      }
+    }
+  }
+}
+
+// Monitor windows follow snapshot time, even across missed polls and idle periods.
+{
+  const { monitor: { appendReading, seriesFor } } = await import(pathToFileURL(outfile).href);
+  const read = (ts, totalTps, ttftAvgMs = null) => ({
+    ts, totalTps, estimated: true, performance: { ttftAvgMs }, activeSessions: 2, activeStreams: 3,
+  });
+  const points = [read(1200, 17), read(1570, 15, 580), read(2100, 0), read(3200, 12, 340), read(7000, 9, 420)]
+    .reduce(appendReading, []);
+  eq(points.length, 4, "replace sample within the current second");
+  eq(points[0].tps, 15, "retain newest value in a second");
+  const speed = seriesFor(points, "tps", 30);
+  eq(speed.segments.length, 2, "do not connect samples across a long gap");
+  eq(speed.avg, 9, "include actual idle zeroes in the mean");
+  eq(speed.max, 15, "window peak");
+  eq(speed.ceiling, 20, "dynamic dial ceiling");
+  ok(speed.estimated, "mark estimates in throughput summary");
+  eq(speed.segments[1][0].x, 1, "latest point on right boundary");
+  near(speed.segments[0][0].x, 1 - 5430/30000, 0.000001, "horizontal position follows time");
+  const latency = seriesFor(points, "ttft", 30);
+  eq(latency.segments.length, 3, "missing latency breaks the line");
+  eq(latency.count, 3, "do not substitute zero for missing latency");
+  eq(latency.estimated, false, "throughput estimates independent of latency");
+  eq(seriesFor(appendReading([], read(10, NaN, -1)), "ttft", 30).avg, null, "invalid latency is missing");
+  eq(seriesFor(appendReading([], read(10, NaN)), "tps", 30).max, null, "invalid speed is missing");
+  eq(appendReading(points, read(42, 7)).length, 1, "reset on clock rollback");
+  eq(appendReading(points, read(140000, 2)).length, 1, "age out prior observations after sleep");
+  const long = Array.from({length:130}, (_, i) => read(i*1000, 130-i)).reduce(appendReading, []);
+  eq(long.length, 120, "bounded monitor history");
+  eq(seriesFor(long, "tps", 30).max, 30, "short window excludes older spikes");
+  eq(seriesFor(long, "tps", 120).max, 120, "long window retains older spikes");
+  eq(seriesFor([], "ttft", 30).ceiling, 1, "avoid empty dial divide by zero");
+}
+
+// Local actions can outlive the speed window. Device rankings honor the configured scope.
+{
+  const base = {modelId:"gpt-6",source:"codex",provider:"openai",tps:20,streams:1,estimated:false};
+  const snap = {
+    models:[base,{...base,provider:"gateway",estimated:true,tps:17}],
+    actions:[{model:"gpt-6",source:"codex",kind:"edit"},{model:"claude",source:"claude",kind:"read"}],
+    network:{devices:[{included:false,tps:500},{included:true,tps:12},{included:true,tps:0}]}
+  };
+  const harnesses = scenes.roster({models:Array.from({length:17},(_,i)=>({...base,source:"harness-"+i}))},vendors.VENDORS);
+  eq(harnesses.length,17,"same model on distinct harnesses has independent desks");
+  eq(office.deskCount(0,3),3,"automatic close-up");
+  eq(office.deskCount(0,4),6,"expand at fourth harness");
+  eq(office.deskCount(3,17),3,"manual close-up retained");
+  eq(office.deskCount(6,1),6,"manual wide view retained");
+  const order=scenes.slots(harnesses,Array(18).fill("")).map(m=>m?.id??"");
+  eq(scenes.slots(harnesses.reverse(),order)[16]?.id,order[16],"third floor stable while ranks change");
+  const people = scenes.roster(snap,vendors.VENDORS);
+  eq(people.length,2,"crew keeps tool-only workers and groups gateway variants");
+  eq(people[0].tps,37,"group speed retains both providers");
+  ok(people[0].estimated,"group speed retains estimated marker");
+  eq(people[0].kind,"edit","latest local action overrides trailing output");
+  eq(people[1].tps,0,"no invented rate during tool use");
+  eq(scenes.raceRows(snap,people,false).length,1,"no racing without speed");
+  eq(scenes.raceRows(snap,people,true)[0].tps,12,"only included devices race");
+  eq(scenes.slots(people,[people[1].id,""])[0].name,"claude","keep desk when ranking changes");
+  eq(scenes.roster(null,vendors.VENDORS).length,0,"stale data clears workers");
+}
+
+// Racing ranks refer to a speed window, not distance travelled.
+{
+  const {race} = await import(pathToFileURL(outfile).href);
+  const grid = (...values) => race.startingGrid(scenes.raceRows(null,
+    values.map((tps,i)=>({id:String(i),tps,estimated:i===1,color:"#deeded",source:"test"})),false));
+  const start=grid(100,80,42), tie=grid(80,80,42), swapped=grid(80,100,42);
+  eq(grid(1,2,3,4,5,6,7,8).length,6,"show the fastest six racers");
+  eq(grid(Infinity,NaN,0,-1).length,0,"ignore invalid speed samples");
+  eq(tie.map(x=>x.rank).join(","),"1,1,3","share rank for ties");
+  ok(tie[0].tied && tie[1].tied,"both leaders show a tie");
+  eq(start[1].gap,20,"gap is relative to the leader");
+  ok(start[1].gapEstimated && swapped[2].gapEstimated,"estimated lead or follower flags gap");
+  ok(grid(80)[0].position>grid(30)[0].position,"solo racer can accelerate");
+  ok(start[0].position<1 && start[2].position<start[1].position,"ordered with headroom");
+  eq(race.passes(start,swapped).join(","),"1","detect real passes");
+  eq(race.passes(start,grid(0,80,42)).length,0,"no pass when leader drops out");
+  eq(race.passes(tie,swapped).length,0,"tie breaking is not a pass");
+  eq(race.passes(start,grid(100,80,42,200)).length,0,"newcomer is not a pass");
+  eq(race.raceSpeed(0.01),"<0.1","avoid rounding moving cars to zero");
+  ok(race.demoRace(0)[0].id!==race.demoRace(5)[0].id,"preview changes leader");
+}
+
+// Stable team identity and separate office views. Local actions cannot enter a remote room.
+{
+  const {teams,race,characterPaint}=await import(pathToFileURL(outfile).href);
+  const ids=Object.keys(teams);
+  eq(ids.length,17,"17 driver teams");
+  eq(characterPaint("gpt","#5EE2BC"),"#dfd0ff","GPT uses her lavender scales rather than the provider accent");
+  eq(teams.gpt.name[0],"霜翼白龙","white dragon identity");
+  eq(characterPaint("unmapped","#555"),"#555","unmapped custom colors preserved");
+  eq(new Set(ids.map(id=>teams[id].slot)).size,17,"distinct race liveries");
+  eq(new Set(ids.map(id=>teams[id].idle)).size,17,"personalized desk idles");
+  for(const id of ids) {
+    const vendor=vendors.VENDORS.find(v=>v.packId===id);
+    const driver=race.startingGrid([{id,vendor,tps:41}])[0];
+    eq(driver.team,id,"race follows pack "+id);
+    ok(fs.statSync(path.join(ROOT,"public/race",id+".webp")).size>1000,"bundled portrait "+id);
+  }
+  const model={source:"codex",modelId:"gpt",tps:30,streams:1,estimated:false};
+  const snapshot={models:[model],actions:[{source:"codex",model:"gpt",kind:"delegate"}]};
+  const device={local:false,included:true,models:[{...model,tps:12}]};
+  const remote=scenes.roster(snapshot,vendors.VENDORS,device);
+  eq(remote[0].tps,12,"room only uses device speed");
+  eq(remote[0].helpers,undefined,"no local helper in remote room");
+  eq(scenes.roster(snapshot,vendors.VENDORS,{...device,local:true})[0].helpers,1,"delegate creates helper");
+  eq(scenes.roster(snapshot,vendors.VENDORS,{...device,included:false}).length,0,"excluded device has no room");
+  for(let i=0;i<6;i++){
+    const j=(i+2)%6;
+    const {first,second}=trips.planBreak("duo",i,1000,j);
+    const time=1000+Math.max(first.travel,second.travel)+2000;
+    const a=trips.atPoint(first,time),b=trips.atPoint(second,time);
+    ok(a.waiting&&b.waiting&&Math.abs(a.x-b.x)>70,"duo shares coffee time "+i);
+    for(const kind of ["duo","visit","sofa"]){
+      const {first:t}=trips.planBreak(kind,i,1000,j);
+      const target=trips.atPoint(t,t.start+t.travel+300);
+      ok(Number.isFinite(target.x)&&target.waiting&&target.y>100,kind+" arrives "+i);
+      const end=trips.atPoint(t,t.end);
+      eq([end.x,end.y].join(","),trips.deskPoint(i).join(","),kind+" returns "+i);
+    }
+  }
+}
+
+// Office identity comes from catalog IDs, independent of seat order or local downloads.
+{
+  const ids = JSON.parse(fs.readFileSync(path.join(ROOT, "src-tauri/src/speed_hud/catalog.json"), "utf8")).map(p=>p.id);
+
+  const sheets=JSON.parse(fs.readFileSync(path.join(ROOT,"src/speed/officeSheets.json"),"utf8"));
+  const {deskPortrait,deskAsset,officeMotion,typingRig,typingAsset,TypingMotion}=await import(pathToFileURL(outfile).href);
+  for(const bad of ["../gpt","constructor","other"]){
+    let rejected=false;
+    try{typingAsset(bad)}catch{rejected=true}
+    ok(rejected,"unknown character cannot load typing cel "+bad);
+  }
+  const {gunzipSync}=await import("node:zlib");
+  for(const [id,pose] of [["../gpt","wait"],["gpt","../wait"]]){
+    let rejected=false;
+    try { deskAsset(id,pose,"rig"); } catch { rejected=true; }
+    ok(rejected,"reject invalid desk rig "+id+"/"+pose);
+  }
+  eq(deskPortrait("../gpt",true),undefined,"unrecognized IDs cannot request desk portraits");
+  eq(Object.keys(sheets).length,ids.length,"offline motion covers every catalog entry");
+  ok(!hasOfficeSheets("constructor") && !hasOfficeSheets("../gpt"),"unknown names cannot build local URLs");
+  for(const id of ids){
+    const index=sheets[id];
+    const readDesk=ext=>fs.readFileSync(path.join(ROOT,"public",deskAsset(id,"wait",ext)));
+    const r=rig.compileRig(JSON.parse(gunzipSync(readDesk("rig"))));
+    const art=fs.readFileSync(path.join(ROOT,"public",typingAsset(id)));
+    const seated=rig.compileRig(typingRig(id));
+    ok(art.toString("ascii",8,16)==="WEBPVP8X" && (art[20]&16)!==0 &&
+      art.readUIntLE(24,3)+1===seated.atlasW && art.readUIntLE(27,3)+1===seated.atlasH,
+      "separate transparent typing atlas "+id);
+    const [portrait,lids]=seated.parts;
+    ok(seated.parts.length===2 && portrait.name==="portrait" && lids.name==="eyelids" &&
+      portrait.uv.every(x=>x<627) && lids.uv.every(x=>x>627) &&
+      lids.vertices.every((coord,j)=>j%2===0||coord<290),
+      "no high-hand texture or whole-body switch when blinking "+id);
+    const motion=new TypingMotion(id,2),v0=rig.defaultParams(seated);
+    const read=k=>v0[seated.paramIndex.get(k)];
+    const fingers=["IndexL","MiddleL","IndexR","MiddleR"];
+    const moving=new Set(),rise=[],wind=[],gaze=[],blink=[];
+    const coords=new Float32Array(portrait.vertices.length);
+    let maxLift=0,settled=true,anchored=true;
+    for(let i=0;i<330;i++){
+      motion.update(seated,v0,1/30,i<230,.85);
+      rise.push(read("Lean"));
+      wind.push(read("WindL"));
+      gaze.push(read("LookX"));
+      blink.push(rig.partOpacity(lids,v0));
+      for(const finger of fingers){
+        if(read(finger)>.45)moving.add(finger);
+        if(i>260 && Math.abs(read(finger))>.001)settled=false;
+      }
+      rig.skinPart(portrait,rig.computeWorld(seated,v0),coords);
+      for(let k=1;k<coords.length;k+=2){
+        const y=portrait.vertices[k],delta=Math.abs(coords[k]-y);
+        if(y>508)maxLift=Math.max(maxLift,delta);
+        if(y>580 && delta>.01)anchored=false;
+      }
+    }
+    ok(moving.size===4 && settled,"four independent finger groups settle after output "+id);
+    ok(maxLift>4 && maxLift<14,"finger travel stays close to keys "+id);
+    ok(anchored,"keyboard base stays fixed across the typing cycle "+id);
+    ok(Math.min(...blink)===0 && Math.max(...blink)===1 && blink.some(v=>v>0 && v<1),
+      "eyelids close and reopen independently "+id);
+    ok(Math.max(...gaze)-Math.min(...gaze)>.12,"gaze changes while seated "+id);
+    ok(rise[2]<rise[10] && rise[10]<1 && rise[35]===1 && rise[235]>0 && rise[299]===0,
+      "smooth desk start and stop "+id);
+    ok(Math.min(...wind)<-.4 && Math.max(...wind)>.4,"hair movement "+id);
+    const atlas=readDesk("webp");
+    ok(atlas.toString("ascii",8,12)==="WEBP" && atlas.readUIntLE(24,3)+1===r.atlasW &&
+      atlas.readUIntLE(27,3)+1===r.atlasH,"matching desk atlas "+id);
+    for(const motion of ["pause","work"]){
+      const v=rig.defaultParams(r);
+      const sample=k=>v[r.paramIndex.get(k)];
+      const eyes=[],hair=[];
+      for(let i=1;i<=240;i++){
+        officeMotion(r,v,motion,i/30,1,true,{phase:0,weight:0,facing:0},id);
+        eyes.push(sample("EyeOpen.left"),sample("EyeOpen.right"));
+        hair.push(sample("HairBack2"));
+      }
+      ok(Math.min(...eyes)===0&&Math.max(...eyes)===1&&Math.max(...hair)-Math.min(...hair)>.5,
+        "blinks and moving hair "+id+" "+motion);
+    }
+    for (const active of [true,false]) {
+      const url=deskPortrait(id,active);
+      const pose=active?"focus":"wait";
+      const art=fs.readFileSync(path.join(ROOT,"public",url));
+      ok(url.endsWith(id+"-"+index.version+"-desk-"+pose+".webp") &&
+        art.toString("ascii",8,16)==="WEBPVP8X" && (art[20]&16)!==0 &&
+        art.readUIntLE(24,3)+1===960 && art.readUIntLE(27,3)+1===620,
+        "native transparent desk portrait "+id+" "+pose);
+    }
+    for(const pose of ["office","office-front"]){
+      const bytes=fs.readFileSync(path.join(ROOT,"public/office-motion",id+"-"+index.version+"-"+pose+".webp"));
+      const width=1+bytes.readUIntLE(24,3),height=1+bytes.readUIntLE(27,3);
+      ok(hasOfficeSheets(id)&&bytes.toString("ascii",8,16)==="WEBPVP8X"&&(bytes[20]&16)!==0&&index[pose].frames.length===8&&
+        index[pose].frames.every(([x,y,w,h,a])=>x>=0&&y>=0&&w>0&&h>0&&x+w<=width&&y+h<=height&&a>=0&&a<=w),
+        "offline transparent frames "+id+" "+pose);
+    }
+  }
+  const previousFetch=globalThis.fetch,previousCreate=globalThis.createImageBitmap;
+  try{
+    const requests=[];
+    globalThis.fetch=async url=>{requests.push(url);return new Response(new Uint8Array([1]))};
+    globalThis.createImageBitmap=async()=>({width:4096,height:4096});
+    const pack={id:"gpt",origin:"agenthud",states:["office"]};
+    const adapter={loadAtlas:async()=>new ArrayBuffer(0),loadRig:async()=>({office:{version:1,frames:sheets.gpt.office.frames}})};
+    await loadOfficeSheet(adapter,pack,"gpt","office");
+    eq(requests.length,0,"prefer installed sheets");
+    await loadOfficeSheet(adapter,pack,"gpt","office-front");
+    eq(requests.length,1,"old pack only loads missing view");
+    await loadOfficeSheet(adapter,undefined,"gpt","office");
+    eq(requests.length,2,"no portrait required for bundled movement");
+    const custom=await loadOfficeSheet(adapter,{...pack,origin:"extra"},"gpt","office-front").catch(()=>null);
+    ok(custom===null&&requests.length===2,"no bundled replacement for custom packs");
+  }finally{
+    globalThis.fetch=previousFetch;
+    if(previousCreate)globalThis.createImageBitmap=previousCreate;else delete globalThis.createImageBitmap;
+  }
+  eq(Object.keys(office.cast).length, ids.length, "office cast covers the built-in catalog");
+  for(const id of ids) eq(office.characterId(id),id,"office character "+id);
+  eq(office.characterId("constructor"),null,"unknown character cannot inherit another profile");
+  const team = Array.from({length:7},(_,i)=>({id:String(i),kind:"output",streams:2,tps:20,estimated:true}));
+  const working = office.updateRoster([],team.slice(0,3),100);
+  ok(Array.from({length:62},(_,i)=>office.pose(working[0],7100+1000*i,null)).every(p=>p==="work"),"streaming keeps typing across automatic breaks");
+  const resting = office.updateRoster(working,[],200);
+  eq(resting[0].tps,0,"rest clears output rate");
+  eq(resting[0].streams,0,"rest clears streams");
+  eq(office.pose(resting[0],3300,null),"stretch","idle starts with stretch");
+  eq(office.pose(resting[0],7000,null),"coffee","coffee before nap");
+  eq(office.pose(resting[0],12000,null),"nap","sustained inactivity");
+  eq(office.updateRoster(resting,[],200+office.linger).length,0,"vacate idle desks");
+  eq(office.updateRoster(resting,team.slice(1),400).length,6,"active workers take precedence");
+  eq(office.pose(office.updateRoster(resting,team,9000)[0],9000,null),"work","resume on incoming work");
+  eq(office.neighbor(resting,1),undefined,"resting workers don't respond");
+  eq(office.neighbor([working[0],undefined,undefined,working[1],working[2]],3).id,"2","prefer adjacent desk");
+  for(let seat=0;seat<6;seat++) {
+    const entry=trips.route("in",seat,0);
+    const exit=trips.departure(0,seat);
+    const home=trips.deskPoint(seat);
+    const at=(trip,t,goal)=>{
+      const {x,y}=trips.atPoint(trip,t);
+      return Math.hypot(x-goal[0],y-goal[1])<.25;
+    };
+    ok(at(entry,0,trips.entrance)&&at(entry,entry.end,home),"walk in to desk "+seat);
+    ok(at(exit,exit.start,home)&&at(exit,exit.end,trips.entrance),"exit through door "+seat);
+    eq(chooseFrame(trips.atPoint(entry,entry.end-520),false)?.mode,"sit","sit during arrival "+seat);
+    const front={mirror:[2]};
+    const sitSteps=Array.from({length:78},(_,i)=>i*16+4);
+    const rise=sitSteps.map(ms=>chooseFrame(trips.atPoint(exit,exit.start+ms),false,front));
+    const sit=sitSteps.map(ms=>chooseFrame(trips.atPoint(entry,entry.end-ms),false,front));
+    eq([...new Set(rise.map(f=>f.index))].join(","),"7,6,5,4","rise before first step "+seat);
+    ok(rise.every((f,i)=>f.mode==="sit"&&f.index===sit[i].index&&at(exit,exit.start+sitSteps[i],home)),"chair motion reversible and grounded "+seat);
+    const toward=Array.from({length:Math.floor(entry.travel/16)},(_,i)=>trips.atPoint(entry,i*16)).filter(p=>p.vertical>.8&&!p.seating);
+    ok(toward.some(p=>chooseFrame(p,false,front)?.mode==="front"),"front walk at every desk "+seat);
+    ok(toward.every(p=>chooseFrame(p,false)===null),"legacy pack walks using rig "+seat);
+    if(seat>=3){
+      const forward=toward.map(p=>chooseFrame(p,false,front));
+      eq(new Set(forward.map(f=>f.index)).size,4,"full walk cycle "+seat);
+      ok(forward.every(f=>f.flip===(f.index===2)),"per-pack stride correction "+seat);
+    }
+    const trip=trips.route("coffee",seat,0);
+    eq(chooseFrame(trips.atPoint(trip,trip.travel+300),true)?.mode,"coffee","cup at bar "+seat);
+    const steps=Array.from({length:Math.floor(trip.travel/16)},(_,i)=>chooseFrame(trips.atPoint(trip,i*16),true));
+    ok(steps.some(p=>p?.mode==="back")&&steps.some(p=>p?.mode==="side"&&!p.flip)&&steps.some(p=>p?.mode==="side"&&p.flip),"turn along both axes "+seat);
+    const takeoff=trips.atPoint(entry,0), seated=trips.atPoint(entry,entry.end);
+    ok(takeoff.weight===0&&takeoff.zoom===0&&seated.weight===0&&seated.zoom===1,"ease in and sit "+seat);
+    ok(at(exit,exit.start+440,home)&&at(entry,entry.end-440,home),"rise and settle without sliding "+seat);
+    let previous=takeoff, smooth=true;
+    for(let t=16;t<=entry.end;t+=16){
+      const p=trips.atPoint(entry,t);
+      const distance=Math.hypot(p.x-previous.x,p.y-previous.y);
+      smooth &&= distance<=2.37 && p.phase>=previous.phase && Math.abs(p.zoom-previous.zoom)<.052;
+      previous=p;
+    }
+    ok(smooth,"bounded travel speed and continuous approach "+seat);
+    if(seat>=3){
+      const close=trips.commute(working[0],seat,working[0].arrival+350+(seat-3)*640,null,3);
+      ok(close?.kind==="in","close-up uses its own entry queue "+seat);
+    }
+    const now=exit.start+exit.travel*.4;
+    const arrival=trips.resumeEntry(0,seat,now,null);
+    const reversal=trips.commute({...working[0],arrival},seat,now,null);
+    const pos=trips.atPoint(exit,now);
+    ok(at(reversal,now,[pos.x,pos.y]),"resume from exit without teleport "+seat);
+    eq(trips.commute(resting[0],seat,200+exit.end,null),"gone","departed seat "+seat);
+    for(const kind of ["coffee","walk"]){
+      const path=trips.route(kind,seat,100);
+      ok(at(path,100,home)&&at(path,path.end,home),kind+" returns to desk "+seat);
+      const mid=(path.start+path.end)/2;
+      const outward=trips.atPoint(path,path.start+1900),returning=trips.atPoint(path,path.end-1900);
+      ok(outward.phase<returning.phase&&outward.facing===-returning.facing&&outward.vertical===-returning.vertical&&trips.atPoint(path,mid).weight===0,kind+" stops and reverses "+seat);
+      ok(trips.atPoint(path,mid).waiting && (kind!=="coffee"||at(path,mid,trips.cafe)),kind+" reaches destination "+seat);
+    }
+  }
+  const cue={motion:"mail",first:"0",other:"1",at:500};
+  eq(office.pose(working[0],600,cue),"wave","send paper plane");
+  eq(office.pose(working[1],600,cue),"work","reply waits for delivery");
+  eq(office.pose(working[1],2100,cue),"reply","react to paper plane");
+  eq(office.pose(working[2],2100,cue),"work","nonparticipants keep working");
+  eq(office.pose(working[1],5100,cue),"work","resume when animation ends");
+}
 
 // Render the real HUD components with no speed sample. Session and stream
 // counts must remain visible independently of the rolling token window.

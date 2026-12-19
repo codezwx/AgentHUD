@@ -1,0 +1,407 @@
+.live-office .office-navigation {
+  position: absolute;
+  z-index: 610;
+  top: 19px;
+  left: 48%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 3px;
+  border-radius: 22px;
+  border: 1px solid #ffdfac54;
+  padding: 3px;
+  background: #0e1c2cde;
+  white-space: nowrap;
+}
+.live-office .office-navigation button,
+.live-office .directory-head button {
+  font-size: 14px;
+  border-radius: 17px;
+  padding: 5px 12px;
+  color: #d5e2f7;
+}
+.live-office .office-navigation .open-directory,
+.live-office .directory-head [aria-pressed="true"] {
+  color: #f7deb1;
+  background: #5d483c;
+}
+.live-office .office-navigation button:hover,
+.live-office .office-directory button:hover {
+  background: #315171;
+}
+.live-office .office-directory {
+  position: absolute;
+  z-index: 605;
+  inset: 63px 13px 52px;
+  border: 1px solid #efddc554;
+  border-radius: 18px;
+  background: linear-gradient(120deg, #122236fa, #11182ffb);
+  box-shadow: 0 12px 32px #060b1e80;
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.live-office .directory-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.live-office .directory-head strong {
+  margin-right: auto;
+  color: #ffe2af;
+}
+.live-office .directory-head button:last-child {
+  font-size: 19px;
+}
+.live-office .directory-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow: auto;
+  gap: 4px;
+  grid-auto-rows: 35px;
+  scrollbar-width: thin;
+  scrollbar-color: #54739d #132339;
+}
+.live-office .directory-list button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  text-align: left;
+  padding: 3px 8px;
+  background: #ffffff08;
+  border-radius: 9px;
+  border: 1px solid transparent;
+}
+.live-office .directory-list button[aria-pressed="true"] {
+  border-color: #86dfe955;
+  background: #509fbc22;
+}
+.live-office .directory-list span {
+  min-width: 0;
+  flex: 1;
+}
+.live-office .directory-list b,
+.live-office .directory-list em {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.live-office .directory-list small,
+.live-office .directory-list em {
+  font-size: 12px;
+  color: #aebed5;
+  font-style: normal;
+}
+.live-office .directory-list small {
+  color: #f5d8a6;
+}
+.live-office .directory-list em {
+  margin-top: 1px;
+}
+.live-office .room[data-size="3"] .desks {
+  top: 338px;
+  grid-template-rows: 161px;
+}
+.live-office .room[data-size="3"] .desk {
+  z-index: 447;
+}
+.live-office .room[data-size="3"] .office-sign {
+  top: -83px;
+  left: 135px;
+}
+.live-office .room[data-size="3"] .office-sign.left {
+  left: 7px;
+}
+.live-office .room[data-size="3"] .office-mail {
+  margin-top: -94px;
+}
+.live-office .room[data-size="3"] .desk-top {
+  width: 181px;
+}
+.live-office .room[data-size="3"] .nameplate {
+  width: 171px;
+  font-size: 15px;
+}
+.live-office .room[data-size="3"] .computer {
+  height: 55px;
+  width: 71px;
+}
+.live-office .room[data-size="3"] .computer b {
+  inset: 17px 25px;
+}
+.live-office .room[data-size="3"] .desk-top:after {
+  left: 45px;
+  width: 60px;
+}
+.live-office .room[data-size="3"] .desk-top:before {
+  left: 40px;
+  width: 69px;
+}
+.live-office .desk .cup {
+  left: 9px;
+}
+.live-office .desk[data-motion="coffee"] .cup {
+  opacity: 0;
+}
+.office-person {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+.office-person[data-queued="true"] {
+  visibility: hidden;
+}
+
+.office-person {
+  --approach: 1;
+  --target-size: 260px;
+  --target-height: 116px;
+  --target-center: 40px;
+}
+/* Leave room for nameplates in front of the back row. */
+.room[data-size="6"] .office-person:is([data-seat="3"], [data-seat="4"], [data-seat="5"]) .actor-view {
+  clip-path: inset(calc(7px * var(--z)) 0 0);
+}
+.room[data-size="3"] .office-person {
+  --target-size: 610px;
+  --target-height: 257px;
+  --target-center: 86px;
+}
+.actor-view {
+  --z: var(--approach);
+  --art: calc(143px + (var(--target-size) - 143px) * var(--z));
+  --center: calc(18px + (var(--target-center) - 18px) * var(--z));
+  position: absolute;
+  left: calc(-95px + var(--z) * 17px);
+  width: 190px;
+  height: calc(161px + var(--lip, 0px) + (var(--target-height) - 161px) * var(--z));
+  bottom: calc(-15px * var(--z) - var(--lip, 0px));
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, #000 9%, #000 91%, transparent);
+}
+.office-portrait {
+  isolation: isolate;
+  position: absolute;
+  inset: 0;
+  transition:
+    translate 0.5s,
+    rotate 0.55s;
+  transform-origin: 50% 90%;
+}
+.office-portrait canvas {
+  display: block;
+  width: var(--art);
+  height: var(--art);
+  position: absolute;
+  left: 50%;
+  top: var(--center);
+  translate: calc(-50% + (var(--actor-x, -50%) + 50%) * var(--z)) calc(var(--actor-y, -13%) * var(--z));
+  pointer-events: none;
+}
+.office-portrait .char-stage__outgoing {
+  mix-blend-mode: plus-lighter;
+  inset: auto;
+  left: 50%;
+  top: var(--center);
+}
+.at-desk .actor-view:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--tone) 23%, transparent),
+    transparent 71%
+  );
+}
+.at-desk[data-motion="nap"] .office-portrait {
+  translate: 0 28%;
+  rotate: -11deg;
+}
+.travelling .actor-view:before {
+  opacity: calc(1 - var(--z));
+  content: "";
+  position: absolute;
+  bottom: var(--lip, 0px);
+  left: 60px;
+  width: 70px;
+  height: 12px;
+  background: radial-gradient(ellipse, #160c29bb, transparent 71%);
+}
+.travelling[data-drawing="front"] .actor-view:before {
+  bottom: -4px;
+  left: 68px;
+  width: 54px;
+  height: 11px;
+  background: radial-gradient(ellipse, #0b0d22ef 5%, #1313278c 37%, transparent 72%);
+}
+.live-office .select-actor {
+  position: absolute;
+  inset: 24px 47px 0;
+  pointer-events: auto;
+}
+.travelling .stop-symbol {
+  position: absolute;
+  left: 33px;
+  bottom: 112px;
+  color: #ffe295;
+  text-shadow: 0 0 6px #63254d;
+  font-size: 22px;
+  animation: signal 2s ease-in-out infinite;
+}
+.office-portrait small,
+.live-office .office-install {
+  position: absolute;
+  left: 50%;
+  top: 57%;
+  transform: translate(-50%, -50%);
+  color: #fff;
+  white-space: nowrap;
+  text-shadow: 0 1px 5px #000;
+}
+.live-office .office-install {
+  pointer-events: auto;
+  left: 12px;
+  top: -54px;
+  background: #151835d9;
+  padding: 7px 14px;
+  border: 1px solid #ffffff54;
+  border-radius: 13px;
+  max-width: 155px;
+}
+.office-person:has(.office-install) {
+  z-index: 500 !important;
+}
+.office-install b,
+.office-install span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.office-install span {
+  font-size: 13px;
+  color: var(--tone);
+  margin-top: 4px;
+}
+.room[data-size="3"] .office-install {
+  top: -142px;
+}
+.live-office .office-install:hover {
+  background: #2e3959;
+}
+.live-office .desk {
+  background: transparent;
+}
+
+.office-frame {
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: var(--lip, 0px);
+  width: auto;
+  height: var(--height, 143px);
+  pointer-events: none;
+}
+.office-person[data-drawing]:not([data-drawing=""]) .office-portrait {
+  visibility: hidden;
+}
+.office-person[data-drawing]:not([data-drawing=""]) .office-frame {
+  display: block;
+}
+.office-person[data-drawing="sit"] .office-frame {
+  height: calc(var(--height) + (var(--target-size) * 0.72 - var(--height)) * var(--z));
+  bottom: calc(var(--lip, 0px) - (var(--target-size) * 0.72 - var(--target-height) + 4px) * var(--z));
+}
+.office-person.travelling[data-drawing="sit"] .office-portrait {
+  visibility: visible;
+  opacity: clamp(0, (var(--z) - 0.78) * 5, 1);
+}
+.office-person[data-drawing="sit"] .actor-view[data-lite="false"] .office-frame {
+  opacity: clamp(0, 1 - (var(--z) - 0.8) * 5, 1);
+}
+.office-person.at-desk[data-drawing="coffee"] .office-frame {
+  top: 7px;
+  bottom: auto;
+  height: calc(var(--art) * 0.84);
+}
+.office-person[data-drawing="coffee"] .office-frame {
+  transform-origin: 50% 100%;
+  animation: office-sip 4s ease-in-out both;
+}
+@keyframes office-sip {
+  40%,
+  70% {
+    rotate: -1.4deg;
+  }
+}
+.office-person[data-drawing="coffee"].travelling:after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 16px;
+  bottom: 119px;
+  left: 15px;
+  box-shadow: 0 0 4px #fff1cc;
+  background: #fff2d6;
+  filter: blur(3px);
+  border-radius: 50%;
+  animation: steam 1.9s ease-out infinite;
+}
+
+.live-office .office-install-inline {
+  color: #9cf4db;
+  white-space: nowrap;
+}
+.office-person.at-desk[data-drawing="sit"] .actor-view[data-lite="true"] .office-frame {
+  top: 4px;
+  bottom: auto;
+  height: calc(var(--art) * 0.72);
+}
+
+/* 960 × 620 native rig viewport, face centered at (480, 205) on a
+   1280 × 1280 canvas with 1.14× overscan. No intermediate low-res canvas. */
+.office-closeup {
+  position: absolute;
+  pointer-events: none;
+  left: 50%;
+  top: calc(var(--center) - var(--art) * 0.14);
+  translate: -50% 0;
+  height: calc(var(--art) * 0.425);
+  width: auto;
+  max-width: none;
+  visibility: hidden;
+}
+.office-person.at-desk .office-closeup[data-ready],
+.office-person.travelling[data-drawing="sit"] .office-closeup[data-ready] {
+  visibility: visible;
+  opacity: clamp(0, (var(--z) - 0.42) * 4, 1);
+}
+.office-person[data-drawing="sit"] .actor-view:has(.office-closeup[data-ready]) .office-frame {
+  opacity: clamp(0, 1 - (var(--z) - 0.42) * 4, 1);
+}
+.office-person.at-desk[data-motion="coffee"] .office-closeup {
+  animation: office-sip 4s ease-in-out both;
+  transform-origin: center bottom;
+}
+.live-office .desk[data-lite="true"][data-motion="coffee"] .cup {
+  opacity: 1;
+}
+.live-office .desk[data-lite="true"][data-motion="coffee"] .cup:after {
+  box-shadow: 12px -23px 5px #fff4d7;
+}
+
+.live-office .office-end-preview {
+  font-size: 14px;
+  padding: 7px 14px;
+  border-radius: 16px;
+  background: #1e3447de;
+  border: 1px solid #e4c39685;
+  color: #ffeac3;
+}
+.live-office .office-end-preview:hover {
+  background: #34546b;
+}

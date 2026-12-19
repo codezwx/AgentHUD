@@ -1,4 +1,4 @@
-import { memo, useRef } from "react";
+import { memo } from "react";
 import { formatMoney, formatSeconds, formatTokens, formatTpsCompact, modelDisplayName } from "./format";
 import { resolveVendor } from "./vendors";
 import type { PoseBand, SpeedHudSnapshot } from "./types";
@@ -36,17 +36,15 @@ const Orbit = memo(function Orbit({ history }: Pick<Props, "history">) {
   </svg>;
 });
 
-export function Wings({ snapshot: s, reduced, band, locale, fallback, history }: Props) {
+export function Wings({ snapshot: s, reduced, band, locale, history }: Props) {
   const zh = locale === "zh";
   const today = s?.today;
   const active = !!s?.models.length;
-  const previous = useRef("");
-  const model = s?.models[0];
-  if (model) previous.current = modelDisplayName(model.modelId);
+
   const first = s?.performance.ttftAvgMs;
   return <div className="wings" aria-live="off">
     <Sparkles speed={s?.totalTps ?? 0} reduced={reduced} />
-    <div className="wing-title"><i/>{previous.current || fallback}</div>
+
     <div className="wing-speed">
       <SpeedDigits target={s?.totalTps ?? 0} estimated={!!s?.estimated} reduced={reduced} />
       <span>tok/s</span><b>{moods[band][zh ? 0 : 1]}</b>
