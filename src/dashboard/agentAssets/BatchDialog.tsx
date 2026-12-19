@@ -54,6 +54,8 @@ import {
   checkDownloadDestinations,
   checkInstallTargets,
   resolveInstallChoices,
+  buildInstallReview,
+  nextPendingGroup,
   type InstallSnapshot,
   remoteScopeLabel,
   shortHash,
@@ -108,6 +110,105 @@ function revisionFingerprint(asset: RemoteAsset) {
     manifest_sha256: asset.latest_manifest_sha256,
     bundle_sha256: asset.latest_bundle_sha256,
   };
+}
+
+function InstallReview({ review, onChoose }: {
+  review: ReturnType<typeof buildInstallReview>;
+  onChoose: (group: number, asset: RemoteAsset) => void;
+}) {
+  const { t } = useI18n();
+  const [focus, setFocus] = useState<number | null>(null);
+  const { counts, groupCount, pending } = review;
+  const rows = useMemo(() => focus == null ? review.rows : review.rows.filter(r => r.group === focus),
+    [review, focus]);
+  const actions = {
+    create: t("dashboard.agentAssets.review.create"),
+    replace: t("dashboard.agentAssets.review.replace"),
+    skip: t("dashboard.agentAssets.review.skip"),
+    invalid: t("dashboard.agentAssets.targets.invalid"),
+  };
+  return (
+    <>
+      {groupCount > 0 && (
+        <>
+          <p className="text-amber-600" aria-live="polite">
+            {t("dashboard.agentAssets.targets.chooseHint", {
+              chosen: groupCount - pending.length, pending: pending.length,
+            })}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className="db-btn db-btn--sm" disabled={!pending.length}
+              onClick={() => setFocus(nextPendingGroup(pending, focus))}>
+              {t("dashboard.agentAssets.review.nextPending")}
+            </button>
+            {focus != null && (
+              <>
+                <strong>{t("dashboard.agentAssets.targets.group", { n: focus })}</strong>
+                <button type="button" className="db-linkbtn" onClick={() => setFocus(null)}>
+                  {t("dashboard.agentAssets.review.all")}
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+      <p className="font-semibold" aria-live="polite">
+        {t("dashboard.agentAssets.review.summary", counts)}
+      </p>
+      <DetailList key={focus ?? "all"} rows={rows} searchHint={t("dashboard.agentAssets.targets.search")}
+        labels={{
+          ...(focus == null && groupCount > 0 ? {
+            pending: t("dashboard.agentAssets.review.pending"),
+            selected: t("dashboard.agentAssets.review.selected"),
+            conflict: t("dashboard.agentAssets.targets.conflict"),
+          } : {}),
+          write: t("dashboard.agentAssets.review.write"),
+          ...actions,
+          existing: t("dashboard.agentAssets.targets.existing"),
+          scope: t("dashboard.agentAssets.review.scope"),
+        }}>
+        {({ asset, group, source, selected, action }) => (
+          <div key={asset.asset_id} className="break-all border-b p-2 last:border-b-0">
+            <strong>{toolDisplayName(asset.tool)} · {asset.display_name} · {asset.native_id}</strong>
+            <span className={action === "create" ? "ml-2" : "ml-2 text-amber-600"}>
+              {actions[action]}
+            </span>
+            {!source && <span> · {t("dashboard.agentAssets.review.scope")}</span>}
+            {source?.preview?.exists && <span> · {t("dashboard.agentAssets.targets.existing")}</span>}
+            {group != null && (
+              <div className="my-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {focus == null && (
+                    <button type="button" className="db-linkbtn" onClick={() => setFocus(group)}>
+                      {t("dashboard.agentAssets.review.focus", { n: group })}
+                    </button>
+                  )}
+                  <button type="button" className="db-btn db-btn--sm" aria-pressed={selected}
+                    onClick={() => onChoose(group, asset)}>
+                    {selected ? t("dashboard.agentAssets.targets.chosen") : t("dashboard.agentAssets.targets.choose")}
+                  </button>
+                </div>
+                <p style={dimText}>
+                  {remoteScopeLabel(t, asset.origin_scope)} · v{asset.latest_version} · {asset.updated_by_device}
+                </p>
+                <p className="num db-mono" title={asset.latest_bundle_sha256}>
+                  ID {asset.asset_id} · SHA-256 {shortHash(asset.latest_bundle_sha256)}
+                </p>
+              </div>
+            )}
+            {source?.preview && (
+              <p className="num db-mono">
+                {t(source.preview.directory ? "dashboard.agentAssets.targets.installDir"
+                  : "dashboard.agentAssets.targets.installFile")} · {source.preview.path}
+              </p>
+            )}
+            {source?.preview?.shared && <p className="text-amber-600">{t("dashboard.agentAssets.targets.shared")}</p>}
+            {source?.error && <p className="text-rose-600">{errorText(t, source.error)}</p>}
+          </div>
+        )}
+      </DetailList>
+    </>
+  );
 }
 
 function SensitiveDetails({ summary }: { summary: ReturnType<typeof summarizeSensitiveFields> }) {
@@ -472,8 +573,9 @@ export function BatchDialog({
   const installSelection = useMemo(() => installChecks && installResult
     ? resolveInstallChoices(installChecks, installResult.choices) : null, [installChecks, installResult]);
   const installCount = installSelection?.allowed.size ?? 0;
-  const installRows = useMemo(() => installChecks
-    ? [...installChecks.rows].sort((a, b) => (a.group ?? 0) - (b.group ?? 0)) : [], [installChecks]);
+  const installReview = useMemo(() => installChecks && installSelection
+    ? buildInstallReview(remoteItems, installChecks, installSelection, overwrite) : null,
+    [remoteItems, installChecks, installSelection, overwrite]);
   const checkTotal = installRound.previous
     ? installRound.previous.checks.filter(check => !check.preview).length : eligible.length;
 
@@ -762,7 +864,8 @@ export function BatchDialog({
               name: asset.display_name,
             });
           }
-          const check = installChecks?.byAsset.get(asset);
+          const reviewed = installReview?.byAsset.get(asset);
+          const check = reviewed?.source;
           if (installBlockedByFormat(asset)) {
             record(idx, {
               key: asset.asset_id,
@@ -791,7 +894,7 @@ export function BatchDialog({
               warnings: [],
               retryable: false,
             });
-          } else if (!check?.preview || !installSelection?.allowed.has(asset)) {
+          } else if (!check?.preview || !reviewed?.selected) {
             record(idx, {
               key: asset.asset_id, tool: asset.tool, displayName: asset.display_name,
               nativeId: asset.native_id, status: check?.error ? "failed" : "skipped",
@@ -805,7 +908,7 @@ export function BatchDialog({
                 asset.latest_version,
                 targetScope,
                 trimmedRoot,
-                overwrite && check.preview.exists,
+                reviewed.action === "replace",
                 revisionFingerprint(asset),
                 check.preview
               );
@@ -883,8 +986,7 @@ export function BatchDialog({
     },
     [
       destinations,
-      installChecks,
-      installSelection,
+      installReview,
       installProjectRoot,
       onDestDirUsed,
       onUploadCompleted,
@@ -1095,7 +1197,7 @@ export function BatchDialog({
                           n: actionableCount,
                         })
                       : t("dashboard.agentAssets.batch.startInstall", {
-                          n: installCount,
+                          n: installReview ? installReview.counts.create + installReview.counts.replace : 0,
                         })}
                 </button>
               )}
@@ -1566,59 +1668,9 @@ export function BatchDialog({
                               </button>
                             )}
                           </p>
-                          {installChecks.counts.conflict > 0 && (
-                            <p className="text-amber-600">
-                              {t("dashboard.agentAssets.targets.chooseHint", {
-                                chosen: installSelection?.chosen ?? 0,
-                                skipped: installChecks.counts.conflict - (installSelection?.chosen ?? 0),
-                              })}
-                            </p>
+                          {installReview && (
+                            <InstallReview review={installReview} onChoose={chooseSource} />
                           )}
-                          <DetailList rows={installRows} searchHint={t("dashboard.agentAssets.targets.search")}
-                            labels={{
-                              conflict: t("dashboard.agentAssets.targets.conflict"),
-                              existing: t("dashboard.agentAssets.targets.existing"),
-                              invalid: t("dashboard.agentAssets.targets.invalid"),
-                              ready: t("dashboard.agentAssets.targets.ready"),
-                            }}>
-                            {row => (
-                              <div key={row.asset.asset_id} className="break-all border-b p-2 last:border-b-0">
-                                <strong>{toolDisplayName(row.asset.tool)} · {row.asset.display_name} · {row.asset.native_id}</strong>
-                                <span className={row.category === "ready" ? "ml-2" : "ml-2 text-amber-600"}>
-                                  {t(`dashboard.agentAssets.targets.${row.category}` as const)}
-                                </span>
-                                {row.group != null && (
-                                  <div className="my-1 space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span>{t("dashboard.agentAssets.targets.group", { n: row.group })}</span>
-                                      <button type="button" className="db-btn db-btn--sm"
-                                        aria-pressed={installSelection?.allowed.has(row.asset)}
-                                        onClick={() => chooseSource(row.group!, row.asset)}>
-                                        {installSelection?.allowed.has(row.asset)
-                                          ? t("dashboard.agentAssets.targets.chosen")
-                                          : t("dashboard.agentAssets.targets.choose")}
-                                      </button>
-                                      {row.preview?.exists && <span>{t("dashboard.agentAssets.targets.existing")}</span>}
-                                    </div>
-                                    <p style={dimText}>
-                                      {remoteScopeLabel(t, row.asset.origin_scope)} · v{row.asset.latest_version} · {row.asset.updated_by_device}
-                                    </p>
-                                    <p className="num db-mono" title={row.asset.latest_bundle_sha256}>
-                                      ID {row.asset.asset_id} · SHA-256 {shortHash(row.asset.latest_bundle_sha256)}
-                                    </p>
-                                  </div>
-                                )}
-                                {row.preview && (
-                                  <p className="num db-mono">
-                                    {t(row.preview.directory ? "dashboard.agentAssets.targets.installDir"
-                                      : "dashboard.agentAssets.targets.installFile")} · {row.preview.path}
-                                  </p>
-                                )}
-                                {row.preview?.shared && <p className="text-amber-600">{t("dashboard.agentAssets.targets.shared")}</p>}
-                                {row.error && <p className="text-rose-600">{errorText(t, row.error)}</p>}
-                              </div>
-                            )}
-                          </DetailList>
                           {!!installSelection?.existing && (
                             <label className="flex items-center gap-2 text-amber-600">
                               <input type="checkbox" checked={overwrite}

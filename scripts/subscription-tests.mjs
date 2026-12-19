@@ -51,7 +51,8 @@ try {
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
       groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations,
-      checkSingleDestination, installTargetProbe, checkInstallTargets, resolveInstallChoices } =
+      checkSingleDestination, installTargetProbe, checkInstallTargets, resolveInstallChoices,
+      buildInstallReview, nextPendingGroup } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -380,6 +381,27 @@ try {
     assert.equal(replaced.allowed.has(installList[8]), true);
     picks.delete(groupOf(0));
     assert.equal(resolveInstallChoices(targetsChecked, picks).chosen, 1);
+    const reviewAssets = [...installList, { asset_id: "out-of-scope" }];
+    const noPicks = resolveInstallChoices(targetsChecked, new Map());
+    const undecided = buildInstallReview(reviewAssets, targetsChecked, noPicks, false);
+    assert.deepEqual(undecided.counts, { create: 1, replace: 0, skip: 7, invalid: 2 });
+    assert.deepEqual(undecided.pending, [groupOf(0), groupOf(2)]);
+    assert.equal(nextPendingGroup(undecided.pending, null), groupOf(0));
+    assert.equal(nextPendingGroup(undecided.pending, groupOf(0)), groupOf(2));
+    assert.equal(nextPendingGroup(undecided.pending, groupOf(2)), groupOf(0));
+    assert.equal(filterBatchDetails(undecided.rows, "pending", "").length, 5);
+    assert.equal(filterBatchDetails(undecided.rows, "scope", "").length, 1);
+    const decision = buildInstallReview(reviewAssets, targetsChecked, selected, true);
+    assert.deepEqual(decision.counts, { create: 3, replace: 1, skip: 4, invalid: 2 });
+    assert.equal(nextPendingGroup(decision.pending, null), null);
+    assert.deepEqual(filterBatchDetails(decision.rows, "selected", "").map(r => r.asset.asset_id), ["A", "team/sub"]);
+    assert.deepEqual(filterBatchDetails(decision.rows, "write", "").map(r => r.asset.asset_id),
+      ["A", "team/sub", "team2", "old"]);
+    assert.equal(decision.byAsset.get(installList[5]).action, "replace");
+    assert.equal(undecided.byAsset.get(installList[5]).action, "skip");
+    assert.equal(decision.byAsset.get(installList[1]).action, "skip");
+    assert.equal(decision.byAsset.get(installList[6]).action, "invalid");
+    assert.equal(decision.rows.length, reviewAssets.length);
     const retriedIds = [], retryProgress = [];
     const rechecked = await checkInstallTargets(installList, "user", "", () => false,
       done => retryProgress.push(done), cachedManifests, fetchManifest, async m => {
