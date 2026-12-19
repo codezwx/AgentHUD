@@ -263,6 +263,49 @@ class UsageClipEndpoint(unittest.TestCase):
             -r["started_at"], r["device_id"], r["source"], r["local_rowid"]
         )))
 
+    def test_period_detail_overlaps_duplicates_and_hour_boundaries(self):
+        db.insert_usage_records(self.device_id, [
+            _record(10, FROM + 1, 3), _record(11, FROM + 2, 7),
+        ], BASE)
+        windows = [[FROM + 1, TO], [FROM, FROM + 2], [FROM, TO],
+                   [FROM, TO], [TO, FROM], [TO, TO]]
+        response = self.client.post("/period_detail", headers=self.headers, json={
+            "periods": windows, "source": "codex", "devices": self.device_id,
+        })
+        self.assertEqual(response.status_code, 200)
+        buckets = response.json["buckets"]
+        self.assertEqual([[b["reset_at"], b["end_at"]] for b in buckets], windows)
+        self.assertEqual([[(r["requests"], r["total_tokens"]) for r in b["rows"]]
+                          for b in buckets], [
+            [(2, 10), (1, 5)], [(2, 13)], [(3, 20), (1, 5)],
+            [(3, 20), (1, 5)], [], [],
+        ])
+        self.assertEqual(buckets[2]["rows"][0]["started_at"], BASE)
+        spans = [(s, e) for s, e, _ in db._period_segments({(1, 5): {}, (3, 7): {}, (9, 10): {}})]
+        self.assertEqual(spans, [(1, 3), (3, 5), (5, 7), (9, 10)])
+
+    def test_period_detail_validates_before_empty_device_response(self):
+        for device in ("missing", self.device_id):
+            for periods in ([1], [[0, True]], [[0, 2**63]], [[0, 1]] * 201):
+                response = self.client.post("/period_detail", headers=self.headers, json={
+                    "devices": device, "periods": periods,
+                })
+                self.assertEqual(response.status_code, 400)
+        response = self.client.post("/period_detail", headers=self.headers, json={
+            "devices": "missing", "periods": [[FROM, TO]],
+        })
+        self.assertEqual(response.json["buckets"][0]["rows"], [])
+
+    def test_usage_reuses_exact_modes_and_preserves_partial_window(self):
+        for clip, expected_calls in ((True, 1), (False, 2)):
+            with patch.object(db, "_query_codex_modes", wraps=db._query_codex_modes) as modes:
+                report = db.query_usage(FROM, TO, "hour", [], clip_trend=clip)
+                self.assertEqual(modes.call_count, expected_calls)
+            self.assertEqual(report["overall"]["total_tokens"], 792)
+            self.assertEqual(report["overall"]["requests"], 3)
+            self.assertEqual(report["codex_modes"]["fast"], {"requests": 2, "total_tokens": 15})
+            self.assertEqual(_fast_sum(report["trend"]), 15 if clip else 155)
+
     def test_clip_trend_only_changes_hour_trend_and_codex_modes(self):
         base_url = (
             f"/usage?from_ms={FROM}&to_ms={TO}&bucket=hour"

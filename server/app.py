@@ -916,21 +916,26 @@ def period_detail():
         return err
 
     data = request.get_json(force=True)
+    if not isinstance(data, dict) or any(
+        data.get(key) is not None and not isinstance(data[key], str)
+        for key in ("devices", "exclude_device", "source")
+    ):
+        return jsonify(error="周期查询参数格式错误"), 400
     periods = data.get("periods", [])
-    if not periods:
+    if periods == []:
         return jsonify({"buckets": []})
 
-    filter_ids, has_filter_param = _resolve_device_filter(data, _filter_device_ids())
-    if has_filter_param and not filter_ids:
-        empty = [{"reset_at": s, "end_at": e, "rows": []} for s, e in periods]
-        return jsonify({"buckets": empty})
-
-    source = (data.get("source") or "").strip()
     try:
-        buckets = db.query_period_detail(periods, filter_ids, source=source or None)
-    except (ValueError, TypeError) as e:
-        # 周期数超上限（PERIOD_DETAIL_MAX_PERIODS）等参数错误；畸形 periods
-        # 载荷（如 [1] 无法解包成 [start, end)）抛 TypeError，同样转 400
+        filter_ids, has_filter_param = _resolve_device_filter(data, _filter_device_ids())
+        if has_filter_param and not filter_ids:
+            # 空设备集合也要校验周期数和时间戳，且不能传空列表让数据库查全部。
+            if callable(getattr(db, "validate_periods", None)):
+                db.validate_periods(periods)
+            buckets = [{"reset_at": s, "end_at": e, "rows": []} for s, e in periods]
+        else:
+            source = (data.get("source") or "").strip()
+            buckets = db.query_period_detail(periods, filter_ids, source=source or None)
+    except (ValueError, TypeError, OverflowError) as e:
         return jsonify({"error": str(e)}), 400
     return jsonify({"buckets": buckets})
 

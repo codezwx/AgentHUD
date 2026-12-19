@@ -883,32 +883,6 @@ def _query_overall_and_models(conn, from_ms, to_ms, device_ids, source=None):
     dev_frag, dev_params = _build_device_filter(device_ids)
     src_frag, src_params = _build_source_filter(source)
 
-    # 整体汇总
-    overall_row = conn.execute(
-        f"""
-        SELECT COUNT(*),
-               COALESCE(SUM(input_tokens),0),
-               COALESCE(SUM(output_tokens),0),
-               COALESCE(SUM(cache_read_input_tokens),0),
-               COALESCE(SUM(cache_creation_input_tokens),0),
-               COALESCE(SUM(reasoning_tokens),0),
-               COALESCE(SUM(computed_total_tokens),0)
-        FROM usage_records
-        WHERE started_at >= ? AND started_at < ? {dev_frag} {src_frag}
-        """,
-        [from_ms, to_ms] + dev_params + src_params,
-    ).fetchone()
-
-    overall = {
-        "requests": overall_row[0],
-        "input_tokens": overall_row[1],
-        "output_tokens": overall_row[2],
-        "cache_read_tokens": overall_row[3],
-        "cache_write_tokens": overall_row[4],
-        "reasoning_tokens": overall_row[5],
-        "total_tokens": overall_row[6],
-    }
-
     # 模型分组（按 source + provider + model 分组，不同来源同名模型分开返回）
     model_rows = conn.execute(
         f"""
@@ -943,6 +917,12 @@ def _query_overall_and_models(conn, from_ms, to_ms, device_ids, source=None):
         for r in model_rows
     ]
 
+    # 模型分组完整覆盖查询区间，无需再次扫描明细。
+    overall = {
+        field: sum(group[field] for group in by_model)
+        for field in ("requests", "input_tokens", "output_tokens", "cache_read_tokens",
+                      "cache_write_tokens", "reasoning_tokens", "total_tokens")
+    }
     return overall, by_model
 
 
@@ -1091,18 +1071,33 @@ def query_usage(from_ms, to_ms, bucket, device_ids, source=None,
     """
     conn = get_conn()
     try:
+        conn.execute("BEGIN")
         overall, by_model = _query_overall_and_models(conn, from_ms, to_ms, device_ids, source)
         trend = _query_trend(
             conn, from_ms, to_ms, bucket, device_ids, source,
             clip_trend=clip_trend,
         )
+        # 只有趋势与汇总范围完全一致时才复用模式计数。非整桶查询需排除两端额外用量。
+        exact = (bucket == "hour" and clip_trend) or (
+            from_ms == _align_bucket_start_utc(from_ms, bucket)
+            and to_ms == _align_bucket_start_utc(to_ms, bucket)
+        )
+        if exact and from_ms >= 0:
+            modes = {}
+            for point in trend:
+                for tier, values in point.get("codex_modes", {}).items():
+                    total = modes.setdefault(tier, {"requests": 0, "total_tokens": 0})
+                    total["requests"] += values["requests"]
+                    total["total_tokens"] += values["total_tokens"]
+        else:
+            modes = _query_codex_modes(conn, from_ms, to_ms, device_ids, source).get(0, {})
         return {
             "from_ms": from_ms,
             "to_ms": to_ms,
             "overall": overall,
             "by_model": by_model,
             "trend": trend,
-            "codex_modes": _query_codex_modes(conn, from_ms, to_ms, device_ids, source).get(0, {}),
+            "codex_modes": modes,
         }
     finally:
         conn.close()
@@ -1550,6 +1545,29 @@ def query_agent_quota_snapshots(from_ms, to_ms, device_ids, source=None):
 PERIOD_DETAIL_MAX_PERIODS = 200
 
 
+def validate_periods(periods):
+    if not isinstance(periods, (list, tuple)):
+        raise ValueError("periods 必须是周期数组")
+    if len(periods) > PERIOD_DETAIL_MAX_PERIODS:
+        raise ValueError(
+            f"周期数 {len(periods)} 超上限 {PERIOD_DETAIL_MAX_PERIODS}"
+        )
+    for pair in periods:
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or any(type(t) is not int or not -(1 << 63) <= t < (1 << 63) for t in pair)):
+            raise ValueError("周期必须是两个整数毫秒时间戳")
+
+
+def _period_segments(windows):
+    """按所有起止点切分，重叠部分只读一次，跳过间隙和空区间。"""
+    bounds = sorted({t for start, end in windows if start < end for t in (start, end)})
+    for left, right in zip(bounds, bounds[1:]):
+        targets = [rows for (start, end), rows in windows.items()
+                   if start <= left and right <= end]
+        if targets:
+            yield left, right, targets
+
+
 def query_period_detail(periods, device_ids, source=None):
     """按一组周期 [start, end) 返回各周期内的用量明细（按 (小时桶, 模型) 聚合）。
 
@@ -1572,17 +1590,15 @@ def query_period_detail(periods, device_ids, source=None):
     协议各自口径下都正确。
     periods 数量超过 PERIOD_DETAIL_MAX_PERIODS 时抛 ValueError（端点转 400）。
     """
-    if len(periods) > PERIOD_DETAIL_MAX_PERIODS:
-        raise ValueError(
-            f"周期数 {len(periods)} 超上限 {PERIOD_DETAIL_MAX_PERIODS}"
-        )
-
+    validate_periods(periods)
+    windows = {(start, end): {} for start, end in periods}
+    fields = ("requests", "input_tokens", "output_tokens", "cache_read_tokens", "total_tokens")
     dev_frag, dev_params = _build_device_filter(device_ids)
     src_frag, src_params = _build_source_filter(source)
     conn = get_conn()
     try:
-        out = []
-        for start, end in periods:
+        conn.execute("BEGIN")
+        for start, end, targets in _period_segments(windows):
             # SQLite 整数除法：started_at / 3600000 即 UTC 小时桶号
             rows = conn.execute(
                 f"""
@@ -1598,28 +1614,27 @@ def query_period_detail(periods, device_ids, source=None):
                 ORDER BY hour_ms, model_id
                 """,
                 [start, end] + dev_params + src_params,
-            ).fetchall()
-            out.append(
-                {
-                    "reset_at": start,
-                    "end_at": end,
-                    "rows": [
-                        {
-                            "started_at": r[0],
-                            "model_id": r[1] or "",
-                            "input_tokens": r[3],
-                            "output_tokens": r[4],
-                            "cache_read_tokens": r[5],
-                            "total_tokens": r[6],
-                            "requests": r[2],
-                        }
-                        for r in rows
-                    ],
-                }
             )
-        return out
+            for row in rows:
+                # 非整点边界可能将同一小时同一模型切开，按原始键合并后再排序。
+                key = row[0], row[1]
+                for target in targets:
+                    if key in target:
+                        totals = target[key]
+                        for field, value in zip(fields, row[2:]):
+                            totals[field] += value
+                    else:
+                        target[key] = {"started_at": row[0], "model_id": row[1] or "",
+                                       **dict(zip(fields, row[2:]))}
     finally:
         conn.close()
+
+    # 与 SQLite 一样，NULL 排在空字符串之前。重复周期复用结果并保持入参次序。
+    results = {}
+    for window, groups in windows.items():
+        keys = sorted(groups, key=lambda k: (k[0], k[1] is not None, k[1]))
+        results[window] = [groups[key] for key in keys]
+    return [{"reset_at": s, "end_at": e, "rows": results[s, e]} for s, e in periods]
 
 
 # ===== 逐条明细查询（/usage_records 用）=====
