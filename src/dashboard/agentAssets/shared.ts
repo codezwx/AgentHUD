@@ -560,6 +560,8 @@ export function errorText(t: TFn, err: AssetErrorInfo): string {
   switch (err.code) {
     case "REVISION_CHANGED":
       return t("dashboard.agentAssets.targets.revisionChanged");
+    case "UPLOAD_TARGET_CHANGED":
+      return t("dashboard.agentAssets.batch.targetChanged");
     case "INSTALL_TARGET_CHANGED":
       return t("dashboard.agentAssets.targets.installChanged");
     case "DESTINATION_CHANGED":
@@ -666,9 +668,28 @@ export interface UploadPrepItem {
   plan: ExportPlan | null;
   baseline: UploadBaseline | null;
   planError: AssetErrorInfo | null;
-  /** 阶段 1 预查的同名远端资源数（null 表示查询失败，不影响执行）。 */
+  /** 阶段 1 预查的同名远端资源数（null 表示查询失败，复查后仅可新建）。 */
   matchCount: number | null;
+  match: Pick<RemoteAsset, "asset_id" | "latest_version"> | null;
   matchError: AssetErrorInfo | null;
+}
+
+export type BatchUploadTarget =
+  | { mode: "create"; request_id: string }
+  | { mode: "update"; asset_id: string; expected_version: number };
+
+/** 执行时复查，只允许预览确认过的目标与版本。多重匹配始终跳过。 */
+export function checkedUploadTarget(prep: UploadPrepItem, matches: RemoteAsset[]): BatchUploadTarget | null {
+  if (matches.length > 1 || (prep.matchCount ?? 0) > 1) return null;
+  const match = matches[0];
+  if ((prep.matchCount ?? 0) !== matches.length ||
+    (match && (match.asset_id !== prep.match?.asset_id || match.latest_version !== prep.match?.latest_version))
+  ) {
+    throw { code: "UPLOAD_TARGET_CHANGED", message: "Upload target changed" };
+  }
+  return match
+    ? { mode: "update", asset_id: match.asset_id, expected_version: match.latest_version }
+    : { mode: "create", request_id: prep.requestId };
 }
 
 export function summarizePreviews(items: UploadPrepItem[]) {
@@ -952,8 +973,8 @@ export async function prepareUploadPreviews(
           const requestId = previous[i]?.asset === asset ? previous[i].requestId : newRequestId();
           const result = results[offset];
           prepared[i] = result && "Ok" in result
-            ? { asset, requestId, ...result.Ok, planError: null, matchCount: null, matchError: null }
-            : { asset, requestId, plan: null, baseline: null, matchCount: null, matchError: null,
+            ? { asset, requestId, ...result.Ok, planError: null, matchCount: null, match: null, matchError: null }
+            : { asset, requestId, plan: null, baseline: null, matchCount: null, match: null, matchError: null,
                 planError: result?.Err ?? toAssetError(new Error("Missing preview result")) };
         });
       }
@@ -962,9 +983,13 @@ export async function prepareUploadPreviews(
         if (prepared[i].planError) continue;
         try {
           const matches = await findMatches(assets[i]);
-          prepared[i] = { ...prepared[i], matchCount: matches.length, matchError: null };
+          const match = matches.length === 1 ? matches[0] : null;
+          prepared[i] = {
+            ...prepared[i], matchCount: matches.length, matchError: null,
+            match: match && { asset_id: match.asset_id, latest_version: match.latest_version },
+          };
         } catch (error) {
-          prepared[i] = { ...prepared[i], matchCount: null, matchError: toAssetError(error) };
+          prepared[i] = { ...prepared[i], matchCount: null, match: null, matchError: toAssetError(error) };
         }
       }
       return indices.length;

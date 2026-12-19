@@ -43,6 +43,8 @@ import {
   createBatchProgress,
   orderedBatchResults,
   type UploadPrepItem,
+  type BatchUploadTarget,
+  checkedUploadTarget,
   type TransferResult,
   transferWarnings,
   inputClass,
@@ -356,6 +358,7 @@ export function BatchDialog({
 
   const [phase, setPhase] = useState<BatchPhase>("preparing");
   const retrySnapshot = useRef<UploadPrepItem[]>([]);
+  const attemptedTargets = useRef(new Map<string, BatchUploadTarget>());
   const [prepareNonce, setPrepareNonce] = useState(0);
   const [prepareError, setPrepareError] = useState<AssetErrorInfo | null>(null);
   const [prepareProgress, setPrepareProgress] = useState<{
@@ -675,7 +678,7 @@ export function BatchDialog({
       const trimmedRoot =
         targetScope === "project" ? installProjectRoot.trim() : null;
 
-      // 执行和重试各自刷新匹配，不能复用确认前的版本号。
+      // 首次执行复查预览目标，已发出的请求重试时沿用原目标。
       const findRemoteMatches = createRemoteMatcher(
         currentSnap.mode === "upload" ? indices.map(i => uploadItems[i].asset) : [],
         () => cancelRef.current
@@ -753,8 +756,10 @@ export function BatchDialog({
           const root =
             asset.scope === "project" ? currentSnap.localProjectRoot : null;
           try {
-            const matches = await findRemoteMatches(asset);
-            if (matches.length >= 2) {
+            // 响应丢失时原请求可能已提交。重放同一幂等键或原目标版本，不能改为更新最新版本。
+            const target = attemptedTargets.current.get(prep.requestId)
+              ?? checkedUploadTarget(prep, await findRemoteMatches(asset));
+            if (!target) {
               record(idx, {
                 key: itemKey,
                 tool: asset.tool,
@@ -771,12 +776,11 @@ export function BatchDialog({
               continue;
             }
 
+            attemptedTargets.current.set(prep.requestId, target);
             const res = await uploadLocalAsset(
               localAssetSource(asset, root),
               prep.baseline,
-              matches.length === 1
-                ? { mode: "update", asset_id: matches[0].asset_id, expected_version: matches[0].latest_version }
-                : { mode: "create", request_id: prep.requestId }
+              target
             );
 
             const tags: string[] = [];
@@ -819,7 +823,7 @@ export function BatchDialog({
                   current: current ?? "?",
                 }),
                 warnings: [],
-                retryable: true,
+                retryable: false,
               });
             } else {
               record(idx, {
@@ -832,7 +836,7 @@ export function BatchDialog({
                   ? t("dashboard.agentAssets.batch.contentChanged")
                   : errorText(t, err),
                 warnings: [],
-                retryable: err.code !== "CONTENT_CHANGED",
+                retryable: err.code !== "CONTENT_CHANGED" && err.code !== "UPLOAD_TARGET_CHANGED",
               });
             }
           }

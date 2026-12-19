@@ -20,7 +20,24 @@ use std::time::Duration;
 
 use crate::agent_assets::bundle::AssetBundle;
 use crate::agent_assets::AssetError;
-use crate::sync::{agent_with_timeouts, load_sync_config};
+use crate::sync::agent_with_timeouts;
+#[cfg(not(test))]
+use crate::sync::load_sync_config;
+
+// 独立验收进程只连接临时回环服务，不读写真实用户的设备配置。
+#[cfg(test)]
+pub(super) static MIGRATION_DEVICE: OnceLock<(u16, String)> = OnceLock::new();
+
+#[cfg(test)]
+fn load_sync_config() -> Result<crate::sync::SyncConfig, String> {
+    if let Some((port, token)) = MIGRATION_DEVICE.get() {
+        let mut config = crate::sync::SyncConfig::default();
+        config.server_url = format!("http://127.0.0.1:{port}");
+        config.device_token = token.clone();
+        return Ok(config);
+    }
+    crate::sync::load_sync_config()
+}
 
 // ===== 响应结构（契约 §7.1 / §8）=====
 

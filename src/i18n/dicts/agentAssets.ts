@@ -407,7 +407,7 @@ export const agentAssets = {
   "dashboard.agentAssets.batch.listSeparator": "、",
   "dashboard.agentAssets.batch.uploadActionSummary":
     "预计处理：更新 {update} · 新建 {create} · 同名多个将跳过 {multi} · 待核对 {unknown}",
-  "dashboard.agentAssets.batch.matchFailed": "{n} 项远端查询失败。上传前会重新查询，仍失败的项不会上传。",
+  "dashboard.agentAssets.batch.matchFailed": "{n} 项远端查询失败。上传前会复查这些项，仅在确认无同名资源时新建。",
   "dashboard.agentAssets.batch.localFailure": "本地预检失败",
   "dashboard.agentAssets.batch.remoteFailure": "远端查询失败",
   "dashboard.agentAssets.batch.searchDetails": "搜索名称、ID、工具或原因",
@@ -458,7 +458,8 @@ export const agentAssets = {
   "dashboard.agentAssets.batch.conflictSkipped":
     "版本冲突（服务端 v{current}），已跳过",
   "dashboard.agentAssets.batch.conflictFailed":
-    "版本冲突（服务端当前 v{current}），可重试",
+    "版本冲突（服务端当前 v{current}），请重新预览后再上传。",
+  "dashboard.agentAssets.batch.targetChanged": "同名资源或版本已变化，已停止此项上传。请重新预览。",
   "dashboard.agentAssets.batch.contentChanged":
     "内容在确认后被修改，未上传，请重新发起",
   "dashboard.agentAssets.batch.multipleMatchesSkipped":
@@ -889,7 +890,7 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.batch.listSeparator": ", ",
   "dashboard.agentAssets.batch.uploadActionSummary":
     "Planned: update {update} · create {create} · skip multiple matches {multi} · unverified {unknown}",
-  "dashboard.agentAssets.batch.matchFailed": "Remote lookup failed for {n} assets. Upload will check again and exclude any that still fail.",
+  "dashboard.agentAssets.batch.matchFailed": "Remote lookup failed for {n} assets. These items will only be created if a second check finds no matches.",
   "dashboard.agentAssets.batch.localFailure": "Local check failed",
   "dashboard.agentAssets.batch.remoteFailure": "Remote lookup failed",
   "dashboard.agentAssets.batch.searchDetails": "Search name, ID, tool or reason",
@@ -940,7 +941,8 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.batch.conflictSkipped":
     "Version conflict (server v{current}), skipped",
   "dashboard.agentAssets.batch.conflictFailed":
-    "Version conflict (server is at v{current}); retryable",
+    "Version conflict (server at v{current}). Preview again before uploading.",
+  "dashboard.agentAssets.batch.targetChanged": "The matching asset or its version changed. Preview again before uploading.",
   "dashboard.agentAssets.batch.contentChanged":
     "Content changed after confirmation and was not uploaded; please start again",
   "dashboard.agentAssets.batch.multipleMatchesSkipped":

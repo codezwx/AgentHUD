@@ -47,7 +47,7 @@ try {
     assert.equal(config.usd["model|x"].input, 2);
   }
   {
-    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
+    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, checkedUploadTarget, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
       groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations,
@@ -116,6 +116,22 @@ try {
       () => {}, async () => [{ Err: { code: "NOT_FOUND", message: "missing" } }],
       () => async () => { throw { code: "NETWORK_ERROR", message: "offline" }; });
     assert.equal(lookupFailure[2].matchError.code, "NETWORK_ERROR");
+    const existing = { asset_id: "original", latest_version: 3 };
+    const pinned = await prepareUploadPreviews(input, null, lookupFailure, new AbortController().signal,
+      () => {}, async () => [{ Ok: { plan: {}, baseline: {} } }], () => async () => [existing]);
+    assert.deepEqual(checkedUploadTarget(pinned[2], [existing]),
+      { mode: "update", asset_id: "original", expected_version: 3 });
+    assert.deepEqual(checkedUploadTarget(lookupFailure[2], []), { mode: "create", request_id: "2" });
+    assert.equal(checkedUploadTarget(pinned[2], [existing, existing]), null);
+    assert.equal(checkedUploadTarget({ ...pinned[2], matchCount: 2 }, [existing]), null);
+    existing.latest_version++;
+    for (const [preview, fresh] of [
+      [pinned[2], [existing]], [pinned[2], []],
+      [pinned[2], [{ asset_id: "replacement", latest_version: 3 }]],
+      [after[2], [existing]], [lookupFailure[2], [existing]],
+    ]) {
+      assert.throws(() => checkedUploadTarget(preview, fresh), { code: "UPLOAD_TARGET_CHANGED" });
+    }
     const summary = summarizePreviews([...lookupFailure,
       { ...after[0], matchCount: 1 }, { ...after[0], matchCount: 3 }]);
     assert.deepEqual(summary.counts, { create: 1, update: 1, multi: 1, unknown: 1 });

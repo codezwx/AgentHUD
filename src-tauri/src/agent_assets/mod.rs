@@ -30,6 +30,9 @@ pub mod registry;
 pub mod safety;
 pub mod transport;
 
+#[cfg(test)]
+mod migration_test;
+
 use serde::{Deserialize, Serialize};
 
 // ===== 核心枚举（契约 §2）=====
