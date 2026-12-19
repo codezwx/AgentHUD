@@ -2,11 +2,13 @@
  * 「Agent 与 Skill」页通用弹层容器（供单项预览/上传/导出/下载安装与批量弹层共用）。
  */
 import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useI18n } from "../../i18n";
 import type { PlannedFile } from "../../api";
 import {
   assetFileRows, batchDetailPage, dimText, filterBatchDetails, formatBytes,
-  inputClass, selectClass, summarizeAssetNotices, useEscape, type AssetNoticeSource, type DetailRow,
+  inputClass, selectClass, summarizeAssetNotices, transferPathRows, useEscape,
+  type AssetNoticeSource, type DetailRow, type TransferResult, type TransferSource,
 } from "./shared";
 
 export function Modal({
@@ -234,6 +236,78 @@ export function AssetNotices({ source }: { source: AssetNoticeSource | AssetNoti
           searchHint={t("dashboard.agentAssets.notices.search")}>
           {render}
         </DetailList>
+      )}
+    </div>
+  );
+}
+
+function CopyPath({ path }: { path: string }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<"idle" | "busy" | "done" | "failed">("idle");
+  async function copy() {
+    setStatus("busy");
+    try {
+      await writeText(path);
+      setStatus("done");
+    } catch {
+      setStatus("failed");
+    }
+  }
+  return (
+    <button type="button" className="db-linkbtn shrink-0" disabled={status === "busy"}
+      onClick={copy} aria-live="polite" title={path}>
+      {status === "done" ? t("dashboard.agentAssets.paths.copied")
+        : status === "failed" ? t("dashboard.agentAssets.paths.copyFailed")
+        : t("dashboard.agentAssets.paths.copy")}
+    </button>
+  );
+}
+
+export function TransferPaths({ source }: { source: TransferResult | TransferSource[] }) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const batch = Array.isArray(source);
+  const details = useMemo(() => {
+    if (Array.isArray(source)) return expanded ? transferPathRows(source) : null;
+    return transferPathRows([{ resource: "", result: source }]);
+  }, [source, expanded]);
+  if (batch && !source.length) return null;
+  const labels = {
+    written: t("dashboard.agentAssets.paths.written"),
+    skipped: t("dashboard.agentAssets.paths.skipped"),
+    backup: t("dashboard.agentAssets.paths.backup"),
+  };
+  const render = (row: ReturnType<typeof transferPathRows>["rows"][number]) => (
+    <div key={row.index} className="border-b px-2 py-1 last:border-b-0">
+      {row.resource && <p className="break-words font-medium">{row.resource}</p>}
+      <div className="flex items-start gap-2">
+        <span className={row.category === "skipped" ? "shrink-0 text-amber-600" : "shrink-0"}>
+          {labels[row.category]}
+        </span>
+        <span className="num db-mono min-w-0 flex-1 select-text break-all">{row.path}</span>
+        <CopyPath key={row.path} path={row.path} />
+      </div>
+      {row.reason && <p className="break-words text-amber-600">{row.reason}</p>}
+    </div>
+  );
+  return (
+    <div className="mt-1 flex flex-col gap-1.5 text-[11px]" style={{ color: "var(--db-text)" }}>
+      {batch && (
+        <button type="button" className="db-linkbtn self-start" aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}>
+          {expanded ? t("dashboard.agentAssets.paths.hide") : t("dashboard.agentAssets.paths.show")}
+        </button>
+      )}
+      {details && details.rows.length > 0 && (
+        <>
+          <p style={dimText}>{t("dashboard.agentAssets.paths.summary", details.counts)}</p>
+          {!batch && details.rows.length <= 5 ? details.rows.map(render) : (
+            <DetailList rows={details.rows} labels={labels}
+              searchHint={t("dashboard.agentAssets.paths.search")}>
+              {render}
+            </DetailList>
+          )}
+        </>
       )}
     </div>
   );

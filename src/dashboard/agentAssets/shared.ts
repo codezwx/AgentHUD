@@ -10,6 +10,8 @@ import type { MessageKey, TFn } from "../../i18n";
 import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch } from "../../api";
 import type {
   AssetErrorInfo,
+  DiskExportResult,
+  InstallResult,
   ExportPlan,
   PlannedFile,
   SensitiveFieldHint,
@@ -443,6 +445,33 @@ export function orderedBatchResults<T extends BatchOutcome>(results: (T | null)[
 function pathSearchText(value: string) {
   const path = value.replace(/\\/g, "/");
   return path + " " + path.replace(/\//g, "\\");
+}
+
+export type TransferResult = DiskExportResult | InstallResult;
+export type TransferSource = { resource: string; result: TransferResult };
+
+export function transferPathRows(sources: TransferSource[]) {
+  const counts = { written: 0, skipped: 0, backup: 0 };
+  const rows: {
+    index: number; category: keyof typeof counts; resource: string;
+    path: string; reason: string; search: string;
+  }[] = [];
+  for (const { resource, result } of sources) {
+    function add(category: keyof typeof counts, path: string, reason = "") {
+      counts[category]++;
+      rows.push({
+        index: rows.length, category, resource, path, reason,
+        get search() { return [resource, pathSearchText(path), reason].join(" "); },
+      });
+    }
+    // 只显示后端实际返回的路径，不从目标目录或资源名称推算。
+    if (result.backup_dir) add("backup", result.backup_dir);
+    for (const { path, reason } of result.skipped) add("skipped", path, reason);
+    for (const path of "written" in result ? result.written : result.installed_paths) {
+      add("written", path);
+    }
+  }
+  return { rows, counts };
 }
 
 export interface AssetNoticeSource {

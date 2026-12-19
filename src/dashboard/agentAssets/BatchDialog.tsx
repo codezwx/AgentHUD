@@ -29,7 +29,7 @@ import type {
   DiscoveredAsset,
   RemoteAsset,
 } from "../../api";
-import { AssetNotices, DetailList, Modal } from "./Modal";
+import { AssetNotices, DetailList, Modal, TransferPaths } from "./Modal";
 import {
   actionErrorText,
   dimText,
@@ -42,6 +42,7 @@ import {
   createBatchProgress,
   orderedBatchResults,
   type UploadPrepItem,
+  type TransferResult,
   inputClass,
   installableScopes,
   installBlockedByFormat,
@@ -84,7 +85,7 @@ interface BatchItemResult {
   status: ItemStatus;
   detail: string;
   warnings: string[];
-  backupDir: string | null;
+  transfer?: TransferResult;
   /** 是否允许在结果页走「仅重试失败项」（阶段 1 预检失败与内容被篡改项不可直接重试）。 */
   retryable: boolean;
 }
@@ -445,7 +446,6 @@ export function BatchDialog({
                 status: "skipped",
                 detail: t("dashboard.agentAssets.batch.cancelledReason"),
                 warnings: [],
-                backupDir: null,
                 retryable: false,
               });
             } else {
@@ -458,7 +458,6 @@ export function BatchDialog({
                 status: "skipped",
                 detail: t("dashboard.agentAssets.batch.cancelledReason"),
                 warnings: [],
-                backupDir: null,
                 retryable: false,
               });
             }
@@ -490,7 +489,6 @@ export function BatchDialog({
                 ? errorText(t, prep.planError)
                 : t("dashboard.agentAssets.server.unknown"),
               warnings: [],
-              backupDir: null,
               retryable: false,
             });
             publishProgress();
@@ -513,7 +511,6 @@ export function BatchDialog({
                   "dashboard.agentAssets.batch.multipleMatchesSkipped"
                 ),
                 warnings: [],
-                backupDir: null,
                 retryable: false,
               });
               publishProgress();
@@ -552,7 +549,6 @@ export function BatchDialog({
               status: "success",
               detail,
               warnings: [],
-              backupDir: null,
               retryable: false,
             });
           } catch (e) {
@@ -569,7 +565,6 @@ export function BatchDialog({
                   current: current ?? "?",
                 }),
                 warnings: [],
-                backupDir: null,
                 retryable: true,
               });
             } else {
@@ -583,7 +578,6 @@ export function BatchDialog({
                   ? t("dashboard.agentAssets.batch.contentChanged")
                   : errorText(t, err),
                 warnings: [],
-                backupDir: null,
                 retryable: err.code !== "CONTENT_CHANGED",
               });
             }
@@ -618,7 +612,7 @@ export function BatchDialog({
                   n: res.skipped.length,
                 }),
                 warnings: res.warnings,
-                backupDir: res.backup_dir,
+                transfer: res,
                 retryable: false,
               });
             } else {
@@ -641,7 +635,7 @@ export function BatchDialog({
                         n: res.written.length,
                       }),
                 warnings: res.warnings,
-                backupDir: res.backup_dir,
+                transfer: res,
                 retryable: false,
               });
             }
@@ -654,7 +648,6 @@ export function BatchDialog({
               status: "failed",
               detail: actionErrorText(t, toAssetError(e)),
               warnings: [],
-              backupDir: null,
               retryable: true,
             });
           }
@@ -677,7 +670,6 @@ export function BatchDialog({
               status: "skipped",
               detail: t("dashboard.agentAssets.batch.installSkippedFormat"),
               warnings: [],
-              backupDir: null,
               retryable: false,
             });
           } else if (
@@ -695,7 +687,6 @@ export function BatchDialog({
                 scope: scopeLabel(t, targetScope),
               }),
               warnings: [],
-              backupDir: null,
               retryable: false,
             });
           } else {
@@ -722,7 +713,7 @@ export function BatchDialog({
                     }
                   ),
                   warnings: res.warnings,
-                  backupDir: res.backup_dir,
+                  transfer: res,
                   retryable: false,
                 });
               } else {
@@ -745,7 +736,7 @@ export function BatchDialog({
                           n: res.installed_paths.length,
                         }),
                   warnings: res.warnings,
-                  backupDir: res.backup_dir,
+                  transfer: res,
                   retryable: false,
                 });
               }
@@ -758,7 +749,6 @@ export function BatchDialog({
                 status: "failed",
                 detail: actionErrorText(t, toAssetError(e)),
                 warnings: [],
-                backupDir: null,
                 retryable: true,
               });
             }
@@ -835,7 +825,6 @@ export function BatchDialog({
                 ? errorText(t, prep.planError)
                 : t("dashboard.agentAssets.server.unknown"),
               warnings: [],
-              backupDir: null,
               retryable: false,
             };
           }
@@ -883,10 +872,18 @@ export function BatchDialog({
       item, idx, category,
       get search() {
         return [item.displayName, item.nativeId, item.tool, toolDisplayName(item.tool),
-          item.detail, item.backupDir, ...item.warnings].join(" ");
+          item.detail, item.transfer?.backup_dir, ...item.warnings].join(" ");
       },
     }));
   }, [phase, results]);
+
+  const transferSources = useMemo(() => {
+    if (phase !== "result" || snap.mode === "upload") return [];
+    return results.flatMap(item => item?.transfer ? [{
+      resource: [toolDisplayName(item.tool), item.displayName, item.nativeId].join(" / "),
+      result: item.transfer,
+    }] : []);
+  }, [phase, results, snap.mode]);
 
   const title =
     snap.mode === "upload"
@@ -1394,6 +1391,7 @@ export function BatchDialog({
             </span>
           </div>
 
+          <TransferPaths source={transferSources} />
           <DetailList rows={sortedResults} labels={{
             failed: t("dashboard.agentAssets.batch.statusFailed"),
             skipped: t("dashboard.agentAssets.batch.statusSkipped"),
@@ -1439,13 +1437,13 @@ export function BatchDialog({
                     >
                       {item.detail}
                     </p>
-                    {item.backupDir && (
+                    {item.transfer?.backup_dir && (
                       <p
                         className="num db-mono mt-0.5 break-all text-[10px]"
                         style={dimText}
                       >
                         {t("dashboard.agentAssets.transfer.backupDir", {
-                          dir: item.backupDir,
+                          dir: item.transfer?.backup_dir,
                         })}
                       </p>
                     )}

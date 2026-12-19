@@ -49,7 +49,7 @@ try {
   {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
-      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices } =
+      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -154,7 +154,7 @@ try {
     assert.equal(needsSensitiveConfirmation(plan, false), true);
     assert.equal(needsSensitiveConfirmation(plan, true), false);
     assert.equal(needsSensitiveConfirmation({ sensitive_fields: [] }, false), false);
-    const [{ DetailList, AssetFileList, AssetNotices }, { I18nProvider }] = await Promise.all([
+    const [{ DetailList, AssetFileList, AssetNotices, TransferPaths }, { I18nProvider }] = await Promise.all([
       server.ssrLoadModule("/src/dashboard/agentAssets/Modal.tsx"),
       server.ssrLoadModule("/src/i18n/index.tsx"),
     ]);
@@ -204,6 +204,31 @@ try {
     assert.ok(renderNotices(noticeSources).includes("×2"));
     const many = renderNotices({ warnings: Array.from({ length: 10001 }, (_, i) => "notice-" + i + "!") });
     assert.ok(many.includes("notice-49!") && !many.includes("notice-50!"));
+
+    const disk = {
+      written: fileSamples.map(f => "D:/export/" + f.path),
+      skipped: [], backup_dir: "D:\\export\\backup", warnings: [],
+    };
+    const install = {
+      installed_paths: [], skipped: [{ path: "D:\\tools\\demo", reason: "目标已存在" }],
+      backup_dir: null, warnings: [],
+    };
+    const transfers = [{ resource: "Codex A", result: disk }, { resource: "Kimi B", result: install }];
+    const paths = transferPathRows(transfers);
+    assert.deepEqual(paths.counts, { written: 10001, skipped: 1, backup: 1 });
+    assert.equal(filterBatchDetails(paths.rows, "skipped", "kimi tools/demo 已存在")[0].path, install.skipped[0].path);
+    assert.equal(filterBatchDetails(paths.rows, "backup", "D:/EXPORT")[0].path, disk.backup_dir);
+    assert.equal(filterBatchDetails(paths.rows, "written", "工具-10000.md").length, 1);
+    assert.equal(batchDetailPage(paths.rows, 201).items.length, 3);
+    assert.equal(transferPathRows([{ resource: "Demo", result: {
+      ...install, installed_paths: ["dir/file"], skipped: [],
+    } }]).rows[0].path, "dir/file");
+    const renderPaths = source => renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(TransferPaths, { source })));
+    assert.ok(renderPaths(install).includes("目标已存在"));
+    const diskMarkup = renderPaths(disk);
+    assert.ok(diskMarkup.includes(disk.backup_dir) && !diskMarkup.includes("工具-49.md"));
+    assert.ok(!renderPaths(transfers).includes(disk.backup_dir));
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

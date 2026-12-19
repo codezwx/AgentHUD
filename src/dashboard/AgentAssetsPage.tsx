@@ -71,7 +71,7 @@ import type {
   ServerAssetStatus,
 } from "../api";
 import type { BatchMode } from "./agentAssets/BatchDialog";
-import { AssetFileList, AssetNotices, DetailList, Modal } from "./agentAssets/Modal";
+import { AssetFileList, AssetNotices, DetailList, Modal, TransferPaths } from "./agentAssets/Modal";
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
@@ -3376,20 +3376,7 @@ function ExportDialog({
                 n: result.written.length,
               })}
             </div>
-            {result.skipped.length > 0 && (
-              <div className="mt-1">
-                {t("dashboard.agentAssets.plan.skipped", {
-                  n: result.skipped.length,
-                })}
-              </div>
-            )}
-            {result.backup_dir && (
-              <div className="num db-mono mt-1 break-all">
-                {t("dashboard.agentAssets.plan.backupDir", {
-                  dir: result.backup_dir,
-                })}
-              </div>
-            )}
+            <TransferPaths source={result} />
             <AssetNotices source={result} />
           </div>
         ) : (
@@ -3729,20 +3716,7 @@ function ResultBlock({ state }: { state: RemoteDialogState }) {
             n: result.written.length,
           })}
         </div>
-        {result.skipped.length > 0 && (
-          <div className="mt-1">
-            {t("dashboard.agentAssets.transfer.skipped", {
-              n: result.skipped.length,
-            })}
-          </div>
-        )}
-        {result.backup_dir && (
-          <div className="num db-mono mt-1 break-all">
-            {t("dashboard.agentAssets.transfer.backupDir", {
-              dir: result.backup_dir,
-            })}
-          </div>
-        )}
+        <TransferPaths source={result} />
         <AssetNotices source={result} />
       </div>
     );
@@ -3755,20 +3729,7 @@ function ResultBlock({ state }: { state: RemoteDialogState }) {
           n: result.installed_paths.length,
         })}
       </div>
-      {result.skipped.length > 0 && (
-        <div className="mt-1">
-          {t("dashboard.agentAssets.transfer.skipped", {
-            n: result.skipped.length,
-          })}
-        </div>
-      )}
-      {result.backup_dir && (
-        <div className="num db-mono mt-1 break-all">
-          {t("dashboard.agentAssets.transfer.backupDir", {
-            dir: result.backup_dir,
-          })}
-        </div>
-      )}
+      <TransferPaths source={result} />
       <AssetNotices source={result} />
       {result.tool_instructions && (
         <div className="mt-2">
