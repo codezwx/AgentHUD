@@ -417,7 +417,8 @@ fn aggregate_with_days(
         let unpriced = i64::from(tokens > 0 && cost.is_none());
         let cost_usd = cost.unwrap_or_default();
         if !days.is_empty() {
-            if let Some(day) = days.iter_mut().find(|day| row.started_at < day.end) {
+            let index = days.partition_point(|day| day.end <= row.started_at);
+            if let Some(day) = days.get_mut(index) {
                 day.add(cost_usd, fx, unpriced);
             }
         }

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession } from "../../types";
+import { monthlyForecast, type BudgetHistory } from "./budgetForecast";
 import { formatTaskCost, groupTasks, type TaskGroup } from "./taskTimeline";
 
 const STORAGE = "agenthud.project-budgets.v1";
@@ -10,7 +11,7 @@ export type Rule = {
   path: string; cycle: Cycle; currency: Currency; limit: number;
   acknowledged?: { from: number; level: number };
 };
-type Period = { sessions: LiveSession[]; from: number; to: number };
+type Period = BudgetHistory & { sessions: LiveSession[] };
 type Ledger = [Period | null, Period | null];
 export const ruleKey = (r: Pick<Rule, "path" | "cycle">) => JSON.stringify([r.path, r.cycle]);
 
@@ -39,6 +40,7 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
     }
     return byPath;
   });
+  const sessionIndex = new Map(ledger[1]?.sessions.map((session, i) => [session, i]));
   return rules.flatMap(rule => {
     const index = rule.cycle === "day" ? 0 : 1;
     const period = ledger[index];
@@ -53,7 +55,10 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
     const level = ratio >= 1 - 1e-12 ? 2 : ratio >= 0.8 - 1e-12 ? 1 : 0;
     const acknowledged = rule.acknowledged;
     const notify = level > 0 && !(acknowledged && acknowledged.from === period.from && acknowledged.level >= level);
-    return [{ rule, amount, missing, level, ratio, notify, tasks, from: period.from, to: period.to }];
+    const forecast = rule.cycle === "month" ? monthlyForecast(period,
+      tasks.flatMap(task => task.group.members.map(({ session }) => sessionIndex.get(session)!)),
+      rule.currency, amount, rule.limit, missing) : null;
+    return [{ rule, amount, missing, level, ratio, notify, forecast, tasks, from: period.from, to: period.to }];
   });
 }
 

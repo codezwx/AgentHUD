@@ -252,6 +252,33 @@ try {
     const monthly = { ...budget, cycle: "month", currency: "cny", limit: 14 };
     assert.equal(budgetUsage([monthly], [snapshot, null]).length, 0);
     assert.equal(budgetUsage([monthly], [null, snapshot])[0].level, 2);
+    const { monthlyForecast } = await server.ssrLoadModule("/src/dashboard/sessions/budgetForecast.ts");
+    const day = (d, hour = 0) => new Date(2024, 1, d, hour).getTime();
+    const history = (date, active) => {
+      const days = Array.from({ length: date }, (_, i) => ({
+        start: day(i+1), end: day(i+2), usd: 0, cny: 0, requests: 0, missing: 0,
+      }));
+      return { from: day(1), to: day(date, 12), days, daily: [active.map(d =>
+        ({ ...days[d-1], requests: 1, usd: d === date ? 100 : 7, cny: d === date ? 700 : 49 }))] };
+    };
+    const hist = history(10, [1, 3, 6, 9, 10]);
+    const forecast = (limit, missing = 0) => monthlyForecast(hist, [0], "usd", 128, limit, missing);
+    assert.deepEqual(forecast(135).estimate, {
+      active: 3, days: 7, pace: 3, total: 186.5, exceeds: true, hit: day(12),
+    });
+    assert.equal(forecast(135).allowance, 0.35);
+    assert.equal(forecast(129).estimate.hit, day(10));
+    assert.equal(forecast(129.5).estimate.hit, day(10));
+    assert.equal(forecast(186.5).estimate.hit, day(29));
+    assert.equal(forecast(190).estimate.hit, null);
+    assert.equal(forecast(110).allowance, 0);
+    assert.equal(forecast(110).estimate.hit, null);
+    assert.equal(forecast(190, 1).estimate, null);
+    assert.equal(forecast(190, 1).allowance, null);
+    assert.equal(monthlyForecast(history(3, [1,2]), [0], "usd", 14, 30, 0).estimate, null);
+    assert.equal(monthlyForecast(history(29, [22,23,24]), [0], "usd", 21, 30, 0).estimate.total, 22.5);
+    assert.equal(monthlyForecast(hist, [0], "cny", 896, 1100, 0).estimate.pace, 21);
+    assert.equal(near.forecast, null);
     const side = compareSide(groupTasks(samples)[0]);
     const { rankingData, rankTasks } =
       await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");

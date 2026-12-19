@@ -166,7 +166,14 @@ try {
     await page.evaluate(() => {
       window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
         window.call = [cmd, args];
-        return [args.daily ? window.snapshot[1] : null, args.monthly ? window.snapshot[1] : null];
+        const snapshot = window.snapshot[1];
+        const day = d => new Date(2026, 2, d).getTime();
+        const days = Array.from({ length: 8 }, (_, i) => ({ start: day(i+1), end: day(i+2) }));
+        const monthly = { ...snapshot, from: day(1), to: new Date(2026, 2, 8, 12).getTime(), days,
+          daily: snapshot.sessions.map((s, i) => [{
+            ...days[i], usd: s.cost_usd, cny: s.cost_cny, requests: 1, missing: 0,
+          }]) };
+        return [args.daily ? snapshot : null, args.monthly ? monthly : null];
       };
       window.showBudget(1);
     });
@@ -203,13 +210,20 @@ try {
     await save.click();
     await budget.locator("progress").nth(1).waitFor();
     assert.deepEqual(await page.evaluate(() => window.call), ["get_project_budgets", { daily: true, monthly: true }]);
+    const forecast = budget.locator(".db-budget-forecast");
+    assert.equal(await forecast.count(), 1);
+    assert.match(await forecast.innerText(), /\$0.50/);
+    assert.match(await forecast.innerText(), /\$28.14/);
+    assert.match(await forecast.innerText(), /\$8.14/);
+    assert.match(await forecast.innerText(), /Mar 22|3月22日/);
+    assert.equal(await alert.count(), 0);
     await rule.last().locator("button").nth(1).click();
     await rule.last().locator("button").nth(1).click();
     assert.equal(await rule.count(), 1);
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log("Task comparison, project costs, budget alert thresholds, persistence and deletion passed.");
+  console.log("Task comparison, project costs, budget thresholds, monthly forecast and deletion passed.");
 } finally {
   await browser.close();
 }

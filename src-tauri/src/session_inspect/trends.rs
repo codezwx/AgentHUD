@@ -2,7 +2,7 @@
 use super::*;
 use crate::local_day::{day_bucket_start, next_day_bucket_start};
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub(super) struct Day {
     start: i64,
     pub(super) end: i64,
@@ -56,6 +56,12 @@ fn period(
     fx: f64,
     include_days: bool,
 ) -> Result<Period, String> {
+    // Resolve local day boundaries once for all sessions, including DST transitions.
+    let calendar = if include_days {
+        days(from, to)?
+    } else {
+        Vec::new()
+    };
     let mut sessions = Vec::new();
     let mut daily = Vec::new();
     for source in ["codex", "claude"] {
@@ -86,11 +92,7 @@ fn period(
             if rows.is_empty() {
                 continue;
             }
-            let mut bins = if include_days {
-                days(from, to)?
-            } else {
-                Vec::new()
-            };
+            let mut bins = calendar.clone();
             let mut session = aggregate_with_days(
                 source,
                 &id,
@@ -120,11 +122,7 @@ fn period(
     Ok(Period {
         from,
         to,
-        days: if include_days {
-            days(from, to)?
-        } else {
-            Vec::new()
-        },
+        days: calendar,
         sessions,
         daily,
     })
@@ -164,6 +162,15 @@ fn budget_start(now: i64, monthly: bool) -> Result<i64, String> {
         .ok_or_else(|| "Invalid budget period".into())
 }
 
+// Monthly budgets use timestamp-keyed daily costs. Omit idle bins from each session,
+// retaining the shared calendar so idle days still contribute to the denominator.
+fn compact_budget_days(daily: &mut [Vec<Day>]) {
+    for bins in daily {
+        bins.retain(|day| day.requests > 0);
+        bins.shrink_to_fit();
+    }
+}
+
 // Read each requested calendar window independently so lineage and project attribution
 // use the same window as the corresponding task ledger. No imports or history writes.
 #[tauri::command]
@@ -176,7 +183,11 @@ pub async fn get_project_budgets(
         let pricing = crate::load_pricing()?;
         let mut prices = SessionPrices::new(&pricing.usd);
         let fx = crate::load_fx_rate();
-        let mut load = |month| period(budget_start(end, month)?, end, &mut prices, fx, false);
+        let mut load = |month| {
+            let mut result = period(budget_start(end, month)?, end, &mut prices, fx, month)?;
+            compact_budget_days(&mut result.daily);
+            Ok::<_, String>(result)
+        };
         Ok([
             daily.then(|| load(false)).transpose()?,
             monthly.then(|| load(true)).transpose()?,
@@ -207,6 +218,30 @@ mod tests {
             assert_eq!(budget_start(end, false).unwrap(), end);
             assert_eq!(budget_start(end, true).unwrap(), end);
         }
+    }
+
+    #[test]
+    fn budget_days_keep_free_requests_and_exact_day_keys() {
+        let mut daily = vec![
+            vec![
+                Day::default(),
+                Day {
+                    start: 42,
+                    requests: 1,
+                    ..Default::default()
+                },
+            ],
+            vec![Day {
+                start: 99,
+                requests: 2,
+                missing: 1,
+                ..Default::default()
+            }],
+        ];
+        compact_budget_days(&mut daily);
+        assert_eq!(daily[0].len(), 1);
+        assert_eq!(daily[0][0].start, 42);
+        assert_eq!(daily[1][0].missing, 1);
     }
 
     #[test]

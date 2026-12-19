@@ -7,7 +7,7 @@ import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { sourceLabel } from "../logs/model";
 
 export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; currency: Currency }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const state = useBudgets();
   const [path, setPath] = useState("");
   const [cycle, setCycle] = useState<Cycle>("day");
@@ -72,6 +72,8 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
     {rules.map(rule => {
       const id = ruleKey(rule);
       const row = usage.find(item => item.rule === rule);
+      const forecast = row?.forecast;
+      const estimate = forecast?.estimate;
       const pages = Math.ceil((row?.tasks.length ?? 0) / PICK_SIZE);
       const current = Math.max(0, Math.min(page, pages - 1));
       const money = (amount: number) => formatTaskCost(amount, rule.currency);
@@ -98,6 +100,25 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
             <button type="button" className="db-linkbtn" aria-expanded={expanded === id}
               onClick={() => { setPage(0); setExpanded(expanded === id ? "" : id); }}>{t("dashboard.sessions.project.tasks")} · {row.tasks.length}</button>
           </div>
+          {forecast && <div className="db-budget-forecast">
+            {forecast.allowance != null && <p>{t("dashboard.sessions.forecast.allowance", {
+              left: money(forecast.remaining), days: forecast.dates, amount: money(forecast.allowance),
+            })}</p>}
+            {estimate ? <>
+              <div className="db-compare__links">
+                <strong>{t("dashboard.sessions.forecast.total", { amount: money(estimate.total) })}</strong>
+                {estimate.exceeds && <strong className="db-budget-excess">{t("dashboard.sessions.forecast.excess", {
+                  amount: money(estimate.total - rule.limit),
+                })}</strong>}
+                {row.level < 2 && (estimate.hit != null ? t("dashboard.sessions.forecast.hit", {
+                  date: new Date(estimate.hit).toLocaleDateString(locale, { month: "short", day: "numeric" }),
+                }) : t("dashboard.sessions.forecast.safe"))}
+              </div>
+              <p>{t("dashboard.sessions.forecast.basis", {
+                days: estimate.days, active: estimate.active, amount: money(estimate.pace),
+              })}</p>
+            </> : <p>{t(row.missing ? "dashboard.sessions.forecast.missing" : "dashboard.sessions.forecast.short")}</p>}
+          </div>}
           {expanded === id && <div className="db-budget-tasks">
             {!row.tasks.length && <p>{t("dashboard.sessions.tasks.empty")}</p>}
             <SessionPager page={current} pages={pages} onChange={setPage} />

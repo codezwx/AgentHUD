@@ -11387,6 +11387,10 @@ body.card-resizing * {
 :is(.db-budget-alert, .db-budget-row)[data-level="1"] { border-color: #d89924; accent-color: #d89924; }
 :is(.db-budget-alert, .db-budget-row)[data-level="2"] { border-color: #df5454; accent-color: #df5454; }
 .db-budget-row progress { accent-color: inherit; width: min(200px, 100%); }
+.db-budget-forecast {
+  border-top: 1px solid var(--db-border); margin-top: 8px; padding-top: 4px; color: var(--db-text-dim);
+}
+.db-budget-forecast .db-budget-excess { color: var(--db-text); border-bottom: 2px solid #df5454; }
 .db-budget-tasks { max-height: 260px; overflow: auto; }
 .db-budget-tasks details { padding: 6px 0; border-top: 1px solid var(--db-border); }
 .db-budgets input[type="number"] { width: 130px; }
