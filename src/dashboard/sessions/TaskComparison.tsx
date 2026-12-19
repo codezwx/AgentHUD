@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession, TaskRequest, TaskRetryStats } from "../../types";
 import { sourceLabel } from "../logs/model";
 import {
-  formatTaskCost, stamp, targetName, taskCosts, taskRequestCost, taskRetryStats, taskTopRequests,
+  formatTaskCost, taskCacheRate, stamp, targetName, taskCosts, taskRequestCost, taskRetryStats, taskTopRequests,
   type TaskGroup,
 } from "./taskTimeline";
 
@@ -11,17 +11,12 @@ type Amount = Pick<TaskRetryStats, "cost_usd" | "cost_cny" | "requests" | "unpri
 const absent = { cost_usd: 0, cost_cny: 0, requests: 0, unpriced_requests: 0 };
 
 export function compareSide(group: TaskGroup) {
-  let input = 0, cached = 0;
-  for (const { session } of group.members) {
-    input += session.input_tokens;
-    cached += session.cache_read_tokens;
-  }
   const retry = taskRetryStats(group.members);
   const costs = taskCosts(group);
   return {
     group, costs,
     models: new Map(costs?.models.map(model => [model.model_id, model])),
-    cache: input > 0 && cached >= 0 && cached <= input ? 100 * cached / input : null,
+    cache: taskCacheRate(group),
     retry: retry.supported ? retry.total : null,
     top: taskTopRequests(group.members),
   };
@@ -108,11 +103,12 @@ function ComparisonTable({ a, b, currency, onPick }: {
   </>;
 }
 
-export function TaskComparison({ groups, current, currency, onPick }: {
+export function TaskComparison({ groups, current, currency, onPick, pair, setPair }: {
+  pair: string[]; setPair: (next: string[]) => void;
   groups: TaskGroup[]; current: TaskGroup; currency: Currency; onPick: PickRequest;
 }) {
   const { t } = useI18n();
-  const [[base, other], setPair] = useState<string[]>([]);
+  const [base, other] = pair;
   const first = base ? groups.find(g => g.key === base) : undefined;
   const second = other ? groups.find(g => g.key === other) : undefined;
   const a = useMemo(() => first && compareSide(first), [first]);

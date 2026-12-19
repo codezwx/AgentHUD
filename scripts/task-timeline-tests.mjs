@@ -192,6 +192,27 @@ try {
       { ...first, input_tokens: 900, cache_read_tokens: 180, task_models: [model("b", 2, 2)] },
     ];
     const side = compareSide(groupTasks(samples)[0]);
+    const { rankingData, rankTasks } =
+      await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");
+    const retry = { requests: 1, retries: 3, cost_usd: 1, cost_cny: 7, unpriced_requests: 0 };
+    const ranked = rankingData(groupTasks([
+      ...samples.map(s => ({ ...s, retry_stats: retry, unpriced_requests: 0 })),
+      { ...sameId, project: "/other/project", cost_cny: 35, unpriced_requests: 1 },
+      { ...parallel, parent_session_id: null, retry_stats: retry, input_tokens: 10, cache_read_tokens: 9 },
+    ]), "cny");
+    const sorted = (metric, ascending = false, filters = {}) =>
+      rankTasks(ranked.rows, { metric, ascending, ...filters });
+    assert.equal(sorted("cost")[0].amount, 14);
+    assert.equal(sorted("cost", true)[0].amount, 7);
+    for (const ascending of [false, true]) {
+      for (const metric of ["cost", "cache", "retries"]) {
+        assert.equal(sorted(metric, ascending).at(-1).group.root.source, "claude");
+      }
+    }
+    assert.equal(sorted("cache", true)[0].cache, 26);
+    assert.equal(sorted("retries")[0].retries, 6);
+    assert.equal(sorted("cost", false, { model: "b", project: root.project })[0].amount, 14);
+    assert.equal(sorted("cost", false, { model: "b", source: "claude" }).length, 0);
     assert.equal(side.cache, 26);
     assert.equal(side.costs.agents.cost_usd, 2);
     assert.equal(side.costs.total.cost_usd, 3);

@@ -516,3 +516,12 @@ export function filterTaskIssues(rows: ReturnType<typeof taskIssues>["rows"], ki
   });
   return { items, known, missing };
 }
+
+export function taskCacheRate(group: TaskGroup) {
+  let input = 0, cached = 0;
+  for (const { session } of group.members) {
+    input += session.input_tokens;
+    cached += session.cache_read_tokens;
+  }
+  return input > 0 && cached >= 0 && cached <= input ? 100 * cached / input : null;
+}

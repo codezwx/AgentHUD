@@ -7,6 +7,7 @@ import { sourceLabel } from "../logs/model";
 import { costOf } from "../overview/derive";
 import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { ToolActivity } from "./ToolActivity";
+import { TaskRanking } from "./TaskRanking";
 import { TaskComparison } from "./TaskComparison";
 import { TaskCosts } from "./TaskCosts";
 import { TaskRequestLogButton } from "./TaskRequestLogButton";
@@ -49,6 +50,7 @@ export function TaskTimeline({
 }) {
   const { t, locale } = useI18n();
   const groups = useMemo(() => groupTasks(sessions), [sessions]);
+  const [pair, setPair] = useState<string[]>([]);
   const [showTools, setToolsOpen] = useState(false);
   const [selection, setSelection] = useState<{
     key: string;
@@ -148,7 +150,20 @@ export function TaskTimeline({
         row.status === "cancelled" ? t("dashboard.logs.statusCancelled") : "—"}</td>
     </tr>
   );
-  return (
+  const viewRanked = (group: typeof task) => {
+    setToolsOpen(false);
+    pick(group.key, group.root);
+    requestAnimationFrame(() => {
+      detailTitle.current?.focus({ preventScroll: true });
+      detailTitle.current?.scrollIntoView({ block: "center" });
+    });
+  };
+  return (<>
+    <TaskRanking groups={groups} currency={currency} pair={pair} onView={viewRanked}
+      onPair={(group, next) => {
+        setPair(next);
+        if (next.length === 2) viewRanked(group);
+      }} />
     <div className="db-sessions__split">
       <aside className="db-sessions__picks" aria-label={t("dashboard.sessions.tabTasks")}>
         <SessionPager page={groupPage} pages={Math.ceil(groups.length / PICK_SIZE)}
@@ -183,7 +198,7 @@ export function TaskTimeline({
           <div>
             <h3
               ref={detailTitle}
-              tabIndex={match ? -1 : undefined}
+              tabIndex={-1}
               className="db-sessions__detail-title"
             >
               {targetName(task.root)}
@@ -206,7 +221,7 @@ export function TaskTimeline({
               : t("dashboard.sessions.tasks.fromReminder", { source: sourceLabel(reminder.source), time: stamp(reminder.time) })}
           </p>
         )}
-        <TaskComparison groups={groups} current={task} currency={currency}
+        <TaskComparison pair={pair} setPair={setPair} groups={groups} current={task} currency={currency}
           onPick={(group, session, request) => pickRequest(group.key, session, request)} />
         {costs && (
           <TaskCosts
@@ -345,5 +360,5 @@ export function TaskTimeline({
         )}
       </div>
     </div>
-  );
+  </>);
 }

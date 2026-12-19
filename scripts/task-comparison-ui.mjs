@@ -19,7 +19,7 @@ const { outputFiles } = await build({
         const model_id = i === 7 ? "child-model" : "root-model";
         const request = { ...totals, ts, row_key: "r"+i, model_id, retry_count: 2, status: "completed" };
         return { ...totals, session_id: "task"+i, parent_session_id: i === 7 ? "task0" : null,
-          source: "codex", started_at: ts, last_at: ts, input_tokens: 100, cache_read_tokens: i ? 20 : 80,
+          source: i === 5 ? "claude" : "codex", project: i === 5 ? "/two" : "/one", started_at: ts, last_at: ts, input_tokens: 100, cache_read_tokens: i ? 20 : 80,
           task_models: [{ ...totals, model_id }], recent_requests: [request], top_requests: [request],
           retry_stats: totals };
       });
@@ -69,6 +69,37 @@ try {
     assert.equal(await compare.locator("table").count(), 0);
     await compare.getByRole("button", { name: /End comparison|结束对比/ }).click();
     await choose.waitFor();
+    await page.evaluate(() => window.showTasks(8));
+    const rank = page.locator(".db-ranking");
+    await rank.locator("summary").click();
+    const filters = rank.locator("select");
+    const rows = rank.locator("tbody tr");
+    await rows.first().waitFor();
+    assert.equal(await rows.count(), 6);
+    assert.match(await rows.first().innerText(), /task0/);
+    await filters.nth(1).selectOption("child-model");
+    assert.equal(await rows.count(), 1);
+    assert.match(await rows.first().innerText(), /\$3.00/);
+    await rows.first().getByText("A", { exact: true }).click();
+    await filters.nth(0).selectOption("/two");
+    assert.equal(await rows.count(), 0);
+    await filters.nth(1).selectOption("");
+    await filters.nth(2).selectOption("claude");
+    assert.match(await rows.first().innerText(), /task5/);
+    await rank.locator(".db-ranking__filters button").click();
+    const headers = rank.locator("th button");
+    await headers.nth(2).click();
+    assert.match(await rows.first().innerText(), /20.0%/);
+    await headers.nth(1).click();
+    assert.match(await rows.first().innerText(), /task0/);
+    await rank.locator(".db-pager button").last().click();
+    assert.equal(await rows.count(), 1);
+    await rows.first().getByText("B", { exact: true }).click();
+    assert.equal(await change.innerText(), "−$2.00");
+    await rank.locator(".db-pager button").first().click();
+    await rows.first().locator("td .db-linkbtn").click();
+    assert.match(await page.locator("h3.db-sessions__detail-title").innerText(), /task0/);
+    assert.equal(await change.innerText(), "−$2.00");
     assert.deepEqual(errors, []);
     await page.close();
   }
