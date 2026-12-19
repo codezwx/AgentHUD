@@ -800,7 +800,7 @@ pub fn export_bundle(
     dest_dir: &Path,
     overwrite: bool,
 ) -> Result<DiskExportResult, AssetError> {
-    export_verified(bundle::parse_bundle(bundle)?, dest_dir, overwrite)
+    export_verified(bundle::parse_bundle(bundle)?, dest_dir, overwrite, None)
 }
 
 fn export_folder(tool: &str, kind: AssetKind, native_id: &str) -> String {
@@ -815,11 +815,12 @@ pub struct ExportDestination {
     native_id: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ExportPreview {
     path: PathBuf,
     identity: PathBuf,
     exists: bool,
+    stamp: Option<String>,
 }
 
 // 预览只读元数据，不能调用会创建目录的 ensure_dir_root。
@@ -839,12 +840,12 @@ fn preview_destination(item: ExportDestination) -> Result<ExportPreview, AssetEr
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.components().collect(),
         Err(e) => return Err(AssetError::io(e.to_string())),
     };
-    let exists = match std::fs::symlink_metadata(&path) {
-        Ok(_) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+    let stamp = match std::fs::symlink_metadata(&path) {
+        Ok(md) => Some(format!("{:?}:{:?}:{:?}:{}", md.file_type(), md.created().ok(), md.modified().ok(), md.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(AssetError::io(e.to_string())),
     };
-    Ok(ExportPreview { path, identity, exists })
+    Ok(ExportPreview { path, identity, exists: stamp.is_some(), stamp })
 }
 
 #[tauri::command]
@@ -863,6 +864,7 @@ pub(super) fn export_verified(
     parsed: ParsedBundle,
     dest_dir: &Path,
     overwrite: bool,
+    expected: Option<ExportPreview>,
 ) -> Result<DiskExportResult, AssetError> {
     let m = &parsed.manifest;
     ensure_verified(
@@ -884,6 +886,24 @@ pub(super) fn export_verified(
             .map_err(|e| AssetError::io(format!("读取当前目录失败: {e}")))?
             .join(dest_dir)
     };
+    // 目标目录可能在联网取包或暂存期间变化。只核对目录元数据，不递归读取旧内容。
+    let verify = || -> Result<(), AssetError> {
+        let Some(expected) = &expected else { return Ok(()) };
+        let current = preview_destination(ExportDestination {
+            dest_dir: dest_dir.clone(),
+            tool: m.tool.clone(),
+            kind: m.kind,
+            native_id: m.native_id.clone(),
+        })?;
+        if current.path != expected.path || current.exists != expected.exists
+            || current.stamp != expected.stamp
+            || (current.exists && current.identity != expected.identity)
+        {
+            return Err(AssetError::new("DESTINATION_CHANGED", "目标目录已变化，请重新检查"));
+        }
+        Ok(())
+    };
+    verify()?;
     std::fs::create_dir_all(&dest_dir)
         .map_err(|e| AssetError::io(format!("创建导出目录 {} 失败: {e}", dest_dir.display())))?;
     ensure_dir_root(&dest_dir)?;
@@ -916,6 +936,10 @@ pub(super) fn export_verified(
         }
     }
 
+    if let Err(error) = verify() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
     let mut backup_dir: Option<PathBuf> = None;
     let mut backup_entry: Option<PathBuf> = None;
     if exists {
@@ -1581,6 +1605,32 @@ mod tests {
         assert!(probe(Path::new("relative")).is_err());
         assert!(probe(&dest.join("..")).is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn changed_export_destination_keeps_existing_data() {
+        let (src, envelope) = skill_bundle("demo-skill");
+        let dest = temp_root("export-guard");
+        let probe = || preview_destination(ExportDestination {
+            dest_dir: dest.clone(), tool: CLAUDE.into(),
+            kind: AssetKind::Skill, native_id: "demo-skill".into(),
+        }).unwrap();
+        let export = |expected| export_verified(
+            bundle::parse_bundle(&envelope).unwrap(), &dest, true, Some(expected),
+        );
+        let before = probe();
+        let target = before.path.clone();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("keep"), "original").unwrap();
+        assert_eq!(export(before).unwrap_err().code(), "DESTINATION_CHANGED");
+        let mut stale = probe();
+        stale.stamp = Some("older".into());
+        assert_eq!(export(stale).unwrap_err().code(), "DESTINATION_CHANGED");
+        assert_eq!(std::fs::read_to_string(target.join("keep")).unwrap(), "original");
+        let done = export(probe()).unwrap();
+        assert!(done.backup_dir.is_some());
+        let _ = std::fs::remove_dir_all(src);
+        let _ = std::fs::remove_dir_all(dest);
     }
 
     #[test]

@@ -492,6 +492,7 @@ pub async fn agent_assets_export_source(
     source: ExportSource,
     dest_dir: String,
     overwrite: bool,
+    expected: Option<install::ExportPreview>,
 ) -> Result<DiskExportResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
         let envelope = match source {
@@ -501,7 +502,7 @@ pub async fn agent_assets_export_source(
             }
         };
         install::export_verified(
-            bundle::parse_owned(envelope)?, std::path::Path::new(&dest_dir), overwrite,
+            bundle::parse_owned(envelope)?, std::path::Path::new(&dest_dir), overwrite, expected,
         )
     })
     .await
@@ -711,9 +712,10 @@ pub async fn agent_assets_export_to_disk(
     bundle: AssetBundle,
     dest_dir: String,
     overwrite: bool,
+    expected: Option<install::ExportPreview>,
 ) -> Result<DiskExportResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
-        install::export_verified(bundle::parse_owned(bundle)?, std::path::Path::new(&dest_dir), overwrite)
+        install::export_verified(bundle::parse_owned(bundle)?, std::path::Path::new(&dest_dir), overwrite, expected)
     })
     .await
     .map_err(join_error)?

@@ -50,7 +50,7 @@ try {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
-      groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations } =
+      groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations, checkSingleDestination } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -303,6 +303,17 @@ try {
     }), undefined);
     assert.deepEqual(previewCalls, [256, 1, 256, 1, 256]);
     await assert.rejects(checkDownloadDestinations(moved, () => false, async () => []));
+    const destination = { path: "D:/root/demo", identity: "D:/root/demo", exists: true, stamp: "v1" };
+    const single = await checkSingleDestination(samples[0], "  D:/root  ", async requests => {
+      assert.deepEqual(requests, [{ tool: samples[0].tool, kind: samples[0].kind,
+        native_id: "Demo", dest_dir: "D:/root" }]);
+      return [{ Ok: destination }];
+    });
+    assert.equal(single, destination);
+    assert.equal(checked.rows[1].preview.exists, true);
+    assert.equal(checked.rows[2].preview, null);
+    await assert.rejects(checkSingleDestination(samples[2], "D:/root", probe), e => e.code === "IO");
+    await assert.rejects(checkSingleDestination(samples[0], "D:/root", async () => []));
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

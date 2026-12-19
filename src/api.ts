@@ -1791,9 +1791,16 @@ export interface ExportDestination {
   native_id: string;
 }
 
+export interface ExportPreview {
+  path: string;
+  identity: string;
+  exists: boolean;
+  stamp: string | null;
+}
+
 export function previewExportDestinations(items: ExportDestination[]) {
   return invoke<Array<
-    { Ok: { path: string; identity: string; exists: boolean } } | { Err: AssetErrorInfo }
+    { Ok: ExportPreview } | { Err: AssetErrorInfo }
   >>("agent_assets_preview_destinations", { items });
 }
 
@@ -1801,9 +1808,10 @@ export function exportAssetSource(
   source: { mode: "local"; source: LocalAssetSource }
     | { mode: "remote"; asset_id: string; version: number; baseline?: UploadBaseline },
   destDir: string,
-  overwrite: boolean
+  overwrite: boolean,
+  expected?: ExportPreview,
 ) {
-  return invoke<DiskExportResult>("agent_assets_export_source", { source, destDir, overwrite });
+  return invoke<DiskExportResult>("agent_assets_export_source", { source, destDir, overwrite, expected });
 }
 
 export function installRemoteAsset(
@@ -1935,20 +1943,25 @@ export async function fetchAgentAssetBundle(
 export async function exportAgentAssetBundleToDisk(
   bundle: AssetBundle,
   destDir: string,
-  overwrite: boolean
+  overwrite: boolean,
+  expected: ExportPreview,
 ): Promise<DiskExportResult> {
   const raw = await invoke<{
     written?: string[];
     skipped?: AssetSkippedPath[];
     backupDir?: string | null;
     backup_dir?: string | null;
+    tool_instructions?: string | null;
+    toolInstructions?: string | null;
     warnings?: string[];
   }>("agent_assets_export_to_disk", {
     bundle,
     destDir,
     overwrite,
+    expected,
   });
   return {
+    tool_instructions: raw.tool_instructions ?? raw.toolInstructions ?? null,
     written: raw.written ?? [],
     skipped: raw.skipped ?? [],
     backup_dir: raw.backup_dir ?? raw.backupDir ?? null,

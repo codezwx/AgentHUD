@@ -650,7 +650,8 @@ export function BatchDialog({
                 baseline: revisionFingerprint(asset),
               },
               target.dir,
-              manualDownload && overwrite && !collision && target.exists && !target.error
+              manualDownload && overwrite && !collision && target.exists && !target.error,
+              manualDownload && overwrite && !collision && target.exists ? target.preview ?? undefined : undefined
             );
             if (res.written.length > 0) lastWrittenDir = target.dir;
             if (res.written.length === 0 && res.skipped.length > 0) {
@@ -700,7 +701,7 @@ export function BatchDialog({
               status: "failed",
               detail: actionErrorText(t, toAssetError(e)),
               warnings: [],
-              retryable: true,
+              retryable: toAssetError(e).code !== "DESTINATION_CHANGED",
             });
           }
         } else {

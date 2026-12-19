@@ -203,6 +203,18 @@ export function partitionInstallAssets(capabilities: CapabilityEntry[] | null, a
   return { install, manual };
 }
 
+export async function checkSingleDestination(
+  asset: Pick<RemoteAsset, "tool" | "kind" | "native_id">,
+  dir: string,
+  probe = previewExportDestinations,
+) {
+  const { tool, kind, native_id } = asset;
+  const [reply] = await probe([{ tool, kind, native_id, dest_dir: dir.trim() }]);
+  if (!reply) throw new Error("Missing destination preview");
+  if ("Err" in reply) throw reply.Err;
+  return reply.Ok;
+}
+
 export function downloadDestinations(assets: RemoteAsset[], root: string, overrides: Map<string, string>) {
   return assets.map(asset => ({
     asset, dir: overrides.get(asset.asset_id) ?? root.trim(), custom: overrides.has(asset.asset_id),
@@ -244,7 +256,7 @@ export async function checkDownloadDestinations(
     const path = info?.path ?? target.dir;
     const { asset } = target;
     return {
-      ...target, category, path, error, exists: !!info?.exists,
+      ...target, category, path, error, preview: info, exists: !!info?.exists,
       get search() {
         return [asset.tool, asset.display_name, asset.native_id, pathSearchText(path), error?.message].join(" ");
       },
@@ -295,6 +307,8 @@ export function toAssetError(e: unknown): AssetErrorInfo {
 export function errorText(t: TFn, err: AssetErrorInfo): string {
   const base = err.message;
   switch (err.code) {
+    case "DESTINATION_CHANGED":
+      return t("dashboard.agentAssets.targets.changed");
     case "ASSET_PAGE_CHANGED":
       return t("dashboard.agentAssets.error.pageChanged");
     case "UNAUTHORIZED":

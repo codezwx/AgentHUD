@@ -61,6 +61,7 @@ import type {
   DiscoveredAsset,
   DiskExportResult,
   ExportPlan,
+  ExportPreview,
   ImportCandidate,
   InspectionReport,
   InstallResult,
@@ -75,6 +76,8 @@ import { AssetFileList, AssetNotices, DetailList, Modal, TransferDetails } from 
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
+  checkSingleDestination,
+  isAbsolutePath,
   assetKey,
   capsForRemote as capsForRemoteByCaps,
   dimText,
@@ -897,7 +900,7 @@ export function AgentAssetsPage() {
 
   /** 导出到本机目录：pack（最新内容）→ export_to_disk。 */
   const confirmExport = useCallback(
-    async (state: ExportDialogState) => {
+    async (state: ExportDialogState, expected: ExportPreview) => {
       const destDir = state.destDir.trim();
       if (!destDir) {
         setExportDialog({
@@ -918,7 +921,8 @@ export function AgentAssetsPage() {
         const result = await exportAssetSource(
           { mode: "local", source: localAssetSource(state.asset, root, state.sourceOverride) },
           destDir,
-          state.overwrite
+          state.overwrite && expected.exists,
+          expected,
         );
         lastDestDirRef.current = destDir;
         setExportDialog({
@@ -1154,7 +1158,7 @@ export function AgentAssetsPage() {
 
   /** 确认后下载并复验指纹，旧服务端复用预览时返回的整包。 */
   const confirmRemoteDownload = useCallback(
-    async (state: RemoteDialogState) => {
+    async (state: RemoteDialogState, expected: ExportPreview) => {
       if (!state.bundle) return;
       const destDir = state.destDir.trim();
       if (!destDir) {
@@ -1170,11 +1174,11 @@ export function AgentAssetsPage() {
       setRemoteDialog({ ...state, busy: true, error: null });
       try {
         const result = "contents" in state.bundle
-          ? await exportAgentAssetBundleToDisk(state.bundle, destDir, state.overwrite)
+          ? await exportAgentAssetBundleToDisk(state.bundle, destDir, state.overwrite && expected.exists, expected)
           : await exportAssetSource({
               mode: "remote", asset_id: state.asset.asset_id, version: state.version,
               baseline: remoteFingerprint(state.bundle),
-            }, destDir, state.overwrite);
+            }, destDir, state.overwrite && expected.exists, expected);
         lastDestDirRef.current = destDir;
         setRemoteDialog({
           ...state,
@@ -2222,13 +2226,13 @@ export function AgentAssetsPage() {
           onPickDir={() =>
             void pickDirectory((dir) =>
               setExportDialog((current) =>
-                current ? { ...current, destDir: dir } : current
+                current && !current.busy ? { ...current, destDir: dir, overwrite: false, error: null } : current
               )
             )
           }
           onDestDir={(destDir) =>
             setExportDialog((current) =>
-              current ? { ...current, destDir } : current
+              current && !current.busy ? { ...current, destDir, overwrite: false, error: null } : current
             )
           }
           onOverwrite={(overwrite) =>
@@ -2236,7 +2240,7 @@ export function AgentAssetsPage() {
               current ? { ...current, overwrite } : current
             )
           }
-          onConfirm={() => void confirmExport(exportDialog)}
+          onConfirm={expected => void confirmExport(exportDialog, expected)}
           onClose={() => {
             if (!exportDialog.busy) setExportDialog(null);
           }}
@@ -2313,7 +2317,7 @@ export function AgentAssetsPage() {
           onPickDir={() =>
             void pickDirectory((dir) =>
               setRemoteDialog((current) =>
-                current ? { ...current, destDir: dir } : current
+                current && !current.busy ? { ...current, destDir: dir, overwrite: false, error: null } : current
               )
             )
           }
@@ -2326,7 +2330,7 @@ export function AgentAssetsPage() {
           }
           onDestDir={(destDir) =>
             setRemoteDialog((current) =>
-              current ? { ...current, destDir } : current
+              current && !current.busy ? { ...current, destDir, overwrite: false, error: null } : current
             )
           }
           onProjectRoot={(root) =>
@@ -2345,11 +2349,10 @@ export function AgentAssetsPage() {
             )
           }
           onRetryFetch={() => void retryRemoteFetch(remoteDialog)}
-          onConfirm={() =>
-            remoteDialog.mode === "download"
-              ? void confirmRemoteDownload(remoteDialog)
-              : void confirmRemoteInstall(remoteDialog)
-          }
+          onConfirm={expected => {
+            if (remoteDialog.mode === "install") void confirmRemoteInstall(remoteDialog);
+            else if (expected) void confirmRemoteDownload(remoteDialog, expected);
+          }}
           onClose={() => {
             if (!remoteDialog.busy) {
               remoteDialogSeq.current += 1;
@@ -3315,6 +3318,73 @@ function UploadDialog({
 
 // ===== 导出到本机目录弹层 =====
 
+/** 本机导出与远端下载共用，输入变化后旧结果立即失效。 */
+function useDestinationCheck(
+  asset: Pick<RemoteAsset, "tool" | "kind" | "native_id"> | null,
+  dir: string,
+  failed: boolean,
+) {
+  const [nonce, setNonce] = useState(0);
+  const request = useMemo(() => asset && dir.trim() ? { asset, dir, nonce } : null,
+    [asset, dir, nonce]);
+  const [checked, setChecked] = useState<{
+    request: typeof request; preview?: ExportPreview; error?: AssetErrorInfo;
+  }>();
+  useEffect(() => {
+    if (!request || !isAbsolutePath(request.dir)) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      checkSingleDestination(request.asset, request.dir).then(
+        preview => { if (!stale) setChecked({ request, preview }); },
+        error => { if (!stale) setChecked({ request, error: toAssetError(error) }); },
+      );
+    }, 300);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [request]);
+  const current = checked?.request === request ? checked : undefined;
+  return {
+    preview: failed ? undefined : current?.preview,
+    error: current?.error,
+    refresh: () => setNonce(n => n + 1),
+  };
+}
+
+function DestinationCheck({ check, state, onOverwrite, onDestDir }: {
+  check: ReturnType<typeof useDestinationCheck>;
+  state: ExportDialogState | RemoteDialogState;
+  onOverwrite: (value: boolean) => void;
+  onDestDir: (value: string) => void;
+}) {
+  const { t } = useI18n();
+  if (!state.destDir.trim()) return null;
+  const { preview, error } = check;
+  const changed = state.error?.code === "DESTINATION_CHANGED";
+  return (
+    <div className="space-y-1 text-[11px]" style={dimText}>
+      <div className="flex items-center justify-between gap-2">
+        <span role="status" className="break-all">
+          {!isAbsolutePath(state.destDir) ? t("dashboard.agentAssets.batch.absolutePathRequired")
+            : error ? errorText(t, error)
+            : changed ? t("dashboard.agentAssets.targets.refreshRequired")
+            : !preview ? t("dashboard.agentAssets.targets.checking")
+            : <>{t(preview.exists ? "dashboard.agentAssets.targets.existing" : "dashboard.agentAssets.targets.ready")} · {preview.path}</>}
+        </span>
+        <button type="button" className="db-linkbtn shrink-0" disabled={state.busy}
+          onClick={() => { onDestDir(state.destDir); check.refresh(); }}>
+          {t("dashboard.agentAssets.targets.refresh")}
+        </button>
+      </div>
+      {preview?.exists && (
+        <label className="flex items-center gap-2">
+          <input type="checkbox" disabled={state.busy} checked={state.overwrite}
+            onChange={event => onOverwrite(event.target.checked)} />
+          {t("dashboard.agentAssets.transfer.replaceFolder")}
+        </label>
+      )}
+    </div>
+  );
+}
+
 function ExportDialog({
   state,
   dirHint,
@@ -3329,11 +3399,13 @@ function ExportDialog({
   onPickDir: () => void;
   onDestDir: (destDir: string) => void;
   onOverwrite: (overwrite: boolean) => void;
-  onConfirm: () => void;
+  onConfirm: (expected: ExportPreview) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const result = state.result;
+  const check = useDestinationCheck(result ? null : state.plan, state.destDir,
+    state.error?.code === "DESTINATION_CHANGED");
 
   return (
     <Modal
@@ -3348,8 +3420,8 @@ function ExportDialog({
             <button
               type="button"
               className="db-btn db-btn--primary"
-              onClick={onConfirm}
-              disabled={state.busy}
+              onClick={() => check.preview && onConfirm(check.preview)}
+              disabled={state.busy || !check.preview}
             >
               {state.busy
                 ? t("dashboard.agentAssets.plan.exporting")
@@ -3393,7 +3465,7 @@ function ExportDialog({
                 <input
                   type="text"
                   className={`${inputClass} flex-1`}
-                  value={state.destDir}
+                  disabled={state.busy} value={state.destDir}
                   placeholder={t(
                     "dashboard.agentAssets.plan.destDirPlaceholder"
                   )}
@@ -3402,7 +3474,7 @@ function ExportDialog({
                 <button
                   type="button"
                   className="db-btn db-btn--sm"
-                  onClick={onPickDir}
+                  disabled={state.busy} onClick={onPickDir}
                 >
                   {t("dashboard.agentAssets.select.chooseDir")}
                 </button>
@@ -3413,14 +3485,7 @@ function ExportDialog({
                 </span>
               )}
             </label>
-            <label className="flex items-center gap-2 text-[11px]" style={dimText}>
-              <input
-                type="checkbox"
-                checked={state.overwrite}
-                onChange={(event) => onOverwrite(event.target.checked)}
-              />
-              {t("dashboard.agentAssets.plan.overwrite")}
-            </label>
+            <DestinationCheck check={check} state={state} onOverwrite={onOverwrite} onDestDir={onDestDir} />
             <div className="text-[11px]" style={dimText}>
               {t("dashboard.agentAssets.plan.exportHint")}
             </div>
@@ -3505,12 +3570,14 @@ function RemoteTransferDialog({
   onScope: (scope: AssetScope) => void;
   onOverwrite: (overwrite: boolean) => void;
   onRetryFetch: () => void;
-  onConfirm: () => void;
+  onConfirm: (expected?: ExportPreview) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const installing = state.mode === "install";
   const result = state.result;
+  const check = useDestinationCheck(installing || result ? null : state.bundle?.manifest ?? null,
+    state.destDir, state.error?.code === "DESTINATION_CHANGED");
 
   return (
     <Modal
@@ -3529,9 +3596,9 @@ function RemoteTransferDialog({
             <button
               type="button"
               className="db-btn db-btn--primary"
-              onClick={onConfirm}
+              onClick={() => onConfirm(check.preview)}
               disabled={
-                state.busy || (installing && installScopes.length === 0)
+                state.busy || (installing ? installScopes.length === 0 : !check.preview)
               }
             >
               {state.busy
@@ -3660,7 +3727,7 @@ function RemoteTransferDialog({
                         <input
                           type="text"
                           className={`${inputClass} flex-1`}
-                          value={state.destDir}
+                          disabled={state.busy} value={state.destDir}
                           placeholder={t(
                             "dashboard.agentAssets.plan.destDirPlaceholder"
                           )}
@@ -3669,7 +3736,7 @@ function RemoteTransferDialog({
                         <button
                           type="button"
                           className="db-btn db-btn--sm"
-                          onClick={onPickDir}
+                          disabled={state.busy} onClick={onPickDir}
                         >
                           {t("dashboard.agentAssets.select.chooseDir")}
                         </button>
@@ -3681,14 +3748,18 @@ function RemoteTransferDialog({
                   </>
                 )}
 
-                <label className="flex items-center gap-2 text-[11px]" style={dimText}>
-                  <input
-                    type="checkbox"
-                    checked={state.overwrite}
-                    onChange={(event) => onOverwrite(event.target.checked)}
-                  />
-                  {t("dashboard.agentAssets.plan.overwrite")}
-                </label>
+                {!installing ? (
+                  <DestinationCheck check={check} state={state} onOverwrite={onOverwrite} onDestDir={onDestDir} />
+                ) : (
+                  <label className="flex items-center gap-2 text-[11px]" style={dimText}>
+                    <input
+                      type="checkbox"
+                      checked={state.overwrite}
+                      onChange={(event) => onOverwrite(event.target.checked)}
+                    />
+                    {t("dashboard.agentAssets.plan.overwrite")}
+                  </label>
+                )}
                 {dirHint && (
                   <p className="text-[11px]" style={dimText}>
                     {dirHint}
