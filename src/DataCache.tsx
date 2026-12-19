@@ -72,7 +72,7 @@ import {
   writeAutoSwitchLog,
 } from "./autoSwitch";
 import { resolveRange } from "./RangePicker";
-import { defaultCustomRange } from "./format";
+import { dateStr, defaultCustomRange } from "./format";
 import {
   computeRemoteCost,
   hasRemoteUsage,
@@ -128,18 +128,14 @@ import {
  *
  * 核心思路：
  *  - 展示层「只读缓存」：切换时间范围 = 改当前 key → 直接读对应缓存条目，
- *    零请求、秒显。stats/cost/trend/codex/claude/cursor 全部取自当前 key 的缓存。
- *  - 后台独立定时任务：定期把各预设范围（today/1d/7d/30d）的数据刷新进缓存，
- *    与范围切换完全解耦——切回来时数据已在缓存里；用户停留在自定义视图时，
- *    当前 custom 范围（z.ai + Codex + Claude + Cursor）也顺带刷新，保证 lastUpdate 常新。
- *  - 按需补刷：切到无缓存或过期的日期范围时加载，首显与配置变更由定时任务负责。
+ *    已缓存的数据立即显示。首次可见时错开补齐缺失预设，定时轮只刷新当前范围。
+ *  - 快速切换时合并补刷，按来源检查新鲜度，自定义日期只在选中时读取。
  *  - 刷新期间不清空旧值（只设 refreshing），新数据到达后平滑替换 → 无闪烁。
  *  - pricing 未就绪时保留旧 cost，避免空价格表把花费覆盖成 0。
  *  - 仅持久化可跨登录复用的范围数据。Cursor 快照和 Gemini 订阅读数只存内存。
  */
 
-// 需要后台持续刷新的预设范围（custom 无法预缓存，仅当用户停留在自定义视图时
-// 由后台 tick / visibilitychange 顺带刷新当前 custom 范围）
+// 仅用于可见时补齐缺失的预设。
 const PRESET_RANGES: RangePreset[] = ["today", "1d", "7d", "30d"];
 
 // custom 缓存条目上限：超过则按 ts 淘汰最老的，避免长期累积撑爆 localStorage
@@ -189,15 +185,19 @@ function trimCustomEntries<T extends { ts: number }>(
   return next;
 }
 
-// 缓存过期阈值：超过则按需补刷（略大于后台刷新间隔，避免边界抖动）
-const ZAI_STALE_MS = 60_000;
-const CURSOR_STALE_MS = 240_000;
-const CODEX_STALE_MS = 60_000;
-const CLAUDE_STALE_MS = 60_000;
-const KIMI_STALE_MS = 60_000;
-const DSH_STALE_MS = 60_000;
-const OPENCODE_STALE_MS = 60_000;
-const MINIMAXCODE_STALE_MS = 60_000;
+type RangeRead = { since: number } | "warm" | "select" | "periodic";
+
+function needsRangeRead(
+  mode: RangeRead, preset: RangePreset, ts: number | undefined, now: number, staleMs: number,
+) {
+  if (!ts || ts > now) return true;
+  if (preset === "today" && dateStr(ts) !== dateStr(now)) return true;
+  // 首轮延迟期间可能已有切换或手动刷新完成，保留本轮的新数据。
+  if (typeof mode === "object") return ts < mode.since;
+  if (mode === "warm") return false;
+  // 刚切换或手动刷新过的范围不紧接着再跑一轮。
+  return now - ts >= (mode === "periodic" ? 5_000 : staleMs);
+}
 
 // ===== 速度口径缓存迁移（V24.1 契约：可加总分子/分母 + speedQuality 标记）=====
 // 旧缓存（无版本标记）的 avg_tps/max_tps 由旧算法聚合（逐行速度算术平均、
@@ -1019,17 +1019,18 @@ const MAX_DROP_SEGMENTS = 5;
 
 const Ctx = createContext<DataCacheValue | null>(null);
 
-// 同一窗口里同时启动 4 个范围会让多份 SQLite 聚合结果和 IPC 响应一起驻留。
-// 当前范围优先，其余范围错开预取。隐藏或切换设备时取消尚未开始的批次。
+// 首轮逐个补齐预设，后续只刷新选中的范围。隐藏时取消待执行的任务。
 function useRangeRefresh(
   enabled: boolean,
   released: boolean,
   current: () => RangePreset,
-  refresh: (range: RangePreset) => void,
+  refresh: (range: RangePreset, mode: RangeRead) => void,
   intervalMs: number,
   firstDelayMs: number,
+  scope: string,
 ) {
   const resume = useRef(false);
+  const previousScope = useRef(scope);
   useEffect(() => {
     if (released) resume.current = true;
     if (!enabled) return;
@@ -1038,17 +1039,19 @@ function useRangeRefresh(
       pending.forEach(id => window.clearTimeout(id));
       pending.length = 0;
     };
-    const tick = () => {
+    const tick = (since?: number) => {
       cancelPending();
       if (isDocHidden()) return;
       resume.current = false;
       const active = current();
-      refresh(active);
-      PRESET_RANGES.filter(p => p !== active).forEach((range, i) => {
-        pending.push(window.setTimeout(() => {
-          if (!isDocHidden()) refresh(range);
-        }, (i + 1) * 1200));
-      });
+      refresh(active, since === undefined ? "periodic" : { since });
+      if (since !== undefined) {
+        PRESET_RANGES.filter(p => p !== active).forEach((range, i) => {
+          pending.push(window.setTimeout(() => {
+            if (!isDocHidden() && range !== current()) refresh(range, "warm");
+          }, (i + 1) * 1200));
+        });
+      }
       // 从本轮开始计时，避免重新显示时补刷与旧定时器连续触发。
       pending.push(window.setTimeout(tick, intervalMs));
     };
@@ -1056,17 +1059,22 @@ function useRangeRefresh(
     const onVisibility = () => {
       if (hidden === isDocHidden()) return;
       hidden = isDocHidden();
-      tick();
+      tick(Date.now());
     };
     // A released panel has no usable range snapshot. Keep the cold-start
     // delay for the first launch only, not for the first read after eviction.
-    if (!hidden) pending.push(window.setTimeout(tick, resume.current ? 0 : firstDelayMs));
+    const changed = previousScope.current !== scope;
+    previousScope.current = scope;
+    if (!hidden) {
+      const since = Date.now();
+      pending.push(window.setTimeout(() => tick(since), resume.current || changed ? 0 : firstDelayMs));
+    }
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelPending();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [enabled, released, current, refresh, intervalMs, firstDelayMs]);
+  }, [enabled, released, current, refresh, intervalMs, firstDelayMs, scope]);
 }
 
 interface ProviderProps {
@@ -2905,28 +2913,35 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
   }, [syncConfig, syncConfigReady, deviceFilter, deviceListRevision]);
 
   const currentPreset = useCallback(() => presetRef.current, []);
-  const refreshLocalPreset = useCallback((range: RangePreset) => {
+  const refreshLocalPreset = useCallback((range: RangePreset, mode: RangeRead) => {
     const customRange = customRef.current;
     const [from, to] = trayUsageRange(range, customRange, deviceFilter);
     const key = `${deviceFilter}|${rangeKey(range, customRange)}`;
     const bucket = bucketOf(range);
-    for (const refresh of [
-      refreshZaiRange, refreshCodexRange, refreshClaudeRange, refreshKimiRange,
-      refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshOpencodeRange, refreshMinimaxcodeRange,
-    ]) {
-      void refresh(deviceFilter, key, from, to, bucket);
+    const now = Date.now();
+    for (const [cache, refresh] of [
+      [zaiCacheRef, refreshZaiRange], [codexCacheRef, refreshCodexRange],
+      [claudeCacheRef, refreshClaudeRange], [kimiCacheRef, refreshKimiRange],
+      [dshCacheRef, refreshDshRange], [copilotCacheRef, refreshCopilotRange],
+      [geminiCacheRef, refreshGeminiRange], [opencodeCacheRef, refreshOpencodeRange],
+      [minimaxcodeCacheRef, refreshMinimaxcodeRange],
+    ] as const) {
+      if (needsRangeRead(mode, range, cache.current[key]?.ts, now, 60_000)) {
+        void refresh(deviceFilter, key, from, to, bucket);
+      }
     }
   }, [deviceFilter, refreshZaiRange, refreshCodexRange, refreshClaudeRange, refreshKimiRange,
     refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshOpencodeRange, refreshMinimaxcodeRange]);
 
-  const refreshCursorPreset = useCallback((range: RangePreset) => {
-    // 每轮只在当前范围读一次汇率。
-    if (range === presetRef.current) {
+  const refreshCursorPreset = useCallback((range: RangePreset, mode: RangeRead) => {
+    if (typeof mode === "object" || mode === "periodic") {
       void loadFxRate().then(setFxRate).catch(() => {});
     }
     const customRange = customRef.current;
+    const key = rangeKey(range, customRange);
+    if (!needsRangeRead(mode, range, cursorCacheRef.current[key]?.ts, Date.now(), 240_000)) return;
     const [from, to] = resolveRange(range, customRange);
-    void refreshCursorRange(rangeKey(range, customRange), from, to);
+    void refreshCursorRange(key, from, to);
   }, [refreshCursorRange]);
 
   const previousDeviceFilterRef = useRef(deviceFilter);
@@ -2935,12 +2950,10 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     previousDeviceFilterRef.current = deviceFilter;
     // 设备口径切换立即让上一口径的在途响应失效，再刷新当前预设的全部来源。
     remoteEpochRef.current += 1;
-    if (!syncConfigReady || isDocHidden()) return;
-    refreshLocalPreset(currentPreset());
-  }, [deviceFilter, syncConfigReady, refreshLocalPreset, currentPreset]);
+  }, [deviceFilter]);
 
-  useRangeRefresh(rangesEnabled && syncConfigReady, rangesReleased, currentPreset, refreshLocalPreset, 30_000, 500);
-  useRangeRefresh(rangesEnabled, rangesReleased, currentPreset, refreshCursorPreset, 180_000, 1_500);
+  useRangeRefresh(rangesEnabled && syncConfigReady, rangesReleased, currentPreset, refreshLocalPreset, 30_000, 500, deviceFilter);
+  useRangeRefresh(rangesEnabled, rangesReleased, currentPreset, refreshCursorPreset, 180_000, 1_500, deviceFilter);
 
   // Quota 定时 30s（与范围无关）。延后首刷（2.5s）错峰，避免与首屏渲染竞争。
   // 隐藏态跳 tick、恢复可见立即补一轮（useHiddenAwareTimer，内存压降专项）
@@ -2997,57 +3010,23 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     });
   }, [refreshProviderQuota]);
 
-  // 首显、恢复可见、设备和配置变更由上面的范围轮负责。这里只处理用户
-  // 切换日期，避免首显时快速返回的查询在首轮定时器触发后又请求一遍。
-  const previousRange = useRef(rangeKey(preset, custom));
+  // 缓存命中仍直接展示。仅合并用户连续切换产生的查询，不延迟手动刷新。
+  const selectedRange = rangeKey(preset, custom);
+  const previousRange = useRef(selectedRange);
   useEffect(() => {
-    const cKey = rangeKey(preset, custom);
-    if (previousRange.current === cKey) return;
-    previousRange.current = cKey;
-    if (!rangesEnabled || isDocHidden()) return;
-    const [f, t] = trayUsageRange(preset, custom, deviceFilter);
-    const zKey = `${deviceFilter}|${cKey}`;
-    const zEntry = zaiCacheRef.current[zKey];
-    if (!zEntry || Date.now() - zEntry.ts > ZAI_STALE_MS) {
-      refreshZaiRange(deviceFilter, zKey, f, t, trendBucket);
+    if (previousRange.current === selectedRange) return;
+    if (!rangesEnabled || isDocHidden()) {
+      previousRange.current = selectedRange;
+      return;
     }
-    const cEntry = cursorCacheRef.current[cKey];
-    if (!cEntry || Date.now() - cEntry.ts > CURSOR_STALE_MS) {
-      refreshCursorRange(cKey, f, t);
-    }
-    const xEntry = codexCacheRef.current[zKey];
-    if (!xEntry || Date.now() - xEntry.ts > CODEX_STALE_MS) {
-      refreshCodexRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const aEntry = claudeCacheRef.current[zKey];
-    if (!aEntry || Date.now() - aEntry.ts > CLAUDE_STALE_MS) {
-      refreshClaudeRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const kEntry = kimiCacheRef.current[zKey];
-    if (!kEntry || Date.now() - kEntry.ts > KIMI_STALE_MS) {
-      refreshKimiRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const cpEntry = copilotCacheRef.current[zKey];
-    if (!cpEntry || Date.now() - cpEntry.ts > DSH_STALE_MS) {
-      refreshCopilotRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const geminiEntry = geminiCacheRef.current[zKey];
-    if (!geminiEntry || Date.now() - geminiEntry.ts > DSH_STALE_MS) {
-      refreshGeminiRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const dEntry = dshCacheRef.current[zKey];
-    if (!dEntry || Date.now() - dEntry.ts > DSH_STALE_MS) {
-      refreshDshRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const oEntry = opencodeCacheRef.current[zKey];
-    if (!oEntry || Date.now() - oEntry.ts > OPENCODE_STALE_MS) {
-      refreshOpencodeRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-    const mEntry = minimaxcodeCacheRef.current[zKey];
-    if (!mEntry || Date.now() - mEntry.ts > MINIMAXCODE_STALE_MS) {
-      refreshMinimaxcodeRange(deviceFilter, zKey, f, t, trendBucket);
-    }
-  }, [rangesEnabled, preset, custom, deviceFilter, trendBucket, refreshZaiRange, refreshCursorRange, refreshCodexRange, refreshClaudeRange, refreshKimiRange, refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshOpencodeRange, refreshMinimaxcodeRange]);
+    const timer = window.setTimeout(() => {
+      previousRange.current = selectedRange;
+      if (isDocHidden()) return;
+      refreshLocalPreset(preset, "select");
+      refreshCursorPreset(preset, "select");
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [rangesEnabled, selectedRange, preset, refreshLocalPreset, refreshCursorPreset]);
 
   // ===== 持久化：小对象（体积小，序列化无感知）state 变化即同步落盘；
   //      大缓存（zai/cursor/codex/claude/kimi/dsh/opencode/minimaxcode/

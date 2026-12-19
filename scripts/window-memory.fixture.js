@@ -9,6 +9,7 @@ let sessionFixture = null;
 const dashboard = TEST_SURFACE === "dashboard";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ranges = [];
+const trendBuckets = [];
 const historyModes = [];
 const scopedHistory = [];
 let delayNextHistory = 0;
@@ -340,6 +341,7 @@ mockIPC(async (cmd, args) => {
     return dashboard ? { mode: "follow", currency: "cny" } : { mode: "cny", currency: "cny" };
   }
   if (cmd === "get_hud_bar_state") return { enabled: false };
+  if (cmd === "get_trend") trendBuckets.push(args.req.bucket);
   if (cmd === "get_trend" || cmd.endsWith("_quota_history")) return [];
   if (cmd.startsWith("plugin:window|") || cmd.startsWith("set_")) return false;
   throw Error("No fixture for " + cmd);
@@ -4115,6 +4117,27 @@ async function run() {
     await pause(5500);
     assert(ranges.length === 5 && new Set(ranges.slice(1)).size === 4, "Missing or repeated preset");
     assert(historyModes.length && historyModes.every(mode => !mode), "Panel requires complete samples");
+    const buttons = shell.querySelectorAll(".panel-range .p-seg__item");
+    assert(buttons.length === 5, "Missing panel ranges");
+    const before = [ranges.length, trendBuckets.length, cursorReads];
+    buttons[4].click();
+    await pause(40);
+    buttons[2].click();
+    await pause(40);
+    assert(ranges.length === before[0] && trendBuckets.length === before[1] && cursorReads === before[2],
+      "Intermediate custom range triggered usage queries");
+    buttons[4].click();
+    await pause(300);
+    assert(ranges.length === before[0] + 1 && trendBuckets.length === before[1] + 1 &&
+      trendBuckets.at(-1) === "day" && cursorReads === before[2] + 1, "Missing custom range read");
+    buttons[0].click();
+    await pause(300);
+    assert(ranges.length === before[0] + 1 && trendBuckets.length === before[1] + 1 &&
+      cursorReads === before[2] + 1, "Fresh range was queried again");
+    await pause(28000);
+    assert(ranges.length === before[0] + 2 && trendBuckets.length === before[1] + 2 &&
+      trendBuckets.at(-1) === "hour" && cursorReads === before[2] + 1,
+      "Periodic refresh should read only the active range");
     await checkQuotaAnchors();
     await checkCursorBudgets(shell);
     await checkCursorWeeklyPanel(shell);
