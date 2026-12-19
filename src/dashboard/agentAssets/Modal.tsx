@@ -1,9 +1,9 @@
 /**
  * 「Agent 与 Skill」页通用弹层容器（供单项预览/上传/导出/下载安装与批量弹层共用）。
  */
-import type { ReactNode } from "react";
+import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
-import { useEscape } from "./shared";
+import { batchDetailPage, dimText, filterBatchDetails, inputClass, selectClass, useEscape } from "./shared";
 
 export function Modal({
   title,
@@ -77,5 +77,67 @@ export function Modal({
         )}
       </div>
     </div>
+  );
+}
+
+/** 只筛选展示明细，执行和重试保持完整队列。 */
+export function DetailList<T extends { category: string; search: string }>({
+  rows, labels, children, searchHint, allLabel,
+}: {
+  rows: T[];
+  labels?: Record<string, string>;
+  searchHint?: string;
+  allLabel?: string;
+  children: (row: T) => ReactNode;
+}) {
+  const { t } = useI18n();
+  const [category, setCategory] = useState("");
+  const [query, setQuery] = useState("");
+  const [requested, setRequested] = useState(1);
+  const deferredQuery = useDeferredValue(query);
+  const visible = useMemo(
+    () => filterBatchDetails(rows, category, deferredQuery), [rows, category, deferredQuery]
+  );
+  const { page, total, items } = useMemo(() => batchDetailPage(visible, requested), [visible, requested]);
+  const content = useMemo(() => items.map(children), [items, children]);
+  const hint = searchHint ?? t("dashboard.agentAssets.batch.searchDetails");
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {labels && (
+          <select className={selectClass} value={category} onChange={e => { setCategory(e.target.value); setRequested(1); }}
+            aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
+            <option value="">{allLabel ?? t("dashboard.agentAssets.batch.allDetails")}</option>
+            {Object.entries(labels).map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+        )}
+        <input type="search" className={inputClass + " min-w-0 flex-1"} value={query}
+          placeholder={hint} aria-label={hint} onChange={e => { setQuery(e.target.value); setRequested(1); }} />
+        <span className="num text-[11px]" style={dimText} aria-live="polite">
+          {visible.length} / {rows.length}
+        </span>
+      </div>
+      <div key={JSON.stringify([page, category, deferredQuery])} aria-busy={query !== deferredQuery}
+        className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
+        {visible.length ? content : (
+          <p className="p-2 text-[12px]" style={dimText}>{t("dashboard.agentAssets.batch.noDetails")}</p>
+        )}
+      </div>
+      {total > 1 && (
+        <div className="flex items-center justify-end gap-2 text-[11px]">
+          <button type="button" className="db-btn" disabled={page === 1 || query !== deferredQuery}
+            onClick={() => setRequested(page - 1)}>
+            {t("dashboard.agentAssets.remote.pagePrev")}
+          </button>
+          <span className="num" aria-live="polite">{t("dashboard.agentAssets.remote.pageInfo", { page, total })}</span>
+          <button type="button" className="db-btn" disabled={page === total || query !== deferredQuery}
+            onClick={() => setRequested(page + 1)}>
+            {t("dashboard.agentAssets.remote.pageNext")}
+          </button>
+        </div>
+      )}
+    </>
   );
 }

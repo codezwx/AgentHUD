@@ -11,6 +11,7 @@ import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch } from "..
 import type {
   AssetErrorInfo,
   ExportPlan,
+  SensitiveFieldHint,
   UploadBaseline,
   AssetKind,
   AssetScope,
@@ -352,6 +353,22 @@ export function summarizePreviews(items: UploadPrepItem[]) {
     else counts.multi++;
   }
   return { ready, issues, counts };
+}
+
+export function singleSensitiveDetails(fields: SensitiveFieldHint[]) {
+  const files = new Set<string>();
+  const rows = fields.map((hint, index) => {
+    files.add(hint.file);
+    return {
+      hint, index, category: "",
+      get search() { return [hint.file, hint.field, hint.reason].join(" "); },
+    };
+  });
+  return { rows, files: files.size };
+}
+
+export function needsSensitiveConfirmation(plan: ExportPlan, confirmed: boolean) {
+  return plan.sensitive_fields.length > 0 && !confirmed;
 }
 
 /** 按提示分页，同一路径在不同资源中分别计数。统计始终覆盖整个可上传队列。 */

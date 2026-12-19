@@ -48,7 +48,8 @@ try {
   }
   {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
-      filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields } =
+      filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
+      singleSensitiveDetails, needsSensitiveConfirmation } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -143,6 +144,25 @@ try {
     assert.equal(builds, 5001);
 
     const warning = { file: "config.json", field: "token", reason: "credential" };
+    const plan = { sensitive_fields: [...Array(10000).fill(warning),
+      { file: "keys.env", field: "PRIVATE_KEY", reason: "private credential" }] };
+    const details = singleSensitiveDetails(plan.sensitive_fields);
+    assert.equal(details.files, 2);
+    assert.equal(batchDetailPage(details.rows, 201).items[0].index, 10000);
+    assert.equal(filterBatchDetails(details.rows, "", "keys.env private_key CREDENTIAL").length, 1);
+    assert.equal(filterBatchDetails(details.rows, "", "unmatched").length, 0);
+    assert.equal(needsSensitiveConfirmation(plan, false), true);
+    assert.equal(needsSensitiveConfirmation(plan, true), false);
+    assert.equal(needsSensitiveConfirmation({ sensitive_fields: [] }, false), false);
+    const [{ DetailList }, { I18nProvider }] = await Promise.all([
+      server.ssrLoadModule("/src/dashboard/agentAssets/Modal.tsx"),
+      server.ssrLoadModule("/src/i18n/index.tsx"),
+    ]);
+    const markup = renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(DetailList, { rows: details.rows },
+        row => createElement("span", { key: row.index, "data-hint": row.index }, row.hint.file))));
+    assert.equal((markup.match(/data-hint=/g) ?? []).length, 50);
+    assert.ok(!markup.includes("keys.env"));
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

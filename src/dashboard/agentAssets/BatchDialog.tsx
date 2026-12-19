@@ -12,7 +12,7 @@
  *   - 成功 / 跳过 / 失败计数 + 按「失败 → 跳过 → 成功」排序的逐项明细（含 backup_dir 与 warnings）
  *     + 仅重试失败项（排除预检失败与内容已修改项）
  */
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { AlertBanner } from "../../layout";
 import {
@@ -29,7 +29,7 @@ import type {
   DiscoveredAsset,
   RemoteAsset,
 } from "../../api";
-import { Modal } from "./Modal";
+import { DetailList, Modal } from "./Modal";
 import {
   actionErrorText,
   dimText,
@@ -39,11 +39,8 @@ import {
   prepareUploadPreviews,
   summarizePreviews,
   summarizeSensitiveFields,
-  filterBatchDetails,
-  batchDetailPage,
   createBatchProgress,
   orderedBatchResults,
-  selectClass,
   type UploadPrepItem,
   inputClass,
   installableScopes,
@@ -102,68 +99,6 @@ function revisionFingerprint(asset: RemoteAsset) {
   };
 }
 
-/** 只筛选展示明细，执行和重试保持完整队列。 */
-function BatchDetails<T extends { category: string; search: string }>({
-  rows, labels, children, searchHint, allLabel,
-}: {
-  rows: T[];
-  labels?: Record<string, string>;
-  searchHint?: string;
-  allLabel?: string;
-  children: (row: T) => React.ReactNode;
-}) {
-  const { t } = useI18n();
-  const [category, setCategory] = useState("");
-  const [query, setQuery] = useState("");
-  const [requested, setRequested] = useState(1);
-  const deferredQuery = useDeferredValue(query);
-  const visible = useMemo(
-    () => filterBatchDetails(rows, category, deferredQuery), [rows, category, deferredQuery]
-  );
-  const { page, total, items } = useMemo(() => batchDetailPage(visible, requested), [visible, requested]);
-  const content = useMemo(() => items.map(children), [items, children]);
-  const hint = searchHint ?? t("dashboard.agentAssets.batch.searchDetails");
-  return (
-    <>
-      <div className="flex flex-wrap items-center gap-2">
-        {labels && (
-          <select className={selectClass} value={category} onChange={e => { setCategory(e.target.value); setRequested(1); }}
-            aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
-            <option value="">{allLabel ?? t("dashboard.agentAssets.batch.allDetails")}</option>
-            {Object.entries(labels).map(([key, label]) => (
-              <option key={key} value={key}>{label}</option>
-            ))}
-          </select>
-        )}
-        <input type="search" className={inputClass + " min-w-0 flex-1"} value={query}
-          placeholder={hint} aria-label={hint} onChange={e => { setQuery(e.target.value); setRequested(1); }} />
-        <span className="num text-[11px]" style={dimText} aria-live="polite">
-          {visible.length} / {rows.length}
-        </span>
-      </div>
-      <div key={JSON.stringify([page, category, deferredQuery])} aria-busy={query !== deferredQuery}
-        className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
-        {visible.length ? content : (
-          <p className="p-2 text-[12px]" style={dimText}>{t("dashboard.agentAssets.batch.noDetails")}</p>
-        )}
-      </div>
-      {total > 1 && (
-        <div className="flex items-center justify-end gap-2 text-[11px]">
-          <button type="button" className="db-btn" disabled={page === 1 || query !== deferredQuery}
-            onClick={() => setRequested(page - 1)}>
-            {t("dashboard.agentAssets.remote.pagePrev")}
-          </button>
-          <span className="num" aria-live="polite">{t("dashboard.agentAssets.remote.pageInfo", { page, total })}</span>
-          <button type="button" className="db-btn" disabled={page === total || query !== deferredQuery}
-            onClick={() => setRequested(page + 1)}>
-            {t("dashboard.agentAssets.remote.pageNext")}
-          </button>
-        </div>
-      )}
-    </>
-  );
-}
-
 function SensitiveDetails({ summary }: { summary: ReturnType<typeof summarizeSensitiveFields> }) {
   const { t } = useI18n();
   const [focusId, setFocusId] = useState<string | null>(null);
@@ -181,7 +116,7 @@ function SensitiveDetails({ summary }: { summary: ReturnType<typeof summarizeSen
           {t("dashboard.agentAssets.batch.showAllSensitive")}
         </button>
       )}
-      <BatchDetails
+      <DetailList
         key={focusId ?? "all"}
         rows={rows}
         labels={focusId == null && Object.keys(summary.labels).length > 1 ? summary.labels : undefined}
@@ -202,7 +137,7 @@ function SensitiveDetails({ summary }: { summary: ReturnType<typeof summarizeSen
             <p className="break-all"><span className="num db-mono">{hint.file} · {hint.field}</span> · {hint.reason}</p>
           </div>
         )}
-      </BatchDetails>
+      </DetailList>
     </div>
   );
 }
@@ -1169,7 +1104,7 @@ export function BatchDialog({
                       {t("dashboard.agentAssets.batch.matchFailed", { n: uploadMatchSummary.unknown })}
                     </p>
                   )}
-                  <BatchDetails rows={issueRows} labels={{
+                  <DetailList rows={issueRows} labels={{
                     local: t("dashboard.agentAssets.batch.localFailure"),
                     remote: t("dashboard.agentAssets.batch.remoteFailure"),
                   }}>
@@ -1183,7 +1118,7 @@ export function BatchDialog({
                         </p>
                       </div>
                     )}
-                  </BatchDetails>
+                  </DetailList>
                 </div>
               )}
 
@@ -1451,7 +1386,7 @@ export function BatchDialog({
             </span>
           </div>
 
-          <BatchDetails rows={sortedResults} labels={{
+          <DetailList rows={sortedResults} labels={{
             failed: t("dashboard.agentAssets.batch.statusFailed"),
             skipped: t("dashboard.agentAssets.batch.statusSkipped"),
             success: t("dashboard.agentAssets.batch.statusSuccess"),
@@ -1522,7 +1457,7 @@ export function BatchDialog({
                 </div>
               );
             }}
-          </BatchDetails>
+          </DetailList>
         </div>
       )}
     </Modal>

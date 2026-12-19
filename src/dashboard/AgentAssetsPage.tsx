@@ -71,7 +71,7 @@ import type {
   ServerAssetStatus,
 } from "../api";
 import type { BatchMode } from "./agentAssets/BatchDialog";
-import { Modal } from "./agentAssets/Modal";
+import { DetailList, Modal } from "./agentAssets/Modal";
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
@@ -80,6 +80,8 @@ import {
   dimText,
   errorText,
   filterLocalAssets,
+  singleSensitiveDetails,
+  needsSensitiveConfirmation,
   findRemoteMatches,
   formatBytes,
   formatDateTime,
@@ -692,6 +694,7 @@ export function AgentAssetsPage() {
         const preferred = matches.length === 1 ? matches[0] : null;
         setDirPickerHint(null);
         setUploadDialog({
+          sensitiveConfirmed: false,
           plan,
           asset,
           sourceOverride,
@@ -718,7 +721,8 @@ export function AgentAssetsPage() {
   /** 上传确认：pack（最新内容）→ POST 新建 / PUT 更新，409 单独处理。 */
   const confirmUpload = useCallback(
     async (state: UploadDialogState) => {
-      if (state.busy) return;
+      if (state.busy || state.conflict || state.result ||
+          needsSensitiveConfirmation(state.plan, state.sensitiveConfirmed)) return;
       setUploadDialog({ ...state, busy: true, error: null, conflict: null });
       try {
         const root = state.asset.scope === "project" ? projectRootRef.current.trim() : null;
@@ -773,6 +777,7 @@ export function AgentAssetsPage() {
       const conflict = state.conflict;
       setUploadDialog({
         ...state,
+        sensitiveConfirmed: false,
         busy: true,
         conflict: null,
         error: null,
@@ -804,6 +809,7 @@ export function AgentAssetsPage() {
           : null;
         setUploadDialog({
           ...state,
+          sensitiveConfirmed: false,
           plan,
           matches,
           matchError,
@@ -819,6 +825,7 @@ export function AgentAssetsPage() {
       } catch (e) {
         setUploadDialog({
           ...state,
+          sensitiveConfirmed: false,
           busy: false,
           conflict: null,
           error: toAssetError(e),
@@ -833,6 +840,7 @@ export function AgentAssetsPage() {
   const saveUploadAsNew = useCallback(async (state: UploadDialogState) => {
     setUploadDialog({
       ...state,
+      sensitiveConfirmed: false,
       busy: true,
       conflict: null,
       error: null,
@@ -848,6 +856,7 @@ export function AgentAssetsPage() {
       );
       setUploadDialog({
         ...state,
+        sensitiveConfirmed: false,
         plan,
         targetAssetId: null,
         expectedVersion: null,
@@ -861,6 +870,7 @@ export function AgentAssetsPage() {
     } catch (e) {
       setUploadDialog({
         ...state,
+        sensitiveConfirmed: false,
         busy: false,
         conflict: null,
         error: toAssetError(e),
@@ -874,6 +884,7 @@ export function AgentAssetsPage() {
     (state: UploadDialogState, target: RemoteAsset | null) => {
       setUploadDialog({
         ...state,
+        sensitiveConfirmed: false,
         targetAssetId: target?.asset_id ?? null,
         expectedVersion: target?.latest_version ?? null,
         conflict: null,
@@ -2191,6 +2202,9 @@ export function AgentAssetsPage() {
       {uploadDialog && (
         <UploadDialog
           state={uploadDialog}
+          onSensitiveChange={checked => setUploadDialog(current =>
+            current && !current.busy ? { ...current, sensitiveConfirmed: checked } : current
+          )}
           onTarget={(target) => chooseUploadTarget(uploadDialog, target)}
           onConfirm={() => void confirmUpload(uploadDialog)}
           onRePreview={() => void rePreviewUpload(uploadDialog)}
@@ -2397,6 +2411,7 @@ interface LocalAssetRef {
 }
 
 interface UploadDialogState {
+  sensitiveConfirmed: boolean;
   plan: ExportPlan;
   asset: DiscoveredAsset;
   /** 手选导入的显式资源根；discover 项为 null */
@@ -2746,24 +2761,7 @@ function InspectorContent({
         </div>
       </div>
 
-      {/* 敏感字段（显眼样式） */}
-      {report.sensitive_fields.length > 0 && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-600">
-          <div className="font-semibold">
-            {t("dashboard.agentAssets.local.sensitive", {
-              n: report.sensitive_fields.length,
-            })}
-          </div>
-          <p className="mt-0.5">{t("dashboard.agentAssets.local.sensitiveHint")}</p>
-          <ul className="mt-1 list-disc break-all pl-4">
-            {report.sensitive_fields.map((item, index) => (
-              <li key={`${item.file}-${item.field}-${index}`}>
-                <span className="num db-mono">{item.file}</span> · {item.field}: {item.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <SensitiveFields fields={report.sensitive_fields} />
 
       {/* 包外引用 */}
       {report.external_references.length > 0 && (
@@ -3135,6 +3133,26 @@ function ImportResultsPanel({
 
 // ===== 导出计划详情（预览 / 上传确认 / 导出共用） =====
 
+function SensitiveFields({ fields }: { fields: ExportPlan["sensitive_fields"] }) {
+  const { t } = useI18n();
+  const { rows, files } = useMemo(() => singleSensitiveDetails(fields), [fields]);
+  if (!rows.length) return null;
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-600">
+      <div className="font-semibold">
+        {t("dashboard.agentAssets.plan.sensitive", { n: rows.length, files })}
+      </div>
+      <DetailList rows={rows} searchHint={t("dashboard.agentAssets.plan.searchSensitive")}>
+        {({ hint, index }) => (
+          <div key={index} className="break-all border-b px-2 py-1 last:border-b-0">
+            <span className="num db-mono">{hint.file} · {hint.field}</span> · {hint.reason}
+          </div>
+        )}
+      </DetailList>
+    </div>
+  );
+}
+
 function PlanDetails({
   plan,
   subtitle,
@@ -3171,22 +3189,7 @@ function PlanDetails({
         )}
       </div>
 
-      {plan.sensitive_fields.length > 0 && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-600">
-          <div className="font-semibold">
-            {t("dashboard.agentAssets.plan.sensitive", {
-              n: plan.sensitive_fields.length,
-            })}
-          </div>
-          <ul className="mt-1 list-disc break-all pl-4">
-            {plan.sensitive_fields.map((item, index) => (
-              <li key={`${item.file}-${item.field}-${index}`}>
-                <span className="num db-mono">{item.file}</span> · {item.field}: {item.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <SensitiveFields fields={plan.sensitive_fields} />
 
       {plan.external_references.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700">
@@ -3254,6 +3257,7 @@ function PlanDetails({
 
 function UploadDialog({
   state,
+  onSensitiveChange,
   onTarget,
   onConfirm,
   onRePreview,
@@ -3261,6 +3265,7 @@ function UploadDialog({
   onClose,
 }: {
   state: UploadDialogState;
+  onSensitiveChange: (checked: boolean) => void;
   onTarget: (target: RemoteAsset | null) => void;
   onConfirm: () => void;
   onRePreview: () => void;
@@ -3285,7 +3290,8 @@ function UploadDialog({
               type="button"
               className="db-btn db-btn--primary"
               onClick={onConfirm}
-              disabled={state.busy || conflict != null}
+              disabled={state.busy || conflict != null ||
+                needsSensitiveConfirmation(state.plan, state.sensitiveConfirmed)}
             >
               {state.busy
                 ? t("dashboard.agentAssets.plan.uploading")
@@ -3299,6 +3305,7 @@ function UploadDialog({
     >
       <div className="flex flex-col gap-3">
         <PlanDetails
+          key={state.baseline.bundle_sha256 + state.baseline.manifest_sha256}
           plan={state.plan}
           subtitle={t("dashboard.agentAssets.plan.subtitle", {
             tool: toolDisplayName(state.plan.tool),
@@ -3421,6 +3428,17 @@ function UploadDialog({
             <div className="text-[11px]" style={dimText}>
               {t("dashboard.agentAssets.plan.uploadHint")}
             </div>
+            {state.plan.sensitive_fields.length > 0 && !conflict && (
+              <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-rose-600">
+                <input
+                  type="checkbox"
+                  disabled={state.busy}
+                  checked={state.sensitiveConfirmed}
+                  onChange={e => onSensitiveChange(e.target.checked)}
+                />
+                {t("dashboard.agentAssets.plan.sensitiveConfirm", { n: state.plan.sensitive_fields.length })}
+              </label>
+            )}
           </>
         )}
       </div>

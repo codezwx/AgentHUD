@@ -165,7 +165,9 @@ export const agentAssets = {
   "dashboard.agentAssets.plan.colFlags": "标记",
   "dashboard.agentAssets.plan.targetVersions": "适用版本",
   "dashboard.agentAssets.plan.sensitive":
-    "检测到 {n} 个敏感字段，可能包含凭据或私密配置：",
+    "{files} 个文件中有 {n} 条敏感提示，可能包含凭据或私密配置。",
+  "dashboard.agentAssets.plan.searchSensitive": "搜索文件、字段或原因",
+  "dashboard.agentAssets.plan.sensitiveConfirm": "我已检查此资源的全部 {n} 条敏感提示（含其他页面和筛选隐藏项），确认上传到所选目标。",
   "dashboard.agentAssets.plan.external":
     "包含 {n} 个包外引用，不会被打包，仅在此提示：",
   "dashboard.agentAssets.plan.warnings": "警告：",
@@ -574,7 +576,9 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.plan.colFlags": "Flags",
   "dashboard.agentAssets.plan.targetVersions": "Target versions",
   "dashboard.agentAssets.plan.sensitive":
-    "{n} sensitive fields detected; they may contain credentials or private configuration:",
+    "{n} warnings across {files} files. These may contain credentials or private settings.",
+  "dashboard.agentAssets.plan.searchSensitive": "Search file, field or reason",
+  "dashboard.agentAssets.plan.sensitiveConfirm": "I reviewed all {n} warnings for this asset, including other pages and filtered items, and confirm upload to the selected target.",
   "dashboard.agentAssets.plan.external":
     "{n} external references detected; they are not packaged and are listed for information only:",
   "dashboard.agentAssets.plan.warnings": "Warnings:",
