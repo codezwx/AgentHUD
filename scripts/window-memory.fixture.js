@@ -6,6 +6,7 @@ let accountFixture = null;
 let themeFixture = null;
 let petFixture = null;
 let sessionFixture = null;
+let projectFixture = null;
 const dashboard = TEST_SURFACE === "dashboard";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ranges = [];
@@ -114,6 +115,7 @@ let proxyReads = 0, shortcutReads = 0;
 const fxWrites = [];
 mockWindows(dashboard ? "main-window" : "panel");
 mockIPC(async (cmd, args) => {
+  if (projectFixture && (cmd === "get_projects" || cmd === "get_project_sessions")) return projectFixture(cmd, args);
   if (sessionFixture && cmd.includes("session_hud")) return sessionFixture(cmd, args);
   if (petFixture && (cmd.includes("pet") || cmd === "get_session_hud_config")) return petFixture(cmd, args);
   if (themeFixture && (cmd.includes("agent_theme") || cmd.includes("agent_wallpaper"))) {
@@ -3932,6 +3934,100 @@ async function checkGrokQuotaPanel(shell) {
   "Restoring an existing Grok account duplicated or skipped its quota refresh");
 }
 
+async function checkUsagePaging() {
+  const { createElement: h } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { I18nProvider } = await import("../src/i18n");
+  const { useLogsData } = await import("../src/dashboard/logs/useLogsData");
+  const { ProjectsPanel } = await import("../src/ProjectsPanel");
+  const { ModelUsagePage } = await import("../src/island/ModelUsagePage");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const reads = [];
+  let logs;
+  const fetchRows = async (from, to, index, size, options) => {
+    reads.push({ from, to, index, size, options });
+    return { rows: Array.from({ length: size }, (_, i) => index * size + i), total: 500 };
+  };
+  function Logs({ page, model }) {
+    logs = useLogsData({
+      range: "today", custom: null, source: "", model, scope: "local", device: "",
+      page, ready: true, includeModels: false, batchPages: true,
+    }, fetchRows);
+    return null;
+  }
+  try {
+    for (const page of [1, 2, 6, 5, 7, 1]) {
+      root.render(h(Logs, { page, model: "" }));
+      await pause(150);
+      assert(logs.rows[0] === (page - 1) * 20 && logs.rows.length === 20, "Incorrect log slice");
+    }
+    assert(reads.length === 3 && reads[0].size === 20 && reads.every(r => r.to === reads[0].to),
+      "Adjacent log pages lost their shared cutoff or cache");
+    logs.reload();
+    await pause(150);
+    assert(reads.length === 4 && reads[3].to > reads[0].to, "Reload kept old log cutoff");
+    root.render(h(Logs, { page: 1, model: "a" }));
+    await pause(35);
+    root.render(h(Logs, { page: 1, model: "b" }));
+    await pause(180);
+    assert(reads.length === 5 && reads[4].options.model === "b", "Intermediate model queried");
+
+    const projects = [];
+    const sessions = [];
+    projectFixture = (cmd, args) => {
+      if (cmd === "get_projects") {
+        projects.push(args);
+        return [{ key: "test", display_path: "/test", by_agent: [], sessions: 2,
+          total_tokens: 10, requests: 2, cost_usd: 1 }];
+      }
+      sessions.push(args);
+      return { total: 2, items: [{ session_id: String(args.offset), source: "codex",
+        first_at: args.fromMs, last_at: args.toMs, models: ["m"], wall_duration_ms: 10,
+        input_tokens: 3, output_tokens: 2, requests: 1, cost_usd: 0.5, speed_tps: null, ttft_ms: null }] };
+    };
+    const renderProjects = preset => root.render(h(I18nProvider, null,
+      h(ProjectsPanel, { preset, custom: {}, currency: "usd", fxRate: 7 })));
+    renderProjects("1d");
+    await pause(200);
+    host.querySelector(".p-prow").click();
+    await pause(180);
+    host.querySelector(".panel-body button").click();
+    await pause(150);
+    assert(host.querySelectorAll(".p-sessrow").length === 2 && sessions[1].offset === 1 &&
+      sessions.every(q => q.fromMs === projects[0].fromMs && q.toMs === projects[0].toMs),
+      "Session pagination moved the project time range");
+    renderProjects("7d");
+    await pause(40);
+    renderProjects("30d");
+    await pause(250);
+    assert(projects.length === 2 && sessions.length === 3 && sessions[2].offset === 0 &&
+      sessions[2].toMs === projects[1].toMs && host.querySelectorAll(".p-sessrow").length === 1,
+      "Project range switch repeated a query or retained the previous page");
+
+    let scans = 0;
+    const rows = new Proxy([], { get(target, key) {
+      if (key === Symbol.iterator) scans++;
+      return target[key];
+    } });
+    const data = { range: "today", failedSources: [], models: [], bySource: [],
+      projects: { rows }, sessions: { rows }, trend: { bucket: "hour", buckets: [] } };
+    data.bySource.push({ source: "codex", totalTokens: 1 });
+    root.render(h(ModelUsagePage, { data, range: "today", device: "local", deviceLabel: "Local" }));
+    await pause(120);
+    host.querySelectorAll(".usage-view-seg button")[1].click();
+    await pause(120);
+    assert(!scans, "Hidden detail dimensions were sorted");
+    host.querySelectorAll(".usage-metric-seg button")[2].click();
+    await pause(120);
+    assert(scans === 1, "Expected only the selected dimension to be sorted");
+  } finally {
+    root.unmount();
+    host.remove();
+    projectFixture = null;
+  }
+}
+
 async function checkPanelIdleRelease(shell) {
   const { PANEL_IDLE_RELEASE_MS } = await import("../src/usePanelContent");
   const previousUsage = ranges.length;
@@ -4148,6 +4244,7 @@ async function run() {
   await checkCopilotLogin(shell);
   if (!dashboard) await checkPanelIdleRelease(shell);
   else {
+    await checkUsagePaging();
     await checkSessionHud();
     await checkPetWindow();
   }

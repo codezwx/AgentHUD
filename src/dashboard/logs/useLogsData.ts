@@ -160,8 +160,12 @@ export function useLogsData({
   const [modelsNonce, setModelsNonce] = useState(0);
   // 明细 / 清单各自的请求序号（互不干扰：清单慢于明细时不该丢弃清单结果）
   const rowsReqRef = useRef(0);
-  const block = useRef<{
-    key: string; index: number; at: number; result: Awaited<ReturnType<FetchRows>>;
+  // 同一轮翻页共用截止时间，避免新请求把后续页的偏移量推移。
+  const pages = useRef<{
+    key: string;
+    toMs: number;
+    at: number;
+    blocks: Map<number, Awaited<ReturnType<FetchRows>>>;
   } | null>(null);
   const lastFilter = useRef("");
   const lastModels = useRef("");
@@ -184,7 +188,7 @@ export function useLogsData({
     const silent = silentRef.current;
     silentRef.current = false;
     if (!ready) {
-      block.current = null;
+      pages.current = null;
       return;
     }
     const reqId = ++rowsReqRef.current;
@@ -211,15 +215,17 @@ export function useLogsData({
     const delay = batchPages && !!lastFilter.current && lastFilter.current !== filter && !silent;
     lastFilter.current = filter;
     const index = Math.floor((page - 1) / PAGES_PER_BLOCK);
-    const cached = block.current;
+    const cached = pages.current;
     const now = Date.now();
-    const hit = batchPages && cached && cached.key === filter && cached.index === index &&
-      now >= cached.at && now - cached.at < BLOCK_TTL_MS ? cached : null;
-    if (!hit) block.current = null;
+    if (cached && (!batchPages || cached.key !== filter || now < cached.at ||
+        now - cached.at >= BLOCK_TTL_MS)) pages.current = null;
+    const snapshot = pages.current;
+    const hit = snapshot?.blocks.get(index);
+    const end = snapshot?.toMs ?? toMs;
     const grouped = batchPages && !silent && page > 1;
     const read = () => {
-      const response = hit ? Promise.resolve(hit.result) : fetchRows(
-        fromMs, toMs, grouped ? index : page - 1,
+      const response = hit ? Promise.resolve(hit) : fetchRows(
+        fromMs, end, grouped ? index : page - 1,
         grouped ? LOG_PAGE_SIZE * PAGES_PER_BLOCK : LOG_PAGE_SIZE,
         {
           agent: source ? (source as RequestLogSource) : undefined,
@@ -231,9 +237,18 @@ export function useLogsData({
       return response.then((result) => {
         if (!isCurrent()) return;
         rowsInFlightRef.current = false;
-        const at = hit?.at ?? Date.now();
-        if (!hit && grouped && !result.failed_sources?.length) {
-          block.current = { key: filter, index, at, result };
+        const at = snapshot?.at ?? Date.now();
+        if (batchPages && !result.failed_sources?.length) {
+          const next = snapshot ?? { key: filter, at, toMs: end, blocks: new Map() };
+          if (grouped || hit) {
+            // 只保留最近访问的两组，来回跨页不重复扫描，命中不延长有效期。
+            next.blocks.delete(index);
+            next.blocks.set(index, result);
+            if (next.blocks.size > 2) next.blocks.delete(next.blocks.keys().next().value!);
+          }
+          pages.current = next;
+        } else {
+          pages.current = null;
         }
         const start = ((page - 1) % PAGES_PER_BLOCK) * LOG_PAGE_SIZE;
         setRows(hit || grouped ? result.rows.slice(start, start + LOG_PAGE_SIZE) : result.rows);
@@ -255,6 +270,7 @@ export function useLogsData({
         setLoading(false);
         // 静默刷新失败：保留当前视图（上次成功的数据），由下一次定时或用户
         // 手动刷新再试，不因后台偶发失败清空表格 / 闪错误态
+        pages.current = null;
         if (silent) return;
         // 失败时清空列表与汇总：筛选刚变过，留着上一条件的数据会误导
         setRows([]);
@@ -309,7 +325,7 @@ export function useLogsData({
     // 静默轮不叠加：上一笔明细还在途中时直接跳过本轮（定时器下一秒再试；
     // 手动刷新不受该守卫限制，永远照发）。守卫在成功 / 失败回调里都会复位
     if (options?.silent === true && rowsInFlightRef.current) return;
-    block.current = null;
+    pages.current = null;
     silentRef.current = options?.silent === true;
     setNonce((n) => n + 1);
     // rowsOnly：清单不陪跑（「实时」档每秒一轮，清单很少变，每秒重取纯浪费）

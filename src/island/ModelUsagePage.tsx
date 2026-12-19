@@ -520,7 +520,7 @@ export function ModelUsagePage({
 
   // ===== 总览排行：按模型 Top 5（跟随 trendMetric）=====
   const topModels = useMemo(() => {
-    const list = data?.models ?? [];
+    const list = view === "overview" ? data?.models ?? [] : [];
     const metricOf = (row: ModelUsageRow) =>
       trendMetric === "requests"
         ? row.requests
@@ -533,10 +533,12 @@ export function ModelUsagePage({
       .slice(0, 5);
     const maxVal = ranked.length > 0 ? metricOf(ranked[0]) : 0;
     return { rows: ranked, total, maxVal, metricOf };
-  }, [data?.models, trendMetric, isUsd]);
+  }, [view, data?.models, trendMetric, isUsd]);
 
   // ===== 明细排序数据 =====
+  const activeDim = view === "detail" ? detailDim : null;
   const sortedModels = useMemo(() => {
+    if (activeDim !== "models") return [];
     const list = [...(data?.models ?? [])];
     const dir = sortDesc ? -1 : 1;
     list.sort((a, b) => {
@@ -548,9 +550,10 @@ export function ModelUsagePage({
       return a.modelId.localeCompare(b.modelId);
     });
     return list;
-  }, [data?.models, effectiveSortBy, sortDesc, isUsd]);
+  }, [activeDim, data?.models, effectiveSortBy, sortDesc, isUsd]);
 
   const sortedSources = useMemo(() => {
+    if (activeDim !== "sources") return [];
     const list = [...(data?.bySource ?? [])];
     const dir = sortDesc ? -1 : 1;
     list.sort((a, b) => {
@@ -562,9 +565,10 @@ export function ModelUsagePage({
       return a.source.localeCompare(b.source);
     });
     return list;
-  }, [data?.bySource, effectiveSortBy, sortDesc, isUsd]);
+  }, [activeDim, data?.bySource, effectiveSortBy, sortDesc, isUsd]);
 
   const sortedProjects = useMemo(() => {
+    if (activeDim !== "projects") return [];
     const list = [...(data?.projects?.rows ?? [])];
     const dir = sortDesc ? -1 : 1;
     list.sort((a, b) => {
@@ -576,9 +580,10 @@ export function ModelUsagePage({
       return a.key.localeCompare(b.key);
     });
     return list;
-  }, [data?.projects?.rows, effectiveSortBy, sortDesc, isUsd]);
+  }, [activeDim, data?.projects?.rows, effectiveSortBy, sortDesc, isUsd]);
 
   const sortedSessions = useMemo(() => {
+    if (activeDim !== "sessions") return [];
     const list = [...(data?.sessions?.rows ?? [])];
     const dir = sortDesc ? -1 : 1;
     list.sort((a, b) => {
@@ -590,7 +595,7 @@ export function ModelUsagePage({
       return a.key.localeCompare(b.key);
     });
     return list;
-  }, [data?.sessions?.rows, effectiveSortBy, sortDesc, isUsd]);
+  }, [activeDim, data?.sessions?.rows, effectiveSortBy, sortDesc, isUsd]);
 
   // 行底占比条基准：时间戳列排序时改用 totalTokens 计算占比，其余列跟随排序列
   const barMetricKey: DetailSortKey = effectiveSortBy === "lastSeen" ? "total" : effectiveSortBy;
@@ -616,8 +621,8 @@ export function ModelUsagePage({
 
   // ===== 时段视图数据（过滤全 0 桶，最新在最上）=====
   const dailyRows = useMemo(
-    () => visibleBuckets.filter((b) => b.requests > 0 || b.totalTokens > 0).reverse(),
-    [visibleBuckets]
+    () => view === "daily" ? visibleBuckets.filter((b) => b.requests > 0 || b.totalTokens > 0).reverse() : [],
+    [view, visibleBuckets]
   );
   const dailyMaxTokens = useMemo(
     () => dailyRows.reduce((m, b) => Math.max(m, b.totalTokens), 0),

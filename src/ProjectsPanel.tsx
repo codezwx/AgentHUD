@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Currency,
   ProjectSummary,
@@ -326,7 +326,13 @@ function SessionRow({
  */
 export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
   const { t } = useI18n();
-  const [fromMs, toMs] = resolveRange(preset, custom);
+  // 项目、筛选和后续页必须使用相同的时间边界，主动刷新时才推进滚动窗口。
+  const [revision, setRevision] = useState(0);
+  const from = preset === "custom" ? custom.from : "";
+  const to = preset === "custom" ? custom.to : "";
+  const range = useMemo(() => resolveRange(preset, { from, to }), [preset, from, to, revision]);
+  const [fromMs, toMs] = range;
+  const lastRange = useRef(range);
 
   // ===== 项目列表 =====
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
@@ -334,11 +340,11 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
   const [error, setError] = useState<string | null>(null);
   const projectsReqId = useRef(0);
 
-  const loadProjects = () => {
+  useEffect(() => {
     const reqId = ++projectsReqId.current;
     setLoading(true);
     setError(null);
-    getProjects(fromMs, toMs)
+    const read = () => getProjects(fromMs, toMs)
       .then((list) => {
         if (reqId !== projectsReqId.current) return;
         // 已知项目按花费降序，未知项目置底
@@ -351,19 +357,19 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
       })
       .catch((e) => {
         if (reqId !== projectsReqId.current) return;
+        setProjects([]);
         setError(String(e));
       })
       .finally(() => {
         if (reqId === projectsReqId.current) setLoading(false);
       });
-  };
-
-  // resolveRange 的 toMs 含 Date.now()，每次渲染都是新值，不可作为 effect 依赖；
-  // 改用稳定的 preset/custom，loadProjects 闭包内的 fromMs/toMs 在触发时即最新值。
-  useEffect(() => {
-    loadProjects();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset, custom]);
+    const timer = window.setTimeout(read, lastRange.current === range ? 0 : 120);
+    lastRange.current = range;
+    return () => {
+      window.clearTimeout(timer);
+      projectsReqId.current++;
+    };
+  }, [range, fromMs, toMs]);
 
   // ===== 会话下钻 =====
   const [sel, setSel] = useState<ProjectSummary | null>(null);
@@ -374,6 +380,7 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const sessionsReqId = useRef(0);
+  const appending = useRef(false);
 
   const openProject = (p: ProjectSummary) => {
     setSel(p);
@@ -384,6 +391,7 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
   };
 
   const backToList = () => {
+    sessionsReqId.current++;
     setSel(null);
     setSessions([]);
     setSessionTotal(0);
@@ -392,7 +400,8 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
 
   /** 拉取一页会话；append=false 时重置列表（筛选/翻首页） */
   const loadSessions = (offset: number, append: boolean) => {
-    if (!sel) return;
+    if (!sel || (append && appending.current)) return;
+    appending.current = append;
     const reqId = ++sessionsReqId.current;
     if (append) setLoadingMore(true);
     else setSessionsLoading(true);
@@ -409,23 +418,37 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
       })
       .finally(() => {
         if (reqId !== sessionsReqId.current) return;
+        appending.current = false;
         setSessionsLoading(false);
         setLoadingMore(false);
       });
   };
 
-  // 下钻页/筛选/范围变化 → 重新拉第一页
+  // 筛选或日期变化时先移除上一页，旧请求失败也不能把旧行展示在新条件下。
+  const previousProject = useRef<string | null>(null);
   useEffect(() => {
-    if (sel) loadSessions(0, false);
-    // sel 变化由 openProject 触发；此处响应 sel/sourceFilter/范围
-    // resolveRange 的 toMs 含 Date.now()，不可作为 effect 依赖，改用稳定的 preset/custom
+    const opening = previousProject.current !== sel?.key;
+    previousProject.current = sel?.key ?? null;
+    if (!sel) return;
+    setSessions([]);
+    setSessionTotal(0);
+    setSessionsError(null);
+    setSessionsLoading(true);
+    setLoadingMore(false);
+    const timer = window.setTimeout(() => loadSessions(0, false), opening ? 0 : 120);
+    return () => {
+      window.clearTimeout(timer);
+      sessionsReqId.current++;
+      appending.current = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sel, sourceFilter, preset, custom]);
+  }, [sel, sourceFilter, range]);
 
+  const currentProject = projects?.find(project => project.key === sel?.key) ?? sel;
   const hasMore = sel != null && sessions.length < sessionTotal;
   // 该项目出现过的 Agent 来源（按 tokens 降序），作为筛选下拉选项
-  const filterOptions = sel
-    ? [...sel.by_agent]
+  const filterOptions = currentProject
+    ? [...currentProject.by_agent]
         .filter((a) => a.sessions > 0)
         .sort((a, b) => b.tokens - a.tokens)
         .map((a) => a.source)
@@ -517,7 +540,7 @@ export function ProjectsPanel({ preset, custom, currency, fxRate }: Props) {
                 </div>
               </section>
               <div className="flex justify-center">
-                <BtnSecondary onClick={loadProjects} className="text-[10px]!">
+                <BtnSecondary onClick={() => setRevision(value => value + 1)} className="text-[10px]!">
                   {t("common.refresh")}
                 </BtnSecondary>
               </div>
