@@ -1,7 +1,9 @@
+import { useMemo, useState } from "react";
+import { SessionPager } from "./SessionPager";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession, TaskRequest } from "../../types";
 import {
-  formatTaskCost, stamp, targetName, taskHighlights, taskRequestCost,
+  filterTaskIssues, taskIssues, formatTaskCost, stamp, targetName, taskHighlights, taskRequestCost,
   type TaskGroup, type TaskTopRequests,
 } from "./taskTimeline";
 
@@ -15,14 +17,13 @@ export function TaskInsightsPanel({ members, selected, top, totalUsd, currency, 
   onInspect: (session: LiveSession, tools: boolean) => void;
 }) {
   const { t, locale } = useI18n();
+  const issues = useMemo(() => taskIssues(members), [members]);
   const summary = taskHighlights(members, top, totalUsd);
   if (!summary || !selected.insights) return null;
   const { agent, share, failures, unknown, last } = summary;
   const { phases, switches, last_switch } = selected.insights;
-  const related = (selected.recent_requests ?? []).filter(row =>
-    row.status === "error" || (row.retry_count ?? 0) > 0);
-  const sessionDetails = phases || last_switch || related.length > 0 || selected.source === "claude";
-  if (!failures && share == null && !agent && !sessionDetails) return null;
+  const sessionDetails = phases || last_switch || selected.source === "claude";
+  if (!failures && share == null && !agent && !sessionDetails && !issues.rows.length) return null;
   const money = (usd: number, cny: number) => formatTaskCost(currency === "usd" ? usd : cny, currency);
   const count = (n: number) => Math.round(n).toLocaleString(locale);
   const before = phases?.[0].cache_ratio;
@@ -52,27 +53,8 @@ export function TaskInsightsPanel({ members, selected, top, totalUsd, currency, 
         </div>
         <p>{t("dashboard.sessions.insights.note")}</p>
       </>}
+      {!!issues.rows.length && <IssueList issues={issues} currency={currency} onPick={onPick} />}
       {sessionDetails && <h6>{t("dashboard.sessions.insights.scope")} · {targetName(selected)}</h6>}
-      {related.length > 0 && (
-        <details className="db-task-insights__related">
-          <summary>{t("dashboard.sessions.insights.related", {
-            n: related.length, total: selected.recent_requests?.length ?? 0,
-          })}</summary>
-          <div>
-            {related.map(row => (
-              <button type="button" key={JSON.stringify([row.row_key, row.ts])}
-                onClick={() => onPick(selected, row)}>
-                <span>{stamp(row.ts)} · {row.model_id || t("dashboard.sessions.cost.unknown")}</span>
-                <span>
-                  {row.status === "error" && t("dashboard.logs.statusFailed") + " · "}
-                  {!!row.retry_count && t("dashboard.logs.detailRetry") + " " + row.retry_count + " · "}
-                  {taskRequestCost(row, currency)}
-                </span>
-              </button>
-            ))}
-          </div>
-        </details>
-      )}
       {phases && <>
         <div className="db-task-insights__phases num">
           <span>{t("dashboard.sessions.insights.input")}</span>
@@ -101,5 +83,65 @@ export function TaskInsightsPanel({ members, selected, top, totalUsd, currency, 
         {t("dashboard.sessions.insights.read")}
       </button>}
     </section>
+  );
+}
+
+const ISSUE_PAGE = 10;
+
+function IssueList({ issues, currency, onPick }: {
+  issues: ReturnType<typeof taskIssues>;
+  currency: Currency;
+  onPick: (session: LiveSession, row: TaskRequest) => void;
+}) {
+  const { t } = useI18n();
+  const [kind, setKind] = useState("all");
+  const [scope, setScope] = useState("all");
+  const [page, setPage] = useState(0);
+  const { items, known, missing } = useMemo(
+    () => filterTaskIssues(issues.rows, kind, scope, currency), [issues, kind, scope, currency]);
+  const pages = Math.ceil(items.length / ISSUE_PAGE);
+  const current = Math.min(page, Math.max(0, pages - 1));
+  const n = issues.rows.length;
+  return (
+    <details className="db-task-insights__related">
+      <summary>{t("dashboard.sessions.insights.related", { n: issues.total ?? n })}</summary>
+      {issues.total == null ? <p>{t("dashboard.sessions.insights.recentOnly")}</p>
+        : issues.total > n && <p>{t("dashboard.sessions.insights.limited", { n })}</p>}
+      <div className="db-task-issues__filters">
+        <select aria-label={t("dashboard.sessions.insights.kind")} value={kind}
+          onChange={e => { setKind(e.target.value); setPage(0); }}>
+          <option value="all">{t("dashboard.sessions.insights.allKinds")}</option>
+          <option value="failure">{t("dashboard.logs.statusFailed")}</option>
+          <option value="retry">{t("dashboard.sessions.insights.retried")}</option>
+        </select>
+        <select aria-label={t("dashboard.sessions.insights.origin")} value={scope}
+          onChange={e => { setScope(e.target.value); setPage(0); }}>
+          <option value="all">{t("dashboard.sessions.insights.allSessions")}</option>
+          <option value="root">{t("dashboard.sessions.insights.root")}</option>
+          <option value="agents">{t("dashboard.sessions.tasks.agent")}</option>
+        </select>
+      </div>
+      {items.length ? <>
+        <p>{t("dashboard.sessions.insights.subtotal", { n: items.length,
+          amount: missing === items.length ? "—" : formatTaskCost(known, currency) })}
+          {missing > 0 && " · " + t("dashboard.sessions.insights.unknown", { n: missing })}</p>
+        <p>{t("dashboard.sessions.insights.once")}</p>
+        <SessionPager page={current} pages={pages} onChange={setPage} />
+        <div className="db-task-issues__rows" key={JSON.stringify([current, kind, scope])}>
+          {items.slice(current * ISSUE_PAGE, (current + 1) * ISSUE_PAGE).map(({ session, row, depth }) => (
+            <button type="button" key={JSON.stringify([session.session_id, row.row_key, row.ts])}
+              onClick={() => onPick(session, row)}>
+              <span>{depth ? t("dashboard.sessions.tasks.agent") : t("dashboard.sessions.insights.root")} · {targetName(session)}</span>
+              <span>{stamp(row.ts)} · {row.model_id || t("dashboard.sessions.cost.unknown")}</span>
+              <span>
+                {row.status === "error" && t("dashboard.logs.statusFailed") + " · "}
+                {!!row.retry_count && t("dashboard.logs.detailRetry") + " " + row.retry_count + " · "}
+                {taskRequestCost(row, currency)}
+              </span>
+            </button>
+          ))}
+        </div>
+      </> : <p role="status">{t("dashboard.sessions.insights.empty")}</p>}
+    </details>
   );
 }

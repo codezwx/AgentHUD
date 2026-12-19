@@ -7,6 +7,10 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct TaskInsights {
+    /// Union of failed and retried requests over the full window.
+    pub issue_count: usize,
+    /// Only evidence outside recent_requests. At most RECENT_LIMIT issues across both lists.
+    pub older_issues: Vec<TaskRequest>,
     pub failures: i64,
     pub failed_usd: f64,
     pub failed_cny: f64,

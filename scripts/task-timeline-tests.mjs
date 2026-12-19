@@ -10,7 +10,7 @@ try {
   const {
     groupTasks, trackPosition, targetName, toolTracks, locateReminder, reminderWindow,
     isTaskReminder, taskCosts, estimatedCost, taskRequestCost, taskRequestCount,
-    taskHighlights, taskTopRequests, requestBreakdown, taskRetryStats, resolveTaskSession, locateTaskRequest, stamp,
+    taskIssues, filterTaskIssues, taskHighlights, taskTopRequests, requestBreakdown, taskRetryStats, resolveTaskSession, locateTaskRequest, stamp,
   } = await server.ssrLoadModule(
     "/src/dashboard/sessions/taskTimeline.ts"
   );
@@ -680,7 +680,23 @@ try {
     assert.match(render("en"), /Show latest failure/);
     assert.match(render("en"), /90.0% → 50.0%/);
     assert.match(render("en"), /after/);
-    assert.match(render("en"), /Failed or retried · 3 of the last 5 requests/);
+    assert.match(render("en"), /Failed or retried across this task · 4/);
+    assert.match(render("en"), /Only recent request lists/);
+    const older = { ...failure, retry_count: 4, cost_usd: 2, cost_cny: 14 };
+    const main = { ...root, insights: { ...stats, older_issues: [older], issue_count: 101 } };
+    const child = { ...nested, insights: { ...stats, older_issues: [], issue_count: 1 } };
+    const issues = taskIssues([{ session: main, depth: 0 }, { session: child, depth: 2 }]);
+    assert.equal(issues.total, 102);
+    assert.equal(issues.rows.length, 5);
+    assert.equal(issues.rows[0].session, child);
+    assert.equal(issues.rows[4].row, older);
+    assert.equal(locateTaskRequest(main, older).row, older);
+    const failed = filterTaskIssues(issues.rows, "failure", "root", "cny");
+    assert.equal(failed.items.length, 3);
+    assert.equal(failed.known, 14);
+    assert.equal(failed.missing, 1);
+    assert.equal(filterTaskIssues(issues.rows, "retry", "agents", "usd").known, 0.0042);
+    assert.equal(filterTaskIssues(issues.rows, "all", "root", "usd").known, 2.0028);
   }
 
   const topMarkup = renderTop("usd", "zh");

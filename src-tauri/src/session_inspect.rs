@@ -374,6 +374,7 @@ fn aggregate(
     };
     let mut top_requests = Vec::with_capacity(if task { lineage::TOP_LIMIT } else { 0 });
     let mut retry_stats = TaskRetryStats::default();
+    let mut issues = std::collections::VecDeque::new();
     let mut insights = task.then(insights::TaskInsights::default);
     let mut previous = None;
     for (index, row) in rows.iter().enumerate() {
@@ -399,7 +400,15 @@ fn aggregate(
         let unpriced = i64::from(tokens > 0 && cost.is_none());
         let cost_usd = cost.unwrap_or_default();
         if let Some(stats) = &mut insights {
-            if row.status.as_deref() == Some("error") {
+            let failed = row.status.as_deref() == Some("error");
+            if failed || row.retry_count > 0 {
+                stats.issue_count += 1;
+                if issues.len() == lineage::RECENT_LIMIT {
+                    issues.pop_front();
+                }
+                issues.push_back((index, prompt, cost));
+            }
+            if failed {
                 stats.failures += 1;
                 stats.failed_usd += cost_usd;
                 stats.failed_cny = stats.failed_usd * fx;
@@ -522,6 +531,12 @@ fn aggregate(
     }
     if let Some(stats) = &mut insights {
         stats.compare_phases(&points);
+        stats.older_issues = issues
+            .into_iter()
+            .rev()
+            .filter(|(index, _, _)| *index < recent_start)
+            .map(|(index, prompt, cost)| lineage::task_request(&rows[index], prompt, cost, fx, None))
+            .collect();
     }
     recent_requests.reverse();
     let retry_stats = if task {
@@ -1273,10 +1288,32 @@ mod tests {
         close(stats.failed_cny, 0.0007);
         assert_eq!(stats.switches, 2);
         let json = serde_json::to_value(stats).unwrap();
+        assert_eq!(json["issue_count"], 2);
+        assert_eq!(json["older_issues"][0]["ts"], 2);
+        assert_eq!(json["older_issues"][1]["retry_count"], 5);
         assert_eq!(json["last_failure"]["ts"], 2);
         assert_eq!(json["last_switch"][1]["ts"], 3);
         assert_eq!(json["phases"][0]["samples"], 302);
         assert_eq!(json["phases"][0]["mean_prompt"], 100.0);
+    }
+
+    #[test]
+    fn issue_evidence_keeps_latest_hundred_without_repeating_recent_rows() {
+        let mut rows: Vec<_> = (1..=400)
+            .map(|ts| make_session_row("codex", ts, 100, 50, 0, 10))
+            .collect();
+        for row in rows.iter_mut().step_by(2) {
+            row.retry_count = 2;
+        }
+        rows[398].status = Some("error".into());
+        let task = aggregate("codex", "s", &rows, &BTreeMap::new(), 7.0, 1000,
+            &Default::default(), true, false);
+        let stats = task.insights.unwrap();
+        assert_eq!(stats.issue_count, 200);
+        let older = serde_json::to_value(stats.older_issues).unwrap();
+        assert_eq!(older.as_array().unwrap().len(), 50);
+        assert_eq!(older[0]["ts"], 299);
+        assert_eq!(older[49]["ts"], 201);
     }
 
     #[test]

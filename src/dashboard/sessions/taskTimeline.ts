@@ -404,6 +404,9 @@ export function locateTaskRequest(session: LiveSession, target: TaskRequestTarge
       if (top.length === 1) return { kind: "outsideRecent", row: top[0] } as const;
       if (!top.length) {
         const stats = session.insights;
+        const older = (stats?.older_issues ?? []).filter(matches);
+        if (older.length === 1) return { kind: "outsideRecent", row: older[0] } as const;
+        if (older.length > 1) return { kind: "unavailable" } as const;
         const evidence = [stats?.last_failure, ...(stats?.last_switch ?? [])];
         const row = evidence.find(candidate => candidate && matches(candidate));
         if (row) return { kind: "outsideRecent", row } as const;
@@ -481,4 +484,35 @@ export function taskHighlights(members: TaskGroup["members"], top: TaskTopReques
     if (depth && session.cost_usd > (agent?.cost_usd ?? 0)) agent = session;
   }
   return { share, failures, unknown, usd, cny, last, agent: top.missingPrices ? undefined : agent };
+}
+
+/** Recent and older evidence are disjoint. A retried error contributes one ledger row. */
+export function taskIssues(members: TaskGroup["members"]) {
+  const rows: { session: LiveSession; row: TaskRequest; depth: number }[] = [];
+  let total = 0;
+  let complete = true;
+  for (const { session, depth } of members) {
+    const stats = session.insights;
+    if (stats?.issue_count == null) complete = false;
+    else total += stats.issue_count;
+    for (const row of [...session.recent_requests ?? [], ...stats?.older_issues ?? []]) {
+      if (row.status === "error" || (row.retry_count ?? 0) > 0) rows.push({ session, row, depth });
+    }
+  }
+  rows.sort((a, b) => b.row.ts - a.row.ts);
+  return { rows, total: complete ? total : null };
+}
+
+export function filterTaskIssues(rows: ReturnType<typeof taskIssues>["rows"], kind: string, scope: string, currency: Currency) {
+  let known = 0, missing = 0;
+  const items = rows.filter(({ row, depth }) => {
+    if ((scope === "root" && depth) || (scope === "agents" && !depth)) return false;
+    if (kind === "failure" && row.status !== "error") return false;
+    if (kind === "retry" && !(row.retry_count && row.retry_count > 0)) return false;
+    const amount = currency === "usd" ? row.cost_usd : row.cost_cny;
+    if (amount == null || !Number.isFinite(amount)) missing++;
+    else known += amount;
+    return true;
+  });
+  return { items, known, missing };
 }

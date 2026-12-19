@@ -1889,6 +1889,8 @@ export interface TaskPhase {
 }
 
 export interface TaskInsights {
+  issue_count?: number;
+  older_issues?: TaskRequest[];
   failures: number;
   unpriced_failures: number;
   failed_usd: number;
