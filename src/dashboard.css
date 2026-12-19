@@ -8245,6 +8245,14 @@ body.card-resizing * {
   margin-bottom: 12px;
 }
 
+.db-sessions__list .db-card__head {
+  flex-wrap: wrap;
+}
+
+.db-sessions__list .db-card__action {
+  max-width: 100%;
+}
+
 .db-sessions__filters {
   display: flex;
   flex-wrap: wrap;

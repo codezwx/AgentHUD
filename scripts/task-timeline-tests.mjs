@@ -26,8 +26,33 @@ try {
   const claudeAgent = row("agent-abc", "a", 100, 140, "claude");
   const sample = [nested, parallel, sameId, first, claudeAgent, root];
   {
-    const { idleSkips } = await server.ssrLoadModule("/src/dashboard/sessions/useSessionsData.ts");
+    const { filterSessions, nearestContextPoint } = await server.ssrLoadModule("/src/dashboard/sessions/sessionList.ts");
+    const one = { ...root, state: "running", title: "修复 Login", model_id: "Model-20", session_id: "Foo-123" };
+    const list = [one, sameId];
+    assert.equal(filterSessions(list, "all", "all", "  "), list);
+    assert.deepEqual(filterSessions(list, "running", "codex", "login   项目"), []);
+    assert.deepEqual(filterSessions(list, "running", "codex", "修复 LOGIN model-20 project foo-123"), [one]);
+    assert.deepEqual(filterSessions(list, "idle", "all", "login"), []);
+    assert.deepEqual(filterSessions(list, "all", "claude", "project"), [sameId]);
+    assert.deepEqual(filterSessions([{ ...one, title: "new" }], "all", "all", "login"), []);
+    const points = Array.from({ length: 600 }, (_, i) => ({ ts: Math.floor(i / 3), prompt_tokens: i % 17 }));
+    const identity = n => n;
+    assert.equal(nearestContextPoint([], identity, identity, 0, 0), null);
+    for (let x = -3; x < 205; x += 0.5) {
+      const y = Math.floor(x) % 20;
+      const distances = points.map(p => (p.ts - x) ** 2 + (p.prompt_tokens - y) ** 2);
+      assert.equal(nearestContextPoint(points, identity, identity, x, y), distances.indexOf(Math.min(...distances)));
+    }
+    const { idleSkips, reusableLiveFeed } = await server.ssrLoadModule("/src/dashboard/sessions/useSessionsData.ts");
     const idle = { sessions: [{ state: "idle" }], failed_sources: [] };
+    const live = { ...idle, window_hours: 6, generated_at: 500, include_tasks: false };
+    assert.equal(reusableLiveFeed(live, 6, 15499), live);
+    assert.equal(reusableLiveFeed(live, 6, 15500), null);
+    assert.equal(reusableLiveFeed(live, 6, 499), null);
+    assert.equal(reusableLiveFeed(live, 24, 600), null);
+    for (const change of [{ include_tasks: true }, { day_start: 0 }, { failed_sources: ["codex"] }]) {
+      assert.equal(reusableLiveFeed({ ...live, ...change }, 6, 600), null);
+    }
     assert.equal(idleSkips(null, idle, 0), 0);
     assert.equal(idleSkips(idle, idle, 0), 1);
     assert.equal(idleSkips(idle, idle, 1), 2);

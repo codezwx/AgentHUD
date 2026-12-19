@@ -144,6 +144,7 @@ export const sessions = {
   "dashboard.sessions.metricCost": "窗口花费",
   "dashboard.sessions.filterState": "状态",
   "dashboard.sessions.filterSource": "来源",
+  "dashboard.sessions.search": "搜索标题、项目、模型或会话 ID",
   "dashboard.sessions.stateAll": "全部状态",
   "dashboard.sessions.stateRunning": "活跃",
   "dashboard.sessions.stateIdle": "空闲",
@@ -163,7 +164,7 @@ export const sessions = {
   "dashboard.sessions.emptyHint":
     "换一个更大的时间窗口，或先在 Agent 里跑一次请求。未安装的来源不会出现在这里。",
   "dashboard.sessions.emptyFilteredTitle": "没有符合条件的会话",
-  "dashboard.sessions.emptyFilteredHint": "放宽状态或来源筛选试试。",
+  "dashboard.sessions.emptyFilteredHint": "试试其他关键词，或放宽状态和来源筛选。",
   "dashboard.sessions.openContext": "查看上下文",
   "dashboard.sessions.context.desc": "看每轮输入有多长，离模型上限还有多远。",
   "dashboard.sessions.context.pick": "选择会话",
@@ -340,6 +341,7 @@ export const sessionsEn: Record<keyof typeof sessions, string> = {
   "dashboard.sessions.metricCost": "Cost in window",
   "dashboard.sessions.filterState": "State",
   "dashboard.sessions.filterSource": "Source",
+  "dashboard.sessions.search": "Title, project, model or session ID",
   "dashboard.sessions.stateAll": "All states",
   "dashboard.sessions.stateRunning": "Active",
   "dashboard.sessions.stateIdle": "Idle",
@@ -359,7 +361,7 @@ export const sessionsEn: Record<keyof typeof sessions, string> = {
   "dashboard.sessions.emptyHint":
     "Try a wider window, or run a request in an agent first. Sources that are not installed never show up here.",
   "dashboard.sessions.emptyFilteredTitle": "No sessions match the filters",
-  "dashboard.sessions.emptyFilteredHint": "Loosen the state or source filter.",
+  "dashboard.sessions.emptyFilteredHint": "Try another search or adjust the state and source filters.",
   "dashboard.sessions.openContext": "View context",
   "dashboard.sessions.context.desc": "Compare each request’s input with the model limit.",
   "dashboard.sessions.context.pick": "Pick a session",

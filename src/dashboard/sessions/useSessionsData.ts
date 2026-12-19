@@ -1,4 +1,4 @@
-/** 仅保存当前视图的快照，活跃时每 15 秒刷新，连续空闲时最长 45 秒。 */
+/** 除当前视图外仅复用一个刷新周期内的轻量列表，活跃时每 15 秒刷新，连续空闲时最长 45 秒。 */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { visibleInterval } from "../../visibleInterval";
 import { getLiveSessions } from "../../api";
@@ -9,6 +9,12 @@ import type {
 
 /** 账本自动刷新间隔（毫秒） */
 const REFRESH_MS = 15_000;
+
+export function reusableLiveFeed(feed: SessionFeed | null, hours: number, now: number) {
+  if (!feed || !Number.isFinite(feed.generated_at) || feed.include_tasks || feed.day_start != null || feed.window_hours !== hours ||
+      feed.failed_sources.length || now < feed.generated_at || now - feed.generated_at >= REFRESH_MS) return null;
+  return feed;
+}
 
 // The delta merger preserves the array only when every version and its order match.
 // Stay below the native cache's 60-second idle expiry.
@@ -48,6 +54,9 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
   const requestId = useRef(0);
   const snapshot = useRef<SessionFeed | null>(null);
 
+  // 仅保存轻量列表，绝不把任务明细、上下文点或日报用作其他视图的增量基线。
+  const live = useRef<SessionFeed | null>(null);
+  const lightweight = !today && !includeTasks && !includePoints;
   const reload = useCallback(() => {
     const id = ++requestId.current;
     lastStart.current = Date.now();
@@ -63,12 +72,14 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
         idle.current = today ? 0 : idleSkips(snapshot.current, next, idle.current);
         remaining.current = idle.current;
         snapshot.current = next;
+        if (lightweight) live.current = next;
         setFeed({ ...next, includePoints });
       })
       .catch((err: unknown) => {
         if (id !== requestId.current) return;
         // 后台刷新失败保留旧数据（页面降级为「上次的数据 + 错误条」）
         idle.current = 0;
+        if (lightweight) live.current = null;
         setError(String(err));
       })
       .finally(() => {
@@ -77,14 +88,29 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
         setLoading(false);
         setRefreshing(false);
       });
-  }, [windowHours, includeTasks, today, includePoints]);
+  }, [windowHours, includeTasks, today, includePoints, lightweight]);
 
   useEffect(() => {
-    snapshot.current = null;
-    idle.current = 0;
-    setFeed(null);
+    const now = Date.now();
+    live.current = reusableLiveFeed(live.current, windowHours, now);
+    const cached = lightweight ? live.current : null;
+    const cachedAt = cached?.generated_at;
+    const release = !lightweight && live.current
+      ? window.setTimeout(() => { live.current = null; }, REFRESH_MS - (now - live.current.generated_at))
+      : undefined;
+    snapshot.current = cached;
+    idle.current = remaining.current = 0;
+    pending.current = false;
     setRefreshing(false);
-    reload();
+    if (cached) {
+      lastStart.current = cached.generated_at;
+      setFeed({ ...cached, includePoints: false });
+      setError(null);
+      setLoading(false);
+    } else {
+      setFeed(null);
+      reload();
+    }
     // Keep the daily preview stable until explicit refresh or local midnight.
     const calendar = () => {
       const date = new Date();
@@ -131,18 +157,31 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
       reload();
     };
     // Keep the calendar check for system clock and timezone changes.
-    const stop = visibleInterval(today ? checkDay : refresh, REFRESH_MS, () => {
+    const startInterval = () => visibleInterval(today ? checkDay : refresh, REFRESH_MS, () => {
       idle.current = remaining.current = 0;
       const elapsed = Date.now() - lastStart.current;
       if (!today && (elapsed < 0 || elapsed >= REFRESH_MS)) refresh();
     });
+    // 复用快照时，从原到期时间恢复 15 秒节奏，避免返回后连刷两次。
+    let stop: (() => void) | undefined;
+    let first: number | undefined;
+    if (cachedAt == null) {
+      stop = startInterval();
+    } else {
+      first = window.setTimeout(() => {
+        if (!document.hidden && lastStart.current === cachedAt) refresh();
+        stop = startInterval();
+      }, REFRESH_MS - (now - cachedAt));
+    }
     return () => {
       requestId.current++;
-      stop();
+      window.clearTimeout(first);
+      stop?.();
+      window.clearTimeout(release);
       window.clearTimeout(midnight);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [reload, today]);
+  }, [reload, today, windowHours, lightweight]);
 
   const current = feed?.window_hours === windowHours && (feed.day_start != null) === today &&
     feed.include_tasks === includeTasks && feed.includePoints === includePoints ? feed : null;
@@ -152,6 +191,9 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
     refreshing,
     error,
     lastUpdatedAt: current?.generated_at ?? null,
-    reload,
+    reload: () => {
+      live.current = null;
+      reload();
+    },
   };
 }
