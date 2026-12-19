@@ -6,7 +6,7 @@ import { type VendorDef } from "./vendors";
 import { makeT, type SpeedLocale } from "./i18n";
 import { Crew } from "./Crew";
 import { formatTpsCompact } from "./format";
-import { roster, actionLabel, type Member } from "./roster";
+import { roster, type Member } from "./roster";
 import { Office } from "./Office";
 import { hasOfficeSheets } from "./officeFrames";
 import { City } from "./City";
@@ -16,56 +16,6 @@ import { Monitor } from "./Telemetry";
 
 type Props = { s: SpeedHudSnapshot | null; locale: SpeedLocale; vendors: VendorDef[] };
 const drag = { "data-tauri-drag-region": "" };
-
-export function Companion({
-  s,
-  locale,
-  vendor,
-  vendors,
-  pinned,
-  fallback,
-}: Props & { vendor: VendorDef; pinned: boolean; fallback: string }) {
-  const [taps, tap] = useState(0);
-  useEffect(() => {
-    if (!taps) return;
-    const timer = setTimeout(() => tap(0), 2600);
-    return () => clearTimeout(timer);
-  }, [taps]);
-  const zh = locale === "zh";
-  const list = roster(s, vendors);
-  const row = list.find((m) => m.vendor?.id === vendor.id) ?? (!pinned ? list[0] : null);
-  const text =
-    taps > 2
-      ? zh
-        ? "先让我忙完嘛！"
-        : "One moment!"
-      : taps
-        ? zh
-          ? "收到你的鼓励啦 ♡"
-          : "Thanks ♡"
-        : row
-          ? actionLabel(row.kind, zh)
-          : s?.activeSessions && !pinned
-            ? zh
-              ? "工作中"
-              : "Working"
-            : zh
-              ? "休息一下…"
-              : "Resting…";
-  const pat = () => tap((n) => n + 1);
-  return (
-    <>
-      <button className="companion" onClick={pat}>
-        <i />
-        <b>{row?.name ?? fallback}</b>
-        <span>{text}</span>
-      </button>
-      <button className="pat-zone" aria-label={zh ? "摸摸头" : "Pat"} onClick={pat}>
-        {taps > 0 && <span key={taps}>{taps > 2 ? "！" : "♥"}</span>}
-      </button>
-    </>
-  );
-}
 
 export function Scene({
   pulse,

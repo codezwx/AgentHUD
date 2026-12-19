@@ -47,8 +47,7 @@
   letter-spacing: 0;
   color: #c4cce3;
 }
-.live-scene button,
-.companion {
+.live-scene button {
   color: inherit;
   cursor: pointer;
   background: transparent;
@@ -77,73 +76,6 @@
 }
 .live-scene footer button + button {
   margin-left: 10px;
-}
-.companion {
-  position: absolute;
-  z-index: 7;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  padding: 7px 14px;
-  gap: 10px;
-  white-space: nowrap;
-  font-size: 15px;
-  color: #19233c;
-  border: 1px solid #fff9;
-  border-radius: 24px;
-  background: linear-gradient(110deg, #fffefbec, #eef7ffdf);
-  box-shadow: 0 4px 12px #091f4420;
-  backdrop-filter: blur(13px);
-}
-.companion b {
-  max-width: 250px;
-  text-overflow: ellipsis;
-  overflow: hidden;
-}
-.companion i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--hud-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--hud-accent) 15%, transparent);
-}
-.companion span {
-  border-left: 1px solid #22375226;
-  padding-left: 10px;
-  color: #3c526b;
-  font-size: 14px;
-}
-.companion:hover {
-  background: white;
-}
-.pat-zone {
-  position: absolute;
-  z-index: 5;
-  top: 99px;
-  left: 280px;
-  width: 100px;
-  height: 99px;
-  cursor: pointer;
-  border: 0;
-  background: none;
-  color: #ff6794;
-  font-size: 34px;
-  text-shadow: 0 0 8px white;
-}
-.pat-zone span {
-  display: inline-block;
-  animation: affection 1.4s ease-out both;
-}
-@keyframes affection {
-  to {
-    transform: translateY(-70px);
-    opacity: 0;
-  }
-}
-.is-reduced .pat-zone span {
-  animation: none;
 }
 .mini-toolbar {
   max-width: 650px;

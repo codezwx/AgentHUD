@@ -23,6 +23,8 @@ export interface SpeedHudConfig {
   customImage: string | null;
   /** 鼠标穿透（原生 set_ignore_cursor_events）；开启后请在设置页关闭。 */
   clickThrough: boolean;
+  bubbleMinimal?: boolean;
+  bubbleFiles?: boolean;
   /** 用户缩放：1.0 = 660×600 设计稿；默认 0.7（约 462×420），小屏自动再等比缩小。 */
   zoom: number;
   /** 窗口逻辑坐标（Moved 事件节流持久化）；null = 默认右下角。 */
@@ -136,7 +138,16 @@ export interface Delegation {
   target?: string | null;
   at: number;
 }
+export type CheckResult = "passed" | "failed" | "recovered";
+export type BubbleCue = {
+  source: string;
+  model: string;
+  at: number;
+} & ({ kind: "read" | "edit"; file: string; result?: never } |
+     { kind: "test" | "build"; result: CheckResult; file?: never });
+
 export interface SpeedHudSnapshot {
+  cues?: BubbleCue[];
   delegations?: Delegation[];
   actions?: {source:string;model:string;kind:WorkKind;at:number}[];
   network?: {status:string;devices:SpeedDevice[]} | null;

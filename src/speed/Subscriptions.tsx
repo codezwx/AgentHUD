@@ -33,8 +33,8 @@ function Subscription({agent, zh, now, compact}: {
   ].join(" ")).join("\n");
   const title = [label, plan, zh ? "已用额度" : "Quota used", detail || value,
     quotas.length>1 && (zh ? "点击切换额度周期" : "Click to change period")].filter(Boolean).join("\n");
-  const bar = window && <i style={{background:compact?"#23283127":undefined}}>
-    <em style={{width:pct+"%",background:pct>=85?"#e65f59":pct>=60?"#e9a334":compact?"#0bb496":"#63e5c1"}}/>
+  const bar = window && <i>
+    <em style={{width:pct+"%",background:pct>=85?"#e65f59":pct>=60?"#e9a334":"#63e5c1"}}/>
   </i>;
   const content = compact ? <>
     <div className="quota-name"><span>{label}</span>{plan && <small>{plan}</small>}</div>

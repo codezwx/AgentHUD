@@ -5,6 +5,7 @@
  * URL 参数（验证用）：
  *   mode=dashboard|character|race  初始模式（支持全部 HUD_MODES）
  *   cast=solo|all                  单模型 / 全角色阵容
+ *   work=edit|search|active        单模型的工作动作，可叠加 check=passed|failed|recovered
  *   pack=gpt|<packId>|auto         固定角色包（auto = 自动跟随最快模型）
  *   pose=idle|cruise|boost|...     强制姿势（验证本地 rig 各档位）
  *   state=live|idle|mixed          速度数据形态
@@ -43,6 +44,8 @@ export function createPreviewConfig(): SpeedHudConfig {
     pin,
     extraDirs: [],
     customImage: null,
+    bubbleMinimal: q.get("minimal")==="1",
+    bubbleFiles: q.get("files")==="1",
     clickThrough: q.get("passthrough") === "1",
     zoom: 1,
     pos: null,
@@ -66,7 +69,12 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
   const scaleParam = tpsRaw != null && tpsRaw !== "" ? Number(tpsRaw) : NaN;
   // Preview-only cast sheet for visual regression checks of every builtin vendor.
   const solo = q.get("cast")==="solo";
-  const demo = solo ? [DEMO_MODELS[1]] : q.get("cast")==="all" ? VENDORS.map((v,i)=>({...DEMO_MODELS[1],source:v.id,provider:v.id,modelId:v.packId,tps:90-i*3,measuredTps:90-i*3,sessions:1,streams:1})) : DEMO_MODELS;
+  const selected = VENDORS.find(v => v.packId === q.get("pack"));
+  const single = selected
+    ? DEMO_MODELS.find(m => m.modelId.startsWith(selected.packId)) ??
+      { ...DEMO_MODELS[1], source: "demo", provider: selected.id, modelId: selected.packId }
+    : DEMO_MODELS[1];
+  const demo = solo ? [single] : q.get("cast")==="all" ? VENDORS.map((v,i)=>({...DEMO_MODELS[1],source:v.id,provider:v.id,modelId:v.packId,tps:90-i*3,measuredTps:90-i*3,sessions:1,streams:1})) : DEMO_MODELS;
   const rawTotal = demo.reduce((a, m) => a + m.tps, 0);
   const scale = Number.isFinite(scaleParam) && scaleParam >= 0 ? scaleParam / rawTotal : 1;
   const models: SpeedHudModel[] = idle
@@ -95,8 +103,19 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
     today.currency = "USD";
   }
   const reset = t0 + 2 * 3600_000 + 32 * 60_000;
+  const subject = solo ? single : DEMO_MODELS[1];
+  const event = {source:subject.source, model:subject.modelId, at:t0};
+  const work = (["edit","search","active"] as const).find(kind=>kind===q.get("work"));
   return {
-    actions: idle || solo || q.get("cast")==="all" ? [] : [{source:"codex",model:"gpt-6.3-astra",kind:"edit",at:t0},{source:"claude",model:"claude-opus-4-5",kind:"read",at:t0}],
+    cues: idle ? [] : [
+      ...(q.get("files")==="1" ? [{...event,kind:"edit" as const,file:"SpeedHudApp.tsx"}] : []),
+      ...(["passed","failed","recovered"] as const).filter(result=>result===q.get("check")).map(result=>({
+        ...event,kind:"test" as const,result
+      })),
+    ],
+    delegations: !idle && !solo && q.has("relay") ? [{source:"codex",model:"gpt-6.3-astra",at:t0,target:"deepseek-v4.1-flash"}] : [],
+    actions: idle || q.get("cast")==="all" ? [] : solo ? (work ? [{...event,kind:work}] : [])
+      : [{...event,kind:"edit"},{source:"claude",model:"claude-opus-4-5",kind:"read",at:t0}],
     ts: t0,
     network:q.has("network") ? { status:q.get("network") || "ws", devices:[
       {id:"desktop",name:"Desktop",local:true,estimated:false,included:true,tps:solo?totalTps:totalTps*.4,

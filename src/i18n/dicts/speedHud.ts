@@ -76,6 +76,10 @@ export const speedHud = {
   "speedHud.chooseImage": "选择图片…",
   "speedHud.clearImage": "清除自选图",
   "speedHud.noImage": "未选择自选图",
+  "speedHud.bubbleMinimal": "工作气泡 · 极简模式",
+  "speedHud.bubbleMinimalHint": "角色模式平时只显示角色和气泡。鼠标移入悬浮窗时展开读数，开启鼠标穿透后保持收起。",
+  "speedHud.bubbleFiles": "工作气泡 · 显示文件名",
+  "speedHud.bubbleFilesHint": "允许在本机角色气泡短暂显示 Claude 读写或 Codex 单文件补丁的文件名。不会显示完整路径。录屏或分享屏幕时请留意。",
   "speedHud.clickThrough": "鼠标穿透",
   "speedHud.clickThroughHint":
     "开启后悬浮窗对鼠标完全透明（点击穿透到桌面），需要回到本页关闭；位置与模式设置保持不变。",
@@ -165,6 +169,10 @@ export const speedHudEn: Record<SpeedHudMessageKey, string> = {
   "speedHud.chooseImage": "Choose image…",
   "speedHud.clearImage": "Clear image",
   "speedHud.noImage": "No custom image selected",
+  "speedHud.bubbleMinimal": "Minimal work bubble",
+  "speedHud.bubbleMinimalHint": "In character mode, hover over the overlay to reveal the readings. Click-through keeps them hidden.",
+  "speedHud.bubbleFiles": "Show file names in work bubbles",
+  "speedHud.bubbleFilesHint": "Briefly show local file names from Claude reads or edits and single-file Codex patches. Paths stay hidden. Consider disabling this when sharing your screen.",
   "speedHud.clickThrough": "Click-through",
   "speedHud.clickThroughHint":
     "When on, mouse input passes straight through the overlay. Turn it off on this page; position and mode are kept.",

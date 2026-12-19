@@ -9,6 +9,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProper
 import type { PoseBand, SpeedCharacterPack, SpeedHudConfig, SpeedHudSnapshot } from "./types";
 import {
   IS_TAURI,
+  characterAdapter,
   getSpeedHudConfig,
   getSpeedHudSnapshot,
   listSpeedCharacters, installSpeedCharacter, onPackChange,
@@ -31,7 +32,11 @@ import {
 import { resolveVendor, type VendorDef } from "./vendors";
 import { usePulse } from "./usePulse";
 import { appendReading, type Reading } from "./monitorModel";
-import { Scene, Companion } from "./Scene";
+import { Scene } from "./Scene";
+import { bubbleIntensity, bubbleStatus } from "./bubbleModel";
+import { workStage } from "./crewAssets";
+import { Companion } from "./WorkBubble";
+import { characterPaint } from "./teams";
 import { MiniToolbar } from "./components";
 import { Dashboard } from "./Dashboard";
 import { Wings } from "./Wings";
@@ -218,6 +223,9 @@ export function SpeedHudApp() {
   // ===== 速度平滑 + 档位导演（rAF；空闲归零）=====
   const targetRef = useRef(0);
   targetRef.current = snapshot ? snapshot.totalTps : 0;
+  // The right panel follows the total. A pinned character follows her own model.
+  const actorTarget = useRef<{ id?: string; rate: number }>({ rate: 0 });
+  const [actorBand, setActorBand] = useState<PoseBand>("idle");
   const [view, setViewRaw] = useState<{ tps: number; band: PoseBand }>({ tps: 0, band: "idle" });
   const setView = useCallback((next: { tps: number; band: PoseBand }) => {
     setViewRaw((prev) => (prev.band === next.band && Math.abs(prev.tps - next.tps) < 0.015 ? prev : next));
@@ -229,6 +237,9 @@ export function SpeedHudApp() {
     let lastStateAt = 0;
     const smoother = new SpeedSmoother(360);
     const director = new PoseDirector("idle");
+    const character = new PoseDirector("idle");
+    let previousActor: string | undefined;
+    let renderedBand: PoseBand | undefined;
     // 浏览器预览 / 截图：首帧读到数据时直接落到稳态值（生产 Tauri 仍走平滑 + 档位确认）
     let previewSeeded = false;
     const loop = (now: number) => {
@@ -248,6 +259,17 @@ export function SpeedHudApp() {
       if (now - lastStateAt >= 32) {
         lastStateAt = now;
         setView({ tps, band });
+        if (config.mode === "character") {
+          const { id, rate } = actorTarget.current;
+          const targetBand = bandForTps(rate, rate > 0);
+          if (previousActor !== id) character.force(targetBand, now);
+          previousActor = id;
+          const next = character.update(targetBand, now);
+          if (next !== renderedBand) {
+            renderedBand = next;
+            setActorBand(next);
+          }
+        }
       }
     };
     raf = requestAnimationFrame(loop);
@@ -282,11 +304,28 @@ export function SpeedHudApp() {
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [missingId, attempt, locale]);
   const downloadFailed = !!missingId && failed === missingId;
+  const retryDownload = () => { setFailed(null); retry(v => v + 1); };
+  // Keep auto-install tied to the actual library, not the temporary display pack.
+  const allowBuiltin = config?.mode === "character" && scanned && !config.customImage && q.get("packs") !== "0";
+  const stage = useMemo(() => {
+    const local = characterAdapter();
+    return allowBuiltin
+      ? workStage(choice.vendor.packId, choice.pack, local)
+      : { pack: choice.pack, adapter: local };
+  }, [allowBuiltin, choice.vendor.packId, choice.pack]);
   const pinned = !!config?.pin;
   const accent = choice.vendor.accent;
   const accent2 = choice.vendor.accent2;
-  const intensity = intensityForTps(view.tps);
+  const actor = useMemo(() => config?.mode === "character"
+    ? bubbleStatus(snapshot, vendors, choice.vendor, pinned) : null, [snapshot, vendors, choice.vendor, pinned, config?.mode]);
+  actorTarget.current = { id: actor?.row?.id, rate: actor?.row?.tps ?? 0 };
+  const power = bubbleIntensity(actor?.row);
+  const intensity = actor?.row ? power : actor?.kind === "idle" ? 0 : intensityForTps(view.tps);
+  const workingPose = actor?.row?.taskActive && actor.kind !== "output" &&
+    (actor.kind === "active" || actor.kind === "search" ? "think" : "focus");
+
   const active = view.tps > 0.05;
+  const [responsePose, setResponding] = useState<string | null>(null);
   const displayName = charDisplayName(choice.pack, choice.vendor, locale);
   const canPin = !!choice.pack || choice.vendor.id !== "agent";
 
@@ -302,6 +341,12 @@ export function SpeedHudApp() {
   }, []);
 
   const [reducedMotion, setReducedMotion] = useState(false);
+  const focused = workingPose && stage.pack?.states.includes(workingPose) && !forcedPose && !reducedMotion
+    && !config?.customImage ? workingPose : null;
+  const greeting = responsePose && !forcedPose && !reducedMotion && !config?.customImage
+    ? stage.pack?.states.includes(responsePose) ? responsePose
+      : responsePose === "cheer" && stage.pack?.states.includes("greet") ? "greet" : null
+    : null;
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     if (!mq) return;
@@ -333,6 +378,7 @@ export function SpeedHudApp() {
   const rootStyle = {
     "--hud-accent": accent,
     "--hud-accent2": accent2,
+    "--character-ink": characterPaint(choice.vendor.packId,accent2),
     "--hud-glow": intensity.toFixed(3),
   } as CSSProperties;
 
@@ -340,6 +386,8 @@ export function SpeedHudApp() {
     <div
       className={`speed-hud mode-${config.mode} ${preview ? "is-preview" : ""} ${reducedMotion ? "is-reduced" : ""}`}
       style={rootStyle}
+      data-minimal={!!config.bubbleMinimal}
+      data-passthrough={config.clickThrough}
       data-mode={config.mode}
       data-source={stageInfo.source}
       data-pack={stageInfo.packId ?? ""}
@@ -362,13 +410,14 @@ export function SpeedHudApp() {
         <Scene key={scopeKey} pulse={pulse} mode={config.mode} s={snapshot} vendors={vendors} packs={packs} locale={locale} reduced={reducedMotion} series={series}/>
       ) : (
         <CharacterStage
-          key={choice.pack ? choice.pack.dir + ":" + choice.pack.packVersion : config.customImage ?? "none"}
-          choice={choice}
+          key={stage.pack ? stage.pack.dir + ":" + stage.pack.packVersion : config.customImage ?? "none"}
+          choice={{ ...choice, pack: stage.pack }}
+          adapter={stage.adapter}
           placeholder={downloadFailed ? t("char.failed") : missingId ? t("char.download") : !scanned || config.customImage ? t("char.loading") : t("char.missing")}
-          retry={downloadFailed ? () => { setFailed(null); retry(v=>v+1); } : undefined}
-          desiredBand={active && view.band === "idle" ? "cruise" : active ? view.band : "idle"}
-          poseOverride={forcedPose}
-          intensity={intensity}
+          retry={downloadFailed ? retryDownload : undefined}
+          desiredBand={actor?.row ? actorBand : actor?.kind === "active" ? "cruise" : "idle"}
+          poseOverride={greeting ?? focused ?? forcedPose}
+          intensity={greeting || focused ? Math.max(.25,intensity) : intensity}
           customImage={IS_TAURI ? config.customImage : null}
           frozenTimeSec={freezeSec}
           reducedMotion={reducedMotion}
@@ -378,7 +427,12 @@ export function SpeedHudApp() {
       )}
 
       {config.mode === "character" && <Wings snapshot={snapshot} reduced={reducedMotion} band={active ? view.band : "idle"} locale={locale} fallback={displayName} history={history} />}
-      {config.mode==="character" && <MemoCompanion fallback={displayName} s={snapshot} locale={locale} vendor={choice.vendor} vendors={vendors} pinned={pinned}/>}
+      {config.mode==="character" && <MemoCompanion key={scopeKey+choice.vendor.id} status={actor} onPose={setResponding} files={config.bubbleFiles} fallback={displayName} s={snapshot} locale={locale} vendor={choice.vendor} vendors={vendors} pinned={pinned}/>}
+      {downloadFailed && stage.pack?.origin === "crew" && stageInfo.phase === "ready" && (
+        <button className="bubble-retry" title={t("char.failed")} onClick={retryDownload}>
+          {locale === "zh" ? "内置角色 · 重试下载" : "Bundled · Retry download"}
+        </button>
+      )}
       <MiniToolbar
         config={config}
         pinnedName={pinned ? displayName : ""}

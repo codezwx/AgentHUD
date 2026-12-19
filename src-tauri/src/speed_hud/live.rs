@@ -25,6 +25,7 @@ struct Dispatch {
 
 #[derive(Default)]
 struct Stream {
+    cues: super::cues::Tracker,
     dispatches: VecDeque<Dispatch>,
     offset: u64,
     model: String,
@@ -266,6 +267,11 @@ impl Stream {
         self.last = ts;
         if source == "claude" {
             let msg = &v["message"];
+            if kind == "user" {
+                for block in msg["content"].as_array().into_iter().flatten() {
+                    self.cues.claude(&self.model, ts, block);
+                }
+            }
             if kind == "assistant" {
                 self.action = msg["content"].as_array()
                     .and_then(|a| a.iter().find(|b| b["type"] == "tool_use"))
@@ -309,6 +315,7 @@ impl Stream {
                         return;
                     }
                     for block in msg["content"].as_array().into_iter().flatten() {
+                        self.cues.claude(&self.model, ts, block);
                         if block["type"] == "tool_use"
                             && tool_kind(block["name"].as_str().unwrap_or("")) == "delegate"
                         {
@@ -356,6 +363,9 @@ impl Stream {
         }
         let p = &v["payload"];
         let ty = p["type"].as_str().unwrap_or("");
+        if matches!(kind, "event_msg" | "response_item") {
+            self.cues.codex(&self.model, ts, p);
+        }
         if kind == "response_item" && ty.ends_with("_call")
             && tool_kind(p["name"].as_str().unwrap_or("")) == "delegate"
         {
@@ -493,7 +503,9 @@ impl Stream {
         }
         let mut file = fs::File::open(path)?;
         if self.offset > len || len - self.offset > TAIL {
+            let files = self.cues.files;
             *self = Self::default();
+            self.cues.files = files;
             self.offset = len.saturating_sub(TAIL);
             if self.offset > 0 && source != "dsh" {
                 self.offset -= 1;
@@ -715,15 +727,19 @@ impl Monitor {
         let mut active = HashMap::new();
         let mut raw = Vec::new();
         let mut dispatched = Vec::new();
+        let cfg = super::load_speed_hud_config();
+        let files = cfg.bubble_files && cfg.mode == "character" && cfg.enabled;
         let mut models = HashMap::new();
         for (path, (source, key)) in &self.paths {
             let Some(len) = recent(path, now) else {
                 continue;
             };
             let stream = self.streams.entry(path.clone()).or_default();
+            stream.cues.files = files;
             if stream.refresh(path, source, key, len).is_err() {
                 continue;
             }
+            stream.cues.append(now, &mut tasks.cues);
             if !stream.model.is_empty() {
                 models.insert(key.as_str(), stream.model.clone());
             }
@@ -795,6 +811,8 @@ impl Monitor {
             }
         }
         // All tails have been read so parent/child discovery order does not matter.
+        tasks.cues.sort_by_key(|cue| std::cmp::Reverse(cue.at));
+        tasks.cues.truncate(32);
         dispatched.sort_by_key(|d| std::cmp::Reverse(d.3));
         for (source, model, child, at) in dispatched.into_iter().take(64) {
             tasks.delegations.push(super::activity::Delegation {

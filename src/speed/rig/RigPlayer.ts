@@ -18,7 +18,7 @@ import type { TypingMotion } from "./typingPose";
 import type { Motion } from "../officeModel";
 import { officeMotion, officeFraming } from "./officeMotion";
 import { crewMotion, type CrewGesture } from "./crewMotion";
-import { CharacterMotion, placeWings } from "./motion";
+import { CharacterMotion, isWorkPose, placeWings } from "./motion";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "../types";
 import {
   compileRig,
@@ -459,7 +459,10 @@ export class RigPlayer {
   private beginTransition() {
     if (!this.staged || !this.current) return;
     const next = this.staged.pose;
-    if (!this.crossfade && !this.office && !this.seated && next.pose !== "sleepy" && next.pose !== "wait" &&
+    // Short tool calls may alternate several times within a second. Keep the
+    // character facing the user and reserve full turns for speed-band changes.
+    const workChange = isWorkPose(next.pose) || isWorkPose(this.current.pose);
+    if (!workChange && !this.crossfade && !this.office && !this.seated && next.pose !== "sleepy" && next.pose !== "wait" &&
         canTurn(this.current.rig) && canTurn(next.rig)) {
       this.turnTime = 0;
       return;
@@ -476,7 +479,7 @@ export class RigPlayer {
       if (this.office) frame.style.cssText = this.canvas.style.cssText;
       frame.setAttribute("aria-hidden","true");
       this.canvas.after(frame);
-      const duration = this.crossfade ? 180 : this.office ? (next.pose === "sleepy" ? 240 : 135) : next.pose === "sleepy" ? 420 : 300;
+      const duration = this.crossfade || workChange ? 180 : this.office ? (next.pose === "sleepy" ? 240 : 135) : next.pose === "sleepy" ? 420 : 300;
       const timing = { duration, easing:"ease-in-out" };
       const animation = this.canvas.animate([{opacity:0},{opacity:1}],timing);
       frame.animate([{opacity:1},{opacity:0}],timing);

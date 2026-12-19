@@ -359,13 +359,13 @@ try {
   check("GPT torso and feet stay connected", gptOk && report.gptFrames.every(f => f.pixels?.connected > .92), "min coverage " + Math.min(...report.gptFrames.map(f=>f.pixels?.connected ?? 0)).toFixed(3));
   check("GPT poses stay inside canvas", gptOk && report.gptFrames.every(f => f.pixels.minY > 0 && f.pixels.maxY < f.pixels.h-2));
   // 切档（非刷新）原子性：同一页面从 idle 速度序列更新为 redline 时，只应提交到 redline 且无报错
-  await navigate(page, "mode=character&pack=gpt&pose=auto&state=live&tps=10&lang=zh&freeze=1.1");
+  await navigate(page, "mode=character&pack=gpt&cast=solo&pose=auto&state=live&tps=10&lang=zh&freeze=1.1");
   await waitFor(page, "document.querySelector('.speed-hud')?.dataset.phase === 'ready' && document.querySelector('.speed-hud')?.dataset.source === 'rig'", 40000);
   const poseLow = await page.eval("window.__speedHudTest.getState().pose");
   report.shots.push(await screenshot(page, "09-character-gpt-cruise-compact.png"));
 
   for (const [pack, pose, speed] of [["gpt", "boost", 75], ["gpt", "overdrive", 104], ["deepseek", "sleepy", 0], ["deepseek", "redline", 186]]) {
-    await navigate(page, "mode=character&lang=zh&pack="+pack+"&pose=auto&tps="+speed+"&state="+(speed ? "live":"idle"));
+    await navigate(page, "mode=character&lang=zh&pack="+pack+"&cast=solo&pose=auto&tps="+speed+"&state="+(speed ? "live":"idle"));
     await waitFor(page, "document.querySelector('.speed-hud')?.dataset.phase==='ready'", 20000);
     await waitFor(page, "window.__speedHudTest?.getState()?.pose === "+JSON.stringify(pose),12000);
     await sleep(700);
@@ -394,13 +394,13 @@ try {
     });
   })()`);
   // Change the input on the same document and wait for the live player to commit.
-  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&state=idle')");
+  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&cast=solo&state=idle')");
   await waitFor(page,"window.__speedHudTest?.getState()?.pose === 'sleepy'",12000);
   await waitFor(page, "document.querySelector('.speed-digits')?.dataset.reading === '0'");
   await sleep(2700);
   check("rest persists with idle sparkles", await page.eval("window.__speedHudTest?.getState()?.pose === 'sleepy' && document.querySelector('.speed-sparkles').childElementCount >= 3"));
   check("rolling digits decelerate to zero", await page.eval("window.rolls.includes('digit-down')"));
-  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&state=live&tps=230')");
+  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&cast=solo&state=live&tps=230')");
   await waitFor(page,"window.__speedHudTest?.getState()?.pose === 'redline'",12000);
   await waitFor(page, "document.querySelector('.speed-digits')?.dataset.reading === '230'");
   check("rolling digits accelerate", await page.eval("window.rolls.includes('digit-up')"));
@@ -412,9 +412,9 @@ try {
     && !document.querySelector('.char-stage__outgoing')`));
   check("same-window idle to redline", (await canvasPixels(page)).coverageH > .72);
 
-  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&state=live&tps=75')");
+  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&cast=solo&state=live&tps=75')");
   await waitFor(page,"window.__speedHudTest.getState()?.transition==='turn'",12000);
-  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&state=live&tps=104')");
+  await page.eval("history.replaceState(null,'','?mode=character&pack=deepseek&cast=solo&state=live&tps=104')");
   await waitFor(page,"window.__speedHudTest.getState()?.pose==='overdrive' && !window.__speedHudTest.getState()?.transition",15000);
   check("rapid changes settle on latest pose", (await canvasPixels(page)).coverageH > .72);
   // ===== 7) 文案 / 数据口径抽查 =====

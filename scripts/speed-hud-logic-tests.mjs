@@ -37,6 +37,8 @@ fs.writeFileSync(entry, [
   `export * as trips from ${JSON.stringify(path.join(ROOT, "src/speed/officeTrips.ts"))};`,
   `export * as office from ${JSON.stringify(path.join(ROOT, "src/speed/officeModel.ts"))};`,
   `export * as scenes from ${JSON.stringify(path.join(ROOT, "src/speed/roster.ts"))};`,
+  `export {voices, callNames} from ${JSON.stringify(path.join(ROOT,"src/speed/bubbleVoices.ts"))};`,
+  `export * as bubble from ${JSON.stringify(path.join(ROOT,"src/speed/bubbleModel.ts"))};`,
   `export * as crewWork from ${JSON.stringify(path.join(ROOT, "src/speed/crewWork.ts"))};`,
   `export * as crewAssets from ${JSON.stringify(path.join(ROOT, "src/speed/crewAssets.ts"))};`,
   `export * as gestures from ${JSON.stringify(path.join(ROOT,"src/speed/rig/crewMotion.ts"))};`,
@@ -57,6 +59,70 @@ fs.writeFileSync(entry, [
 const outfile = path.join(TMP, "bundle.mjs");
 await build({ entryPoints: [entry], bundle: true, format: "esm", platform: "node", outfile, logLevel: "silent" });
 const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, stabilizeLegSeams, applyTurn, canTurn, CharacterMotion, vendors, model, fmt, rig, maskAccountText, speedHud, speedHudEn } = await import(pathToFileURL(outfile).href);
+
+// Dialogue is keyed by signed character id, never by current speed rank.
+{
+  const {voices, callNames, teams, bubble}=await import(pathToFileURL(outfile).href);
+  const roles=Object.keys(teams).sort();
+  eq(roles.length,17,"all 17 bubble themes covered");
+  eq(Object.keys(voices).sort().join(),roles.join(),"voice coverage");
+  eq(Object.keys(callNames).sort().join(),roles.join(),"relay names match the cast");
+  const keys="read edit search shell delegate tool active output recent idle passed failed recovered accept".split(" ");
+  for (const key of keys) {
+    const lines=roles.map(id=>voices[id][key]);
+    ok(lines.every(a=>a.length===3 && a[0]!==a[1] && a.every(Boolean)),key+" has two distinct takes and English");
+    ok(lines.every(a=>a[0].length<=11 && a[1].length<=11 && a[2].length<=24),key+" fits a compact speech line");
+  }
+  const gpt=vendors.VENDORS.find(v=>v.packId==="gpt");
+  const e={source:"codex",model:"gpt-6",at:200};
+  const row={id:scenes.memberId(e.source,e.model),kind:"edit",tps:80,streams:1};
+  const s={ts:2000,cues:[{...e,kind:"edit",file:"app.tsx"},{...e,kind:"build",result:"failed"}],delegations:[{...e,target:"deepseek-v4"}]};
+  const ctx=(files=true,subject=row)=>bubble.bubbleContext(s,subject,undefined,gpt,vendors.VENDORS,files);
+  eq(ctx(false).file,false,"filename off by default");
+  eq(ctx().file,"app.tsx","opt-in matching edit");
+  eq(ctx().check.result,"failed","build error cue");
+  eq(ctx().receiver,"deepseek","dispatch is addressed to the known model");
+  eq(ctx(true,{...row,id:scenes.memberId("other",e.model)}).check,undefined,"same model on another harness is isolated");
+  eq(ctx(true,{...row,kind:"search"}).file,undefined,"unrelated task hides the file");
+  s.delegations[0].target=null;
+  eq(ctx().receiver,null,"missing child never assigned by speed");
+  s.delegations[0].target="gpt-6";
+  eq(ctx().receiver,null,"no duplicate of same character");
+  s.ts=5000;
+  eq(ctx().check,undefined,"outcomes expire");
+  eq(ctx().file,undefined,"file hints expire");
+  ok(bubble.bubbleIntensity({...row,streams:3})>bubble.bubbleIntensity(row),"concurrency animates the selected character");
+  eq(bubble.bubbleIntensity({...row,kind:"idle"}),0,"idle suppresses a stale rate");
+  eq(bubble.bubbleIntensity({...row,tps:900}),1,"cap motion intensity");
+}
+
+// Work bubble must not report the entire dashboard as a pinned model's work.
+{
+  const {bubble:{observeRate,observeStep,bubbleStatus,elapsedText}}=await import(pathToFileURL(outfile).href);
+  const gpt=vendors.VENDORS.find(v=>v.packId==="gpt");
+  const s={activeSessions:2,totalTps:120,models:[{source:"dsh",modelId:"deepseek",provider:"deepseek",tps:120,streams:1,estimated:false}]};
+  const read=()=>bubbleStatus(s,vendors.VENDORS,gpt,true);
+  eq(read().kind,"idle","pinned idle model does not inherit other models' activity");
+  s.actions=[{source:"codex",model:"gpt-6",kind:"read",at:1000}];
+  eq(read().kind,"read","tool-only work without a speed sample");
+  eq(read().row.tps,0,"tool-only activity never invents a rate");
+  s.models.push({source:"codex",modelId:"gpt-6",tps:42,streams:2,estimated:true});
+  eq(read().row.tps,42,"bubble displays the selected model speed");
+  ok(read().row.estimated,"model estimate marker survives");
+  eq(bubbleStatus(null,vendors.VENDORS,gpt,true).kind,"offline","lost snapshot is distinct from idle");
+  let history=observeStep([],"read",1000);
+  eq(observeStep(history,"read",2000),history,"repeated polls do not restart the activity timer");
+  for(const [i,k] of ["edit","shell","output"].entries())history=observeStep(history,k,3000+i*1000);
+  eq(history.map(e=>e.kind).join(","),"output,shell,edit","three most recent changes only");
+  eq(observeStep(history,"offline",0).length,0,"clear stale history");
+  eq(elapsedText(61000),"1:01","minute rollover");
+  let rates=[];
+  for(let i=1;i<=50;i++)rates=observeRate(rates,i*500,i);
+  eq(rates.length,16,"bounded character trace");
+  eq(observeRate(rates,25000,60).length,16,"replace duplicate samples");
+  eq(observeRate(rates,29000,1).length,1,"no trace across long sampling gaps");
+  eq(observeRate(rates,29000,NaN).length,0,"invalid reading never reaches SVG");
+}
 
 // Crew seats follow identities across sampling ticks. Never sort a focused actor away.
 {
@@ -130,7 +196,7 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
 
 // Check the exact offline rigs and atlases shipped to the crew, including all speed bands.
 {
-  const {crewAssets:{crewPack,crewAsset},gestures:{nextExchange,gestureFor,crewMotion,exchangeMs}}=await import(pathToFileURL(outfile).href);
+  const {crewAssets:{crewPack,crewAsset,crewAdapter,workStage},gestures:{nextExchange,gestureFor,crewMotion,exchangeMs}}=await import(pathToFileURL(outfile).href);
   const {gunzipSync}=await import("node:zlib");
   eq(nextExchange(1,0,0),null,"solo display cannot start a pair gesture");
   const events=Array.from({length:6},(_,i)=>nextExchange(3,i,0));
@@ -139,14 +205,40 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
   ok(events.every(e=>Math.abs(e.from-e.to)===1 && gestureFor(e,e.from).direction===-gestureFor(e,e.to).direction),"partners look toward one another");
   eq(gestureFor(events[0],2),undefined,"unrelated crew member keeps working");
   eq(crewPack("unknown"),undefined,"unknown model does not borrow a character");
+  const local = {loadRig:()=> "local rig", loadAtlas:()=> "local texture"};
+  const installed = {...crewPack("gemini"),origin:"agenthud",states:["greet","focus"]};
+  const extra = {...installed,origin:"extra"};
+  eq(workStage("gemini",extra,local).pack,extra,"do not mix in poses for a custom character");
+  eq(workStage("glm",installed,local).pack,installed,"pack id wins over vendor alias");
+  eq(workStage("unknown",null,local).pack,null,"unmapped vendor remains empty");
+  const augmented=workStage("gemini",installed,local);
+  eq(augmented.pack.states.join(","),"greet,focus,think,cheer","fill missing working poses only");
+  eq(augmented.adapter.loadRig("gemini","focus"),"local rig","local rig wins");
+  eq(augmented.adapter.loadAtlas("gemini","focus"),"local texture","local texture wins");
+  eq(installed.states.length,2,"do not change the installed pack");
+  const savedFetch = globalThis.fetch;
+  try {
+    const urls=[];
+    globalThis.fetch=async url=>{
+      urls.push(url);
+      return new Response(fs.readFileSync(path.join(ROOT,"public",url)));
+    };
+    const [rig,atlas]=await Promise.all([augmented.adapter.loadRig("gemini","think"),augmented.adapter.loadAtlas("gemini","think")]);
+    eq(rig.name,"gemini-think","supplemental rig uses its own model");
+    eq(urls.sort().join(","),["rig","webp"].map(ext=>crewAsset("gemini","think",ext)).join(","),"paired offline source");
+    ok(atlas.byteLength>0,"matching supplemental atlas");
+  } finally { globalThis.fetch=savedFetch; }
   for(const v of vendors.VENDORS){
     const pack=crewPack(v.packId);
+    eq(workStage(v.packId,null,local).adapter,crewAdapter,"offline work stage "+v.packId);
+    eq(pack.states.join(","),"greet,focus,think,cheer","complete work states "+v.packId);
     eq(pack.poses.length,5,"all speed poses "+v.packId);
-    for(const pose of [...pack.poses,"greet"]){
+    for(const pose of [...pack.poses,...pack.states]){
       const read=ext=>fs.readFileSync(path.join(ROOT,"public",crewAsset(pack.id,pose,ext)));
       const r=rig.compileRig(JSON.parse(gunzipSync(read("rig"))));
       const atlas=read("webp");
       const tag=pack.id+"/"+pose;
+      eq(r.name,pack.id+"-"+pose,"artwork identity "+tag);
       ok(atlas.toString("ascii",8,12)==="WEBP" && atlas.readUIntLE(24,3)+1===r.atlasW && atlas.readUIntLE(27,3)+1===r.atlasH,"matching crew texture "+tag);
       ok(r.boneCount<=112&&r.maxInfluences<=4,"crew rig fits WebGL limits "+tag);
       const values=rig.defaultParams(r);
@@ -158,6 +250,19 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
       ok(right>0&&get("EyeBallX")<0,"mirrored gaze "+tag);
       update(call,exchangeMs);
       ok(values.every((value,i)=>value===r.params[i].def),"gesture releases all bones "+tag);
+      if(["think","focus","cheer"].includes(pose)){
+        const mover=new CharacterMotion(pack.motion);
+        const gaze=[],blink=[],lift=[],breath=[];
+        for(let frame=0;frame<140;frame++){
+          mover.update(r,values,pose,.45,1/30);
+          gaze.push(get("EyeBallX"));blink.push(get("EyeOpen.left"));
+          lift.push(get("PosY")??0);breath.push(get("Breath"));
+        }
+        const delta=a=>Math.max(...a)-Math.min(...a);
+        ok(delta(blink)>.5 && delta(breath)>.6,"blink and breathe "+tag);
+        if(pose!=="cheer")ok(delta(gaze)>.35 && delta(lift)===0,"stable gaze gesture "+tag);
+        if(pack.motion.seated)eq(delta(lift),0,"chair remains grounded "+tag);
+      }
       if(pose==="boost"){
         const mover=new CharacterMotion(pack.motion);
         const blink=[],hair=[];

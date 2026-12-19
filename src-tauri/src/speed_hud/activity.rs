@@ -17,6 +17,7 @@ fn fresh(now: i64, at: i64, ttl: i64) -> bool {
 #[derive(Default)]
 pub(super) struct Activity {
     pub delegations: Vec<Delegation>,
+    pub cues: Vec<super::cues::Cue>,
     pub actions: Vec<Action>,
     // Keep requests separate even if multiple streams belong to one session.
     tasks: HashMap<String, HashMap<String, String>>,

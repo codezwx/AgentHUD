@@ -404,6 +404,7 @@ fn combine(
     if !included(&owner.id) {
         s.actions.clear();
         s.delegations.clear();
+        s.cues.clear();
     }
     let mut frames = vec![(owner.id.as_str(), owner.name.as_str(), true, &local)];
     seen.insert(owner.id.as_str());
@@ -816,6 +817,7 @@ mod tests {
         SpeedHudSnapshot {
             actions: vec![],
             delegations: vec![],
+            cues: vec![],
             activity: Default::default(),
             ts: 999,
             window_ms: 3000,
@@ -888,13 +890,16 @@ mod tests {
         s.delegations.push(super::super::activity::Delegation {
             source: "codex".into(), model: "gpt".into(), target: Some("private_child".into()), at: 1,
         });
+        s.cues.push(super::super::cues::Cue {source:"codex".into(),model:"gpt".into(),at:1,kind:"edit",file:Some("private_file.rs".into()),result:None});
         let wire=message(&device(),"run",1,Some(&Frame::local(&s)));
+        assert!(!wire.contains("private_file"));
         assert!(!wire.contains("private_child"));
         assert!(!wire.contains("local_action"));
         let cfg=SpeedHudConfig{speed_scope:"selected".into(),speed_devices:vec!["b".into()],..Default::default()};
         combine(&mut s,&cfg,&device(),&[remote("b")],0,"ws");
         assert!(s.actions.is_empty());
         assert!(s.delegations.is_empty());
+        assert!(s.cues.is_empty());
         let devices = &s.network.as_ref().unwrap().devices;
         assert!(devices[0].models.is_empty());
         assert_eq!(devices[1].models[0].tps, 120.);

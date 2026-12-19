@@ -4,6 +4,12 @@ import type { SpeedCharacterPack } from "../types";
 import { Dynamics } from "./dynamics";
 import { defaultParams, partOpacity, setParam, type CompiledRig } from "./rigModel";
 
+export const WORK_POSES = ["focus", "think", "cheer"] as const;
+type WorkPose = (typeof WORK_POSES)[number];
+export function isWorkPose(pose: string): pose is WorkPose {
+  return WORK_POSES.some(key => key === pose);
+}
+
 // Sample the visible mesh at the vertical span of each card. Only recompute on
 // a pose change. Leave room for the reach of the arms and the card's drift.
 export function placeWings(canvas: HTMLCanvasElement, rig: CompiledRig) {
@@ -75,7 +81,8 @@ export class CharacterMotion {
   update(rig:CompiledRig, values:Float64Array, pose:string, intensity:number, elapsed:number,
     reduced=false, frozenTime:number|null=null) {
     const changed=this.rig!==rig;
-    const sleeping=pose==="sleepy" || intensity===0;
+    const working=isWorkPose(pose);
+    const sleeping=pose==="sleepy" || (!working && intensity===0);
     const band=sleeping ? "idle" : pose;
     if (changed || reduced || frozenTime!==null || this.frozen) {
       this.rig=rig;
@@ -109,8 +116,9 @@ export class CharacterMotion {
       this.beat+=this.bpm/7200;
       this.resetValues(rig,values);
       if (sleeping) rest(rig,values,this.time,false);
+      else if (working) this.workGesture(rig,values,pose);
       else this.groove(rig,values,band);
-      const wind=sleeping ? 0 : Math.min(1,1.05*this.energy**1.2);
+      const wind=sleeping ? 0 : Math.min(working && pose!=="cheer" ? .18 : 1,1.05*this.energy**1.2);
       setParam(rig,values,"Wind",wind);
       this.dynamics.step(values,this.time,wind);
     }
@@ -118,6 +126,49 @@ export class CharacterMotion {
 
   private resetValues(rig:CompiledRig,values:Float64Array) {
     for (let i=0;i<rig.params.length;i++) values[i]=rig.params[i].def;
+  }
+
+  // Hands and props already meet in the authored pose. Keep those joints
+  // together and let the eyes lead the head instead of applying the speed dance.
+  private workGesture(rig: CompiledRig, values: Float64Array, pose: WorkPose) {
+    const put = (name: string, v: number) => setParam(rig, values, name, v);
+    const { tempo, sway, energy, bounce, seated } = this.profile;
+    const t = this.time * tempo;
+    const breath = .5 - .5 * Math.cos(1.75 * t);
+    const blink = hold(t % 3.7, 2.48, .065, 2.57, .13);
+    for (const side of ["left", "right"]) {
+      const index = rig.paramIndex.get("EyeOpen." + side);
+      if (index !== undefined) values[index] = rig.params[index].def * (1 - blink);
+    }
+    put("Breath", breath);
+    put("TailSwish", .16 * sway * Math.sin(2.2 * t));
+    if (pose === "focus") {
+      // Scan a line, return to the start, pause briefly before the next one.
+      const line = t % 1.85;
+      const scan = smooth(line / 1.32) - smooth((line - 1.4) / .14);
+      put("EyeBallX", .6 * scan - .3);
+      put("EyeBallY", -.16 - .08 * smooth(line / 1.4));
+      put("AngleX", .12 * scan - .06);
+      put("AngleY", -.10 - .08 * breath);
+      put("AngleZ", .06 * sway * Math.sin(t));
+    } else if (pose === "think") {
+      const glance = hold(t % 5.6, .35, .35, 2, .55);
+      const tilt = hold(t % 5.6, .55, .65, 2.2, .75);
+      const side = rig.landmarks.objectSide === "right" ? -1 : 1;
+      put("EyeBallX", side * .48 * glance);
+      put("EyeBallY", .34 * glance);
+      put("AngleZ", side * sway * (.19 * tilt + .03 * breath));
+      put("AngleY", .13 * tilt - .09 * breath);
+    } else {
+      const rise = hold(t % 2.1, 0, .26, .34, .5) + .48 * hold(t % 2.1, .82, .2, 1.04, .36);
+      put("AngleY", .23 * rise * energy);
+      put("AngleZ", .18 * sway * Math.sin(t * 3));
+      put("BodyAngleZ", -.11 * sway * Math.sin(t * 3 - .4));
+      if (!seated) {
+        put("PosY", .026 * bounce * rise);
+        put("SkirtFlare", .15 * bounce * rise);
+      }
+    }
   }
 
   private groove(rig:CompiledRig, values:Float64Array, band:string) {

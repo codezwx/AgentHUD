@@ -536,6 +536,17 @@ export function SpeedHudSettings() {
             </div>
           </section>
 
+          {config.mode === "character" && (["bubbleMinimal", "bubbleFiles"] as const).map(key => (
+            <section className="db-set-row" key={key}>
+              <div className="db-set-row__text">
+                <h2 className="db-set-row__title">{t(`speedHud.${key}`)}</h2>
+                <p className="db-set-row__desc">{t(`speedHud.${key}Hint`)}</p>
+              </div>
+              <ToggleSwitch checked={!!config[key]} disabled={disabled} title={t(`speedHud.${key}`)}
+                onChange={(next) => void update({ [key]: next })} />
+            </section>
+          ))}
+
           {/* 鼠标穿透 */}
           <section className="db-set-row">
             <div className="db-set-row__text">

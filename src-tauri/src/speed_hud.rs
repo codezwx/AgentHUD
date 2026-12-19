@@ -24,6 +24,7 @@
 pub mod library;
 pub mod catalog;
 mod activity;
+mod cues;
 mod ambient;
 mod live;
 mod network;
@@ -118,6 +119,8 @@ pub struct SpeedHudConfig {
     pub custom_image: Option<String>,
     /// 鼠标穿透（原生 set_ignore_cursor_events）；开启后经设置页关闭。
     pub click_through: bool,
+    pub bubble_minimal: bool,
+    pub bubble_files: bool,
     /// 用户缩放：1.0 = 660×600 设计稿原始大小；默认 0.7（约 462×420）。
     /// 小屏还会自动等比缩小到工作区内。
     pub zoom: f64,
@@ -138,6 +141,8 @@ impl Default for SpeedHudConfig {
             extra_dirs: Vec::new(),
             custom_image: None,
             click_through: false,
+            bubble_minimal: false,
+            bubble_files: false,
             zoom: DEFAULT_SPEED_HUD_ZOOM,
             pos: None,
         }
@@ -1028,6 +1033,7 @@ pub struct SpeedHudSnapshot {
     activity: activity::Keys,
     actions: Vec<activity::Action>,
     delegations: Vec<activity::Delegation>,
+    cues: Vec<cues::Cue>,
     network: Option<network::Network>,
     /// 采样时刻（epoch 毫秒）。
     pub ts: i64,
@@ -1488,6 +1494,7 @@ fn collect_snapshot(now_ms: i64) -> SpeedHudSnapshot {
     activity.native(now_ms);
     live::merge(&mut samples, now_ms, &mut activity);
     let (mut models, mut performance, total_tps, estimated) = aggregate_live(&samples, now_ms, LIVE_WINDOW_MS);
+    let cues = std::mem::take(&mut activity.cues);
     let delegations = std::mem::take(&mut activity.delegations);
     let mut activity = activity.finish(&mut models);
     let active_streams = activity.streams.len();
@@ -1508,6 +1515,7 @@ fn collect_snapshot(now_ms: i64) -> SpeedHudSnapshot {
     });
     SpeedHudSnapshot {
         actions: std::mem::take(&mut activity.actions),
+        cues,
         delegations,
         activity,
         network: None,
