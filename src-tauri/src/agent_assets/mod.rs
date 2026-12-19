@@ -539,12 +539,13 @@ pub async fn agent_assets_install_remote(
     project_root: Option<String>,
     overwrite: bool,
     baseline: Option<bundle::Fingerprint>,
+    expected: Option<install::InstallPreview>,
 ) -> Result<InstallResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
         let envelope = fetch_confirmed(&asset_id, version, baseline)?;
         install::install_verified(
             bundle::parse_owned(envelope)?, target_scope,
-            project_root.as_deref().map(std::path::Path::new), overwrite,
+            project_root.as_deref().map(std::path::Path::new), overwrite, expected,
         )
     })
     .await
@@ -729,13 +730,14 @@ pub async fn agent_assets_install(
     target_scope: Scope,
     project_root: Option<String>,
     overwrite: bool,
+    expected: Option<install::InstallPreview>,
 ) -> Result<InstallResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
         install::install_verified(
             bundle::parse_owned(bundle)?,
             target_scope,
             project_root.as_deref().map(std::path::Path::new),
-            overwrite,
+            overwrite, expected,
         )
     })
     .await

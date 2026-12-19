@@ -595,16 +595,14 @@ pub fn install_bundle(
     project_root: Option<&Path>,
     overwrite: bool,
 ) -> Result<InstallResult, AssetError> {
-    install_verified(bundle::parse_bundle(bundle)?, target_scope, project_root, overwrite)
+    install_verified(bundle::parse_bundle(bundle)?, target_scope, project_root, overwrite, None)
 }
 
-pub(super) fn install_verified(
-    parsed: ParsedBundle,
+fn install_destination(
+    m: &bundle::AssetManifest,
     target_scope: Scope,
     project_root: Option<&Path>,
-    overwrite: bool,
-) -> Result<InstallResult, AssetError> {
-    let m = &parsed.manifest;
+) -> Result<(InstallLayout, PutTarget), AssetError> {
     ensure_verified(
         &m.tool,
         m.kind,
@@ -621,10 +619,88 @@ pub(super) fn install_verified(
             path: layout.root.join(file_name),
             package_path: m.entry_path.clone(),
         };
-        return install_parsed_with_target(&parsed, &layout, target, overwrite);
+        return Ok((layout, target));
     }
     let layout = resolve_layout_with(&env, &m.tool, m.kind, target_scope, project_root)?;
-    install_parsed(&parsed, &layout, overwrite)
+    let target = resolve_put_target(&m.tool, m.kind, m, &layout.root)?;
+    Ok((layout, target))
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallPreview {
+    path: PathBuf,
+    identity: Option<PathBuf>,
+    directory: bool,
+    shared: bool,
+    exists: bool,
+    stamp: Option<String>,
+}
+
+fn target_stamp(md: &std::fs::Metadata) -> String {
+    format!("{:?}:{:?}:{:?}:{}", md.file_type(), md.created().ok(), md.modified().ok(), md.len())
+}
+
+fn inspect_install_target(layout: &InstallLayout, target: &PutTarget) -> Result<InstallPreview, AssetError> {
+    let (path, directory) = match target {
+        PutTarget::File { path, .. } => (path, false),
+        PutTarget::Dir { path } => (path, true),
+    };
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AssetError::path_unsafe("安装目标必须是不含 .. 的绝对路径"));
+    }
+    // 预览不创建目录。嵌套文件还需检查工具根下的各级父目录。
+    for parent in path.ancestors().skip(1).take_while(|p| p.starts_with(&layout.root)) {
+        match std::fs::symlink_metadata(parent) {
+            Ok(md) if !md.is_dir() || md.file_type().is_symlink() => {
+                return Err(AssetError::path_unsafe(format!("安装父路径不是普通目录: {}", parent.display())));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(AssetError::io(e.to_string())),
+        }
+    }
+    let (identity, stamp) = match std::fs::symlink_metadata(path) {
+        Ok(md) => {
+            if md.file_type().is_symlink() || (directory && !md.is_dir()) || (!directory && !md.is_file()) {
+                return Err(AssetError::path_unsafe(format!("安装目标类型不符或为链接: {}", path.display())));
+            }
+            let identity = path.canonicalize().map_err(|e| AssetError::io(e.to_string()))?;
+            (Some(identity), Some(target_stamp(&md)))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(e) => return Err(AssetError::io(e.to_string())),
+    };
+    Ok(InstallPreview {
+        path: path.clone(), identity, directory, shared: layout.shared, exists: stamp.is_some(), stamp,
+    })
+}
+
+#[tauri::command]
+pub async fn agent_assets_preview_install(
+    manifest: bundle::AssetManifest,
+    target_scope: Scope,
+    project_root: Option<PathBuf>,
+) -> Result<InstallPreview, AssetError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (layout, target) = install_destination(&manifest, target_scope, project_root.as_deref())?;
+        if let PutTarget::File { package_path, .. } = &target {
+            if manifest.files.len() != 1 || manifest.files[0].path != *package_path {
+                return Err(AssetError::validation("单文件安装仅支持包含入口文件的资源包"));
+            }
+        }
+        inspect_install_target(&layout, &target)
+    }).await.map_err(super::join_error)?
+}
+
+pub(super) fn install_verified(
+    parsed: ParsedBundle,
+    target_scope: Scope,
+    project_root: Option<&Path>,
+    overwrite: bool,
+    expected: Option<InstallPreview>,
+) -> Result<InstallResult, AssetError> {
+    let (layout, target) = install_destination(&parsed.manifest, target_scope, project_root)?;
+    install_parsed_with_target(&parsed, &layout, target, overwrite, expected)
 }
 
 /// 安装核心（测试注入目标布局用，用于 agent / skill）。
@@ -635,7 +711,7 @@ pub(crate) fn install_parsed(
 ) -> Result<InstallResult, AssetError> {
     let m = &parsed.manifest;
     let target = resolve_put_target(&m.tool, m.kind, m, &layout.root)?;
-    install_parsed_with_target(parsed, layout, target, overwrite)
+    install_parsed_with_target(parsed, layout, target, overwrite, None)
 }
 
 /// 安装核心（接收已解析的目标文件/目录；agent/skill 与 prompt 白名单共用）。
@@ -644,7 +720,17 @@ pub(crate) fn install_parsed_with_target(
     layout: &InstallLayout,
     target: PutTarget,
     overwrite: bool,
+    expected: Option<InstallPreview>,
 ) -> Result<InstallResult, AssetError> {
+    let verify = || -> Result<(), AssetError> {
+        if let Some(expected) = &expected {
+            if inspect_install_target(layout, &target).as_ref().ok() != Some(expected) {
+                return Err(AssetError::new("INSTALL_TARGET_CHANGED", "安装目标已变化，请重新检查"));
+            }
+        }
+        Ok(())
+    };
+    verify()?;
     let m = &parsed.manifest;
     let root = &layout.root;
     ensure_dir_root(root)?;
@@ -725,6 +811,10 @@ pub(crate) fn install_parsed_with_target(
         }
     };
 
+    if let Err(error) = verify() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(error);
+    }
     // 备份原内容（默认跳过路径已在上面返回；这里只处理 overwrite）。
     let mut backup_dir: Option<PathBuf> = None;
     let mut backup_entry: Option<PathBuf> = None;
@@ -841,7 +931,7 @@ fn preview_destination(item: ExportDestination) -> Result<ExportPreview, AssetEr
         Err(e) => return Err(AssetError::io(e.to_string())),
     };
     let stamp = match std::fs::symlink_metadata(&path) {
-        Ok(md) => Some(format!("{:?}:{:?}:{:?}:{}", md.file_type(), md.created().ok(), md.modified().ok(), md.len())),
+        Ok(md) => Some(target_stamp(&md)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(AssetError::io(e.to_string())),
     };
@@ -1266,6 +1356,26 @@ mod tests {
     }
 
     #[test]
+    fn install_preview_keeps_new_directory_and_detects_type_conflicts() {
+        let (src, envelope) = skill_bundle("demo-skill");
+        let home = temp_root("preview-skill");
+        let layout = resolve_layout_with(&env_at(&home), CLAUDE, AssetKind::Skill, Scope::User, None).unwrap();
+        let parsed = bundle::parse_bundle(&envelope).unwrap();
+        let target = resolve_put_target(CLAUDE, AssetKind::Skill, &parsed.manifest, &layout.root).unwrap();
+        let before = inspect_install_target(&layout, &target).unwrap();
+        assert!(before.directory && !before.exists && !layout.root.exists());
+        std::fs::create_dir_all(&layout.root).unwrap();
+        std::fs::write(&before.path, "keep").unwrap();
+        assert!(inspect_install_target(&layout, &target).is_err());
+        let path = before.path.clone();
+        let err = install_parsed_with_target(&parsed, &layout, target, true, Some(before)).unwrap_err();
+        assert_eq!(err.code(), "INSTALL_TARGET_CHANGED");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
+        let _ = std::fs::remove_dir_all(src);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn install_skill_writes_files_and_skips_by_default() {
         let (src, envelope) = skill_bundle("demo-skill");
         let home = temp_root("install-home");
@@ -1361,8 +1471,16 @@ mod tests {
         let layout =
             resolve_layout_with(&env_at(&home), CODEX, AssetKind::Agent, Scope::User, None)
                 .unwrap();
-        let result =
-            install_parsed(&bundle::parse_bundle(&envelope).unwrap(), &layout, false).unwrap();
+        let parsed = bundle::parse_bundle(&envelope).unwrap();
+        let make_target = || resolve_put_target(CODEX, AssetKind::Agent, &parsed.manifest, &layout.root).unwrap();
+        let preview = inspect_install_target(&layout, &make_target()).unwrap();
+        assert!(!preview.directory && !preview.exists);
+        let result = install_parsed_with_target(&parsed, &layout, make_target(), false, Some(preview)).unwrap();
+        let stale = inspect_install_target(&layout, &make_target()).unwrap();
+        std::fs::write(&stale.path, "changed").unwrap();
+        let err = install_parsed_with_target(&parsed, &layout, make_target(), true, Some(stale)).unwrap_err();
+        assert_eq!(err.code(), "INSTALL_TARGET_CHANGED");
+        assert_eq!(std::fs::read_to_string(home.join(".codex/agents/reviewer.toml")).unwrap(), "changed");
         assert_eq!(result.installed_paths.len(), 1);
         assert!(home.join(".codex/agents/reviewer.toml").is_file());
         let _ = std::fs::remove_dir_all(&src);
@@ -1707,7 +1825,7 @@ mod tests {
             path: layout.root.join(file_name),
             package_path: parsed.manifest.entry_path.clone(),
         };
-        let first = install_parsed_with_target(&parsed, &layout, target, false).unwrap();
+        let first = install_parsed_with_target(&parsed, &layout, target, false, None).unwrap();
         assert_eq!(first.installed_paths.len(), 1);
         assert_eq!(
             std::fs::read(home.join(".zcode/AGENTS.md")).unwrap(),
@@ -1719,7 +1837,7 @@ mod tests {
             path: layout.root.join(file_name),
             package_path: parsed.manifest.entry_path.clone(),
         };
-        let second = install_parsed_with_target(&parsed, &layout, target, false).unwrap();
+        let second = install_parsed_with_target(&parsed, &layout, target, false, None).unwrap();
         assert!(second.installed_paths.is_empty());
         assert_eq!(second.skipped.len(), 1);
 
@@ -1728,7 +1846,7 @@ mod tests {
             path: layout.root.join(file_name),
             package_path: parsed.manifest.entry_path.clone(),
         };
-        let third = install_parsed_with_target(&parsed, &layout, target, true).unwrap();
+        let third = install_parsed_with_target(&parsed, &layout, target, true, None).unwrap();
         let backup = third.backup_dir.expect("覆盖全局提示词必须备份");
         assert!(Path::new(&backup).join("AGENTS.md").is_file());
 

@@ -50,7 +50,8 @@ try {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
-      groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations, checkSingleDestination } =
+      groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations,
+      checkSingleDestination, installTargetProbe } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -314,6 +315,21 @@ try {
     assert.equal(checked.rows[2].preview, null);
     await assert.rejects(checkSingleDestination(samples[2], "D:/root", probe), e => e.code === "IO");
     await assert.rejects(checkSingleDestination(samples[0], "D:/root", async () => []));
+    const manifest = { tool: "codex", kind: "agent", native_id: "reviewer" };
+    const requests = [];
+    const inspectTarget = async (...args) => {
+      requests.push(args);
+      return { path: "reviewer.toml", exists: true, directory: false };
+    };
+    assert.equal(installTargetProbe(undefined, "user", "", inspectTarget), null);
+    assert.equal(installTargetProbe(manifest, "project", "relative", inspectTarget), null);
+    assert.equal(installTargetProbe(manifest, "project", " ", inspectTarget), null);
+    const userProbe = installTargetProbe(manifest, "user", "D:/ignored", inspectTarget);
+    const projectProbe = installTargetProbe(manifest, "project", " D:/project ", inspectTarget);
+    assert.equal(requests.length, 0);
+    assert.equal((await userProbe()).directory, false);
+    assert.equal((await projectProbe()).exists, true);
+    assert.deepEqual(requests, [[manifest, "user", null], [manifest, "project", "D:/project"]]);
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

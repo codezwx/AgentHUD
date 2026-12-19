@@ -65,6 +65,7 @@ import type {
   ImportCandidate,
   InspectionReport,
   InstallResult,
+  InstallPreview,
   RemoteAsset,
   RemoteAssetPage,
   RemoteAssetResult,
@@ -77,6 +78,7 @@ import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
   checkSingleDestination,
+  installTargetProbe,
   isAbsolutePath,
   assetKey,
   capsForRemote as capsForRemoteByCaps,
@@ -1196,7 +1198,7 @@ export function AgentAssetsPage() {
 
   /** 安装 = 目标作用域校验 + install（默认跳过冲突，覆盖前备份）。 */
   const confirmRemoteInstall = useCallback(
-    async (state: RemoteDialogState) => {
+    async (state: RemoteDialogState, expected: InstallPreview) => {
       if (!state.bundle) return;
       const root =
         state.targetScope === "project" ? state.projectRoot.trim() : null;
@@ -1213,10 +1215,10 @@ export function AgentAssetsPage() {
       setRemoteDialog({ ...state, busy: true, error: null });
       try {
         const result = "contents" in state.bundle
-          ? await installAgentAssetBundle(state.bundle, state.targetScope, root, state.overwrite)
+          ? await installAgentAssetBundle(state.bundle, state.targetScope, root, state.overwrite && expected.exists, expected)
           : await installRemoteAsset(
               state.asset.asset_id, state.version, state.targetScope, root,
-              state.overwrite, remoteFingerprint(state.bundle)
+              state.overwrite && expected.exists, remoteFingerprint(state.bundle), expected
             );
         setRemoteDialog({ ...state, busy: false, error: null, result });
       } catch (e) {
@@ -2324,7 +2326,7 @@ export function AgentAssetsPage() {
           onPickProjectRoot={() =>
             void pickDirectory((dir) =>
               setRemoteDialog((current) =>
-                current ? { ...current, projectRoot: dir } : current
+                current && !current.busy ? { ...current, projectRoot: dir, overwrite: false, error: null } : current
               )
             )
           }
@@ -2335,12 +2337,12 @@ export function AgentAssetsPage() {
           }
           onProjectRoot={(root) =>
             setRemoteDialog((current) =>
-              current ? { ...current, projectRoot: root } : current
+              current && !current.busy ? { ...current, projectRoot: root, overwrite: false, error: null } : current
             )
           }
           onScope={(targetScope) =>
             setRemoteDialog((current) =>
-              current ? { ...current, targetScope } : current
+              current && !current.busy ? { ...current, targetScope, overwrite: false, error: null } : current
             )
           }
           onOverwrite={(overwrite) =>
@@ -2350,8 +2352,8 @@ export function AgentAssetsPage() {
           }
           onRetryFetch={() => void retryRemoteFetch(remoteDialog)}
           onConfirm={expected => {
-            if (remoteDialog.mode === "install") void confirmRemoteInstall(remoteDialog);
-            else if (expected) void confirmRemoteDownload(remoteDialog, expected);
+            if ("directory" in expected) void confirmRemoteInstall(remoteDialog, expected);
+            else void confirmRemoteDownload(remoteDialog, expected);
           }}
           onClose={() => {
             if (!remoteDialog.busy) {
@@ -3318,23 +3320,18 @@ function UploadDialog({
 
 // ===== 导出到本机目录弹层 =====
 
-/** 本机导出与远端下载共用，输入变化后旧结果立即失效。 */
-function useDestinationCheck(
-  asset: Pick<RemoteAsset, "tool" | "kind" | "native_id"> | null,
-  dir: string,
-  failed: boolean,
-) {
+/** 输入或作用域变化时，旧预览立即失效。 */
+function useTargetCheck<T>(probe: (() => Promise<T>) | null, failed: boolean) {
   const [nonce, setNonce] = useState(0);
-  const request = useMemo(() => asset && dir.trim() ? { asset, dir, nonce } : null,
-    [asset, dir, nonce]);
+  const request = useMemo(() => probe ? { probe, nonce } : null, [probe, nonce]);
   const [checked, setChecked] = useState<{
-    request: typeof request; preview?: ExportPreview; error?: AssetErrorInfo;
+    request: typeof request; preview?: T; error?: AssetErrorInfo;
   }>();
   useEffect(() => {
-    if (!request || !isAbsolutePath(request.dir)) return;
+    if (!request) return;
     let stale = false;
     const timer = setTimeout(() => {
-      checkSingleDestination(request.asset, request.dir).then(
+      request.probe().then(
         preview => { if (!stale) setChecked({ request, preview }); },
         error => { if (!stale) setChecked({ request, error: toAssetError(error) }); },
       );
@@ -3347,6 +3344,16 @@ function useDestinationCheck(
     error: current?.error,
     refresh: () => setNonce(n => n + 1),
   };
+}
+
+function useDestinationCheck(
+  asset: Pick<RemoteAsset, "tool" | "kind" | "native_id"> | null,
+  dir: string,
+  failed: boolean,
+) {
+  const probe = useMemo(() => asset && isAbsolutePath(dir)
+    ? () => checkSingleDestination(asset, dir) : null, [asset, dir]);
+  return useTargetCheck(probe, failed);
 }
 
 function DestinationCheck({ check, state, onOverwrite, onDestDir }: {
@@ -3570,12 +3577,19 @@ function RemoteTransferDialog({
   onScope: (scope: AssetScope) => void;
   onOverwrite: (overwrite: boolean) => void;
   onRetryFetch: () => void;
-  onConfirm: (expected?: ExportPreview) => void;
+  onConfirm: (expected: ExportPreview | InstallPreview) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
   const installing = state.mode === "install";
   const result = state.result;
+  const canInstall = installing && !result && installScopes.includes(state.targetScope);
+  const probe = useMemo(() => canInstall
+    ? installTargetProbe(state.bundle?.manifest, state.targetScope, state.projectRoot) : null,
+    [canInstall, state.bundle, state.targetScope, state.projectRoot]);
+  const changed = state.error?.code === "INSTALL_TARGET_CHANGED";
+  const installCheck = useTargetCheck(probe, changed);
+  const target = installCheck.preview;
   const check = useDestinationCheck(installing || result ? null : state.bundle?.manifest ?? null,
     state.destDir, state.error?.code === "DESTINATION_CHANGED");
 
@@ -3596,10 +3610,11 @@ function RemoteTransferDialog({
             <button
               type="button"
               className="db-btn db-btn--primary"
-              onClick={() => onConfirm(check.preview)}
-              disabled={
-                state.busy || (installing ? installScopes.length === 0 : !check.preview)
-              }
+              onClick={() => {
+                const expected = installing ? target : check.preview;
+                if (expected) onConfirm(expected);
+              }}
+              disabled={state.busy || (installing ? !target : !check.preview)}
             >
               {state.busy
                 ? installing
@@ -3677,6 +3692,7 @@ function RemoteTransferDialog({
                                 ? "db-seg__btn--active"
                                 : ""
                             }`}
+                            disabled={state.busy}
                             onClick={() => onScope(scope)}
                             aria-pressed={state.targetScope === scope}
                           >
@@ -3694,6 +3710,7 @@ function RemoteTransferDialog({
                           <input
                             type="text"
                             className={`${inputClass} flex-1`}
+                            disabled={state.busy}
                             value={state.projectRoot}
                             list={PROJECT_DATALIST_ID}
                             placeholder={t(
@@ -3706,6 +3723,7 @@ function RemoteTransferDialog({
                           <button
                             type="button"
                             className="db-btn db-btn--sm"
+                            disabled={state.busy}
                             onClick={onPickProjectRoot}
                           >
                             {t("dashboard.agentAssets.select.chooseDir")}
@@ -3750,15 +3768,33 @@ function RemoteTransferDialog({
 
                 {!installing ? (
                   <DestinationCheck check={check} state={state} onOverwrite={onOverwrite} onDestDir={onDestDir} />
-                ) : (
-                  <label className="flex items-center gap-2 text-[11px]" style={dimText}>
-                    <input
-                      type="checkbox"
-                      checked={state.overwrite}
-                      onChange={(event) => onOverwrite(event.target.checked)}
-                    />
-                    {t("dashboard.agentAssets.plan.overwrite")}
-                  </label>
+                ) : canInstall && (
+                  <div className="space-y-1 text-[11px]" style={dimText}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span role="status" className="break-all">
+                        {!probe ? t("dashboard.agentAssets.batch.absolutePathRequired")
+                          : installCheck.error ? errorText(t, installCheck.error)
+                          : changed ? t("dashboard.agentAssets.targets.installRefresh")
+                          : !target ? t("dashboard.agentAssets.targets.installChecking")
+                          : <>{t(target.directory ? "dashboard.agentAssets.targets.installDir"
+                            : "dashboard.agentAssets.targets.installFile")} · {target.path}</>}
+                      </span>
+                      <button type="button" className="db-linkbtn shrink-0" disabled={state.busy}
+                        onClick={() => { onScope(state.targetScope); installCheck.refresh(); }}>
+                        {t("dashboard.agentAssets.targets.refresh")}
+                      </button>
+                    </div>
+                    {target?.shared && (
+                      <p className="text-amber-600">{t("dashboard.agentAssets.targets.shared")}</p>
+                    )}
+                    {target?.exists && (
+                      <label className="flex items-center gap-2 text-amber-600">
+                        <input type="checkbox" disabled={state.busy} checked={state.overwrite}
+                          onChange={event => onOverwrite(event.target.checked)} />
+                        {t("dashboard.agentAssets.targets.installOverwrite")}
+                      </label>
+                    )}
+                  </div>
                 )}
                 {dirHint && (
                   <p className="text-[11px]" style={dimText}>

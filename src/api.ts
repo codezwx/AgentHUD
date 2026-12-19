@@ -1814,12 +1814,25 @@ export function exportAssetSource(
   return invoke<DiskExportResult>("agent_assets_export_source", { source, destDir, overwrite, expected });
 }
 
+export interface InstallPreview {
+  path: string;
+  identity: string | null;
+  directory: boolean;
+  shared: boolean;
+  exists: boolean;
+  stamp: string | null;
+}
+
+export function previewInstallTarget(manifest: AssetManifest, targetScope: AssetScope, projectRoot: string | null) {
+  return invoke<InstallPreview>("agent_assets_preview_install", { manifest, targetScope, projectRoot });
+}
+
 export function installRemoteAsset(
   assetId: string, version: number, targetScope: AssetScope,
-  projectRoot: string | null, overwrite: boolean, baseline?: UploadBaseline
+  projectRoot: string | null, overwrite: boolean, baseline?: UploadBaseline, expected?: InstallPreview,
 ) {
   return invoke<InstallResult>("agent_assets_install_remote", {
-    assetId, version, targetScope, projectRoot, overwrite, baseline: baseline ?? null,
+    assetId, version, targetScope, projectRoot, overwrite, baseline: baseline ?? null, expected,
   });
 }
 
@@ -1978,7 +1991,8 @@ export async function installAgentAssetBundle(
   bundle: AssetBundle,
   targetScope: AssetScope,
   projectRoot: string | null,
-  overwrite: boolean
+  overwrite: boolean,
+  expected: InstallPreview,
 ): Promise<InstallResult> {
   const raw = await invoke<{
     installedPaths?: string[];
@@ -1990,6 +2004,7 @@ export async function installAgentAssetBundle(
     tool_instructions?: string | null;
     warnings?: string[];
   }>("agent_assets_install", {
+    expected,
     bundle,
     targetScope,
     projectRoot: projectRoot ?? null,

@@ -7,9 +7,10 @@ import { useEffect } from "react";
 import type { CSSProperties } from "react";
 import type { BrandIconName } from "../../BrandIcon";
 import type { MessageKey, TFn } from "../../i18n";
-import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch, previewExportDestinations } from "../../api";
+import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch, previewExportDestinations, previewInstallTarget } from "../../api";
 import type {
   AssetErrorInfo,
+  AssetManifest,
   DiskExportResult,
   InstallResult,
   ExportPlan,
@@ -203,6 +204,17 @@ export function partitionInstallAssets(capabilities: CapabilityEntry[] | null, a
   return { install, manual };
 }
 
+export function installTargetProbe(
+  manifest: AssetManifest | undefined,
+  scope: AssetScope,
+  projectRoot: string,
+  probe = previewInstallTarget,
+) {
+  const root = scope === "project" ? projectRoot.trim() : null;
+  if (!manifest || (root != null && !isAbsolutePath(root))) return null;
+  return () => probe(manifest, scope, root);
+}
+
 export async function checkSingleDestination(
   asset: Pick<RemoteAsset, "tool" | "kind" | "native_id">,
   dir: string,
@@ -307,6 +319,8 @@ export function toAssetError(e: unknown): AssetErrorInfo {
 export function errorText(t: TFn, err: AssetErrorInfo): string {
   const base = err.message;
   switch (err.code) {
+    case "INSTALL_TARGET_CHANGED":
+      return t("dashboard.agentAssets.targets.installChanged");
     case "DESTINATION_CHANGED":
       return t("dashboard.agentAssets.targets.changed");
     case "ASSET_PAGE_CHANGED":
