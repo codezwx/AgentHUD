@@ -25,7 +25,7 @@
  * db-search / db-confirm / db-table 等），自定义部分只用 Tailwind 工具类与
  * --db-* 变量，保证亮暗主题与窄窗口自动适配；不新增 CSS 文件。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { open as openNativeDialog } from "@tauri-apps/plugin-dialog";
 import { useI18n } from "../i18n";
 import { AlertBanner } from "../layout";
@@ -67,7 +67,7 @@ import type {
   RemoteRevision,
   ServerAssetStatus,
 } from "../api";
-import { BatchDialog, type BatchMode } from "./agentAssets/BatchDialog";
+import type { BatchMode } from "./agentAssets/BatchDialog";
 import { Modal } from "./agentAssets/Modal";
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
@@ -76,6 +76,7 @@ import {
   capsForRemote as capsForRemoteByCaps,
   dimText,
   errorText,
+  filterLocalAssets,
   findRemoteMatches,
   formatBytes,
   formatDateTime,
@@ -99,6 +100,12 @@ import {
   toolDisplayName,
   toolUnverified as toolUnverifiedByCaps,
 } from "./agentAssets/shared";
+
+const BatchDialog = lazy(() =>
+  import("./agentAssets/BatchDialog").then(module => ({ default: module.BatchDialog }))
+);
+
+const LOCAL_PAGE_SIZE = 40;
 
 // ===== 常量 =====
 
@@ -149,7 +156,7 @@ export function AgentAssetsPage() {
   const [kind, setKind] = useState<AssetKind>("agent");
   const [scope, setScope] = useState<AssetScope>("user");
   const [projectRoot, setProjectRoot] = useState("");
-  // 项目根候选（近 90 天用量里出现过的项目路径；页面打开时懒加载一次）
+  // 项目根候选（近 90 天用量里出现过的项目路径；项目级或安装弹层首次需要时读取）
   const [knownProjects, setKnownProjects] = useState<string[] | null>(null);
   // 最新项目根的 ref 镜像：扫描/检查回调读它，避免项目根逐字击键触发重扫码
   const projectRootRef = useRef(projectRoot);
@@ -162,6 +169,7 @@ export function AgentAssetsPage() {
 
   // ---- 本机资源 ----
   const [assets, setAssets] = useState<DiscoveredAsset[] | null>(null);
+  const [localPage, setLocalPage] = useState(1);
   const [localQuery, setLocalQuery] = useState("");
   const [localLoading, setLocalLoading] = useState(false);
   const [localError, setLocalError] = useState<AssetErrorInfo | null>(null);
@@ -173,6 +181,8 @@ export function AgentAssetsPage() {
     action: "plan" | "upload" | "export";
   } | null>(null);
   const localReq = useRef(0);
+  const capabilityReq = useRef(0);
+  const serverReq = useRef(0);
 
   // ---- 批量操作弹层 ----
   const [batchMode, setBatchMode] = useState<BatchMode | null>(null);
@@ -342,11 +352,13 @@ export function AgentAssetsPage() {
 
   /** 全量能力矩阵加载（失败可重试；失败时仍可用本地页面但选择器无能力信息）。 */
   const loadCapabilities = useCallback(async () => {
+    const reqId = ++capabilityReq.current;
     setCapabilitiesError(null);
     try {
       const list = await getAgentAssetCapabilities();
-      setCapabilities(list);
+      if (reqId === capabilityReq.current) setCapabilities(list);
     } catch (e) {
+      if (reqId !== capabilityReq.current) return;
       setCapabilities([]);
       setCapabilitiesError(String(e));
     }
@@ -354,16 +366,18 @@ export function AgentAssetsPage() {
 
   /** 服务端能力探测（契约 §7：命令本身不抛错，异常也折成状态对象）。 */
   const loadServerStatus = useCallback(async () => {
+    const reqId = ++serverReq.current;
     setServerBusy(true);
     setServerError(null);
     try {
       const status = await getAgentAssetServerStatus();
-      setServer(status);
+      if (reqId === serverReq.current) setServer(status);
     } catch (e) {
+      if (reqId !== serverReq.current) return;
       setServer(null);
       setServerError(String(e));
     } finally {
-      setServerBusy(false);
+      if (reqId === serverReq.current) setServerBusy(false);
     }
   }, []);
 
@@ -373,6 +387,9 @@ export function AgentAssetsPage() {
    */
   const loadLocal = useCallback(async () => {
     const reqId = ++localReq.current;
+    inspectReq.current++;
+    setInspectLoading(false);
+    setAssets(null);
     setLocalActionError(null);
     setLocalError(null);
     // 列表即将重扫：收起旧的 inspect 展开态，避免展示已过期内容
@@ -409,28 +426,35 @@ export function AgentAssetsPage() {
   useEffect(() => {
     void loadCapabilities();
     void loadServerStatus();
+    return () => {
+      serverReq.current++;
+      capabilityReq.current++;
+      localReq.current++;
+      remoteReq.current++;
+      inspectReq.current++;
+    };
   }, [loadCapabilities, loadServerStatus]);
 
   // 工具/类型/作用域（或能力矩阵就绪）变化后自动扫描；项目根只在点「扫描」时读最新值
   useEffect(() => {
+    setLocalPage(1);
     void loadLocal();
   }, [loadLocal]);
 
-  // 已知项目路径（项目根输入补全；页面打开时懒加载一次，失败静默）
+  const needsProjects = scope === "project" || remoteDialog?.mode === "install" || batchMode === "install";
   useEffect(() => {
-    if (knownProjects != null) return;
+    if (!needsProjects || knownProjects != null) return;
+    let cancelled = false;
     const to = Date.now();
-    const from = to - PROJECT_LOOKBACK_MS;
-    getProjects(from, to)
-      .then((list) =>
-        setKnownProjects(
-          list
-            .filter((p) => !p.is_unknown && p.display_path)
-            .map((p) => p.display_path as string)
-        )
-      )
-      .catch(() => setKnownProjects([]));
-  }, [knownProjects]);
+    getProjects(to - PROJECT_LOOKBACK_MS, to)
+      .then(list => {
+        if (cancelled) return;
+        const paths = list.flatMap(p => !p.is_unknown && p.display_path ? [p.display_path] : []);
+        setKnownProjects([...new Set(paths)]);
+      })
+      .catch(() => { if (!cancelled) setKnownProjects([]); });
+    return () => { cancelled = true; };
+  }, [needsProjects, knownProjects]);
 
   // 工具/类型变化即切换上下文：手选导入结果属于旧上下文，清空并在途结果作废
   useEffect(() => {
@@ -463,17 +487,27 @@ export function AgentAssetsPage() {
     setLocalQuery("");
   }, []);
 
-  const filteredAssets = useMemo(() => {
-    if (!assets) return null;
-    const q = localQuery.trim().toLowerCase();
-    if (!q) return assets;
-    return assets.filter((item) => {
-      const name = item.display_name.toLowerCase();
-      const id = item.native_id.toLowerCase();
-      const desc = (item.description ?? "").toLowerCase();
-      return name.includes(q) || id.includes(q) || desc.includes(q);
-    });
-  }, [assets, localQuery]);
+  const filteredAssets = useMemo(
+    () => assets && filterLocalAssets(assets, localQuery),
+    [assets, localQuery]
+  );
+  const localPages = Math.max(1, Math.ceil((filteredAssets?.length ?? 0) / LOCAL_PAGE_SIZE));
+  const page = Math.min(localPage, localPages);
+
+  // 路径变化后，旧列表不得用于新目录下的检查、导出或批量上传。
+  const changeProjectRoot = useCallback((value: string) => {
+    if (value.trim() !== projectRootRef.current.trim()) {
+      localReq.current++;
+      inspectReq.current++;
+      setLocalLoading(false);
+      setAssets(null);
+      setLocalError(null);
+      setExpandedKey(null);
+      setInspect(null);
+      setLocalPage(1);
+    }
+    setProjectRoot(value);
+  }, []);
 
   const handleScan = useCallback(() => {
     setExpandedKey(null);
@@ -592,6 +626,8 @@ export function AgentAssetsPage() {
   const toggleInspect = useCallback(async (asset: DiscoveredAsset) => {
     const key = assetKey(asset);
     if (expandedKey === key) {
+      inspectReq.current++;
+      setInspectLoading(false);
       setExpandedKey(null);
       setInspect(null);
       setInspectError(null);
@@ -1069,7 +1105,7 @@ export function AgentAssetsPage() {
   // 服务端就绪 / 筛选 / 翻页变化时拉列表
   useEffect(() => {
     void loadRemote();
-  }, [loadRemote, server?.supported]);
+  }, [loadRemote, server]);
 
   const confirmRemoteDelete = async () => {
     if (!deleteDialog || deleteBusy.current || !serverSupportsDelete) return;
@@ -1310,12 +1346,12 @@ export function AgentAssetsPage() {
   const refreshAll = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([loadServerStatus(), loadCapabilities(), loadLocal()]);
-      void loadRemote();
+      // 新能力矩阵和服务端状态分别触发对应列表读取，不再同时使用旧选择重扫。
+      await Promise.all([loadServerStatus(), loadCapabilities()]);
     } finally {
       setRefreshing(false);
     }
-  }, [loadServerStatus, loadCapabilities, loadLocal, loadRemote]);
+  }, [loadServerStatus, loadCapabilities]);
 
   // ===== 渲染 =====
 
@@ -1368,7 +1404,7 @@ export function AgentAssetsPage() {
             type="button"
             className="db-btn"
             onClick={() => void refreshAll()}
-            disabled={refreshing}
+            disabled={refreshing || serverBusy || localLoading || remoteLoading}
           >
             <RefreshIcon
               className={`h-3.5 w-3.5 ${refreshing ? "db-spin" : ""}`}
@@ -1423,9 +1459,9 @@ export function AgentAssetsPage() {
         onSelectTool={handleSelectTool}
         onSelectKind={handleSelectKind}
         onSelectScope={handleSelectScope}
-        onProjectRootChange={setProjectRoot}
+        onProjectRootChange={changeProjectRoot}
         onPickProjectRoot={() =>
-          void pickDirectory((dir) => setProjectRoot(dir))
+          void pickDirectory(changeProjectRoot)
         }
         onScan={handleScan}
       />
@@ -1449,7 +1485,7 @@ export function AgentAssetsPage() {
               type="search"
               className="db-search"
               value={localQuery}
-              onChange={(event) => setLocalQuery(event.target.value)}
+              onChange={(event) => { setLocalQuery(event.target.value); setLocalPage(1); }}
               placeholder={t("dashboard.agentAssets.local.searchPlaceholder")}
               aria-label={t("dashboard.agentAssets.local.searchPlaceholder")}
             />
@@ -1553,7 +1589,18 @@ export function AgentAssetsPage() {
           </p>
         ) : (
           <div>
-            {filteredAssets.map((asset) => {
+            {localPages > 1 && (
+              <div className="db-pager">
+                <button type="button" className="db-btn db-btn--sm" disabled={page <= 1}
+                  onClick={() => setLocalPage(page - 1)}>‹ {t("dashboard.agentAssets.remote.pagePrev")}</button>
+                <span className="db-pager__info num">
+                  {t("dashboard.agentAssets.remote.pageInfo", { page, total: localPages })}
+                </span>
+                <button type="button" className="db-btn db-btn--sm" disabled={page >= localPages}
+                  onClick={() => setLocalPage(page + 1)}>{t("dashboard.agentAssets.remote.pageNext")} ›</button>
+              </div>
+            )}
+            {filteredAssets.slice((page - 1) * LOCAL_PAGE_SIZE, page * LOCAL_PAGE_SIZE).map((asset) => {
               const key = assetKey(asset);
               const busy = actionBusy?.key === key;
               const anyBusy = actionBusy != null || batchMode != null;
@@ -2412,35 +2459,37 @@ export function AgentAssetsPage() {
       )}
 
       {batchMode && (
-        <BatchDialog
-          mode={batchMode}
-          localAssets={visibleLocalAssets}
-          localProjectRoot={effectiveProjectRoot}
-          localScopeContext={{
-            tool,
-            kind,
-            scope,
-            query: localQuery.trim(),
-          }}
-          remoteFilter={{
-            tool: remoteFilterTool || undefined,
-            kind: remoteFilterKind || undefined,
-            scope: remoteFilterScope || undefined,
-            q: remoteQuery.trim() || undefined,
-          }}
-          capabilities={capabilities}
-          defaultDestDir={lastDestDirRef.current}
-          defaultProjectRoot={scope === "project" ? projectRoot : ""}
-          dirHint={dirPickerHint}
-          pickDirectory={pickDirectory}
-          onDestDirUsed={(dir) => {
-            lastDestDirRef.current = dir;
-          }}
-          onUploadCompleted={() => {
-            loadRemoteRef.current?.();
-          }}
-          onClose={() => setBatchMode(null)}
-        />
+        <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+          <BatchDialog
+            mode={batchMode}
+            localAssets={visibleLocalAssets}
+            localProjectRoot={effectiveProjectRoot}
+            localScopeContext={{
+              tool,
+              kind,
+              scope,
+              query: localQuery.trim(),
+            }}
+            remoteFilter={{
+              tool: remoteFilterTool || undefined,
+              kind: remoteFilterKind || undefined,
+              scope: remoteFilterScope || undefined,
+              q: remoteQuery.trim() || undefined,
+            }}
+            capabilities={capabilities}
+            defaultDestDir={lastDestDirRef.current}
+            defaultProjectRoot={scope === "project" ? projectRoot : ""}
+            dirHint={dirPickerHint}
+            pickDirectory={pickDirectory}
+            onDestDirUsed={(dir) => {
+              lastDestDirRef.current = dir;
+            }}
+            onUploadCompleted={() => {
+              loadRemoteRef.current?.();
+            }}
+            onClose={() => setBatchMode(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

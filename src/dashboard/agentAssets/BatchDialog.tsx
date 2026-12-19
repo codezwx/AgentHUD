@@ -41,6 +41,7 @@ import {
   dimText,
   errorText,
   findRemoteMatches,
+  runAssetPreviews,
   inputClass,
   installableScopes,
   installBlockedByFormat,
@@ -236,10 +237,8 @@ export function BatchDialog({
       setPrepareProgress({ current: 0, total: list.length });
       (async () => {
         const prepared: UploadPrepItem[] = [];
-        for (let i = 0; i < list.length; i += 1) {
-          if (aborted) return;
+        await runAssetPreviews(list.length, async i => {
           const asset = list[i];
-          setPrepareProgress({ current: i + 1, total: list.length });
           const root =
             asset.scope === "project" ? currentSnap.localProjectRoot : null;
           const requestId = newRequestId();
@@ -253,6 +252,7 @@ export function BatchDialog({
               root,
               null
             );
+            if (aborted) return;
             const bundle = await packAgentAsset(
               asset.tool,
               asset.kind,
@@ -261,6 +261,7 @@ export function BatchDialog({
               root,
               null
             );
+            if (aborted) return;
             const baseline: UploadBaseline = {
               bundleSha256: bundle.bundle_sha256,
               manifestSha256: bundle.manifest_sha256,
@@ -278,26 +279,26 @@ export function BatchDialog({
               matchCount = null;
             }
             if (aborted) return;
-            prepared.push({
+            prepared[i] = {
               asset,
               requestId,
               plan,
               baseline,
               planError: null,
               matchCount,
-            });
+            };
           } catch (e) {
             if (aborted) return;
-            prepared.push({
+            prepared[i] = {
               asset,
               requestId,
               plan: null,
               baseline: null,
               planError: toAssetError(e),
               matchCount: null,
-            });
+            };
           }
-        }
+        }, () => aborted, current => setPrepareProgress({ current, total: list.length }));
         if (aborted) return;
         setUploadItems(prepared);
         setPhase("confirm");
@@ -507,7 +508,14 @@ export function BatchDialog({
       setCancelling(false);
       setPhase("running");
       const nextResults = [...baseResults];
-      setResults(nextResults);
+      // 正在执行时只显示计数。按时间合并快照，避免每一项都复制并排序完整列表。
+      setResults(baseResults);
+      let lastPublish = performance.now();
+      const publishProgress = () => {
+        if (!mountedRef.current || performance.now() - lastPublish < 100) return;
+        lastPublish = performance.now();
+        setResults([...nextResults]);
+      };
       const trimmedDest = destDir.trim();
       const trimmedRoot =
         targetScope === "project" ? installProjectRoot.trim() : null;
@@ -550,7 +558,7 @@ export function BatchDialog({
               };
             }
           }
-          if (mountedRef.current) setResults([...nextResults]);
+          publishProgress();
           break;
         }
 
@@ -580,7 +588,7 @@ export function BatchDialog({
               backupDir: null,
               retryable: false,
             };
-            if (mountedRef.current) setResults([...nextResults]);
+            publishProgress();
             continue;
           }
 
@@ -609,7 +617,7 @@ export function BatchDialog({
                 backupDir: null,
                 retryable: false,
               };
-              if (mountedRef.current) setResults([...nextResults]);
+              publishProgress();
               continue;
             }
 
@@ -628,7 +636,7 @@ export function BatchDialog({
                 backupDir: null,
                 retryable: false,
               };
-              if (mountedRef.current) setResults([...nextResults]);
+              publishProgress();
               continue;
             }
 
@@ -879,9 +887,7 @@ export function BatchDialog({
           }
         }
 
-        if (mountedRef.current) {
-          setResults([...nextResults]);
-        }
+        publishProgress();
       }
 
       if (currentSnap.mode === "upload" && uploadHadRun) {
@@ -892,6 +898,7 @@ export function BatchDialog({
       }
       if (mountedRef.current) {
         setCancelling(false);
+        setResults(nextResults);
         setPhase("result");
       }
     },
@@ -1009,6 +1016,7 @@ export function BatchDialog({
   }, [results]);
 
   const sortedResults = useMemo(() => {
+    if (phase !== "result") return [];
     return results
       .map((item, idx) => (item ? { item, idx } : null))
       .filter((entry): entry is { item: BatchItemResult; idx: number } =>
@@ -1019,7 +1027,7 @@ export function BatchDialog({
           STATUS_SORT_RANK[a.item.status] - STATUS_SORT_RANK[b.item.status] ||
           a.idx - b.idx
       );
-  }, [results]);
+  }, [phase, results]);
 
   const title =
     snap.mode === "upload"

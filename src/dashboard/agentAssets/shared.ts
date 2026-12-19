@@ -301,6 +301,40 @@ export function assetKey(asset: DiscoveredAsset): string {
   return `${asset.tool}\u0000${asset.kind}\u0000${asset.scope}\u0000${asset.native_id}`;
 }
 
+// 只在搜索时建立索引，重新扫描后旧资源可随列表释放。
+const searchText = new WeakMap<DiscoveredAsset, string>();
+
+export function filterLocalAssets(items: DiscoveredAsset[], query: string) {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return items;
+  return items.filter(item => {
+    let text = searchText.get(item);
+    if (text === undefined) {
+      text = [item.display_name, item.native_id, item.description].join("\n").toLowerCase();
+      searchText.set(item, text);
+    }
+    return terms.every(term => text.includes(term));
+  });
+}
+
+/** 仅用于只读预检，限制同时驻留的打包结果。执行阶段仍按确认顺序串行写入。 */
+export async function runAssetPreviews(
+  count: number,
+  prepare: (index: number) => Promise<void>,
+  cancelled: () => boolean,
+  progress: (completed: number) => void,
+) {
+  let cursor = 0;
+  let completed = 0;
+  async function worker() {
+    while (!cancelled() && cursor < count) {
+      await prepare(cursor++);
+      if (!cancelled()) progress(++completed);
+    }
+  }
+  await Promise.all([worker(), worker()]);
+}
+
 /** 查同名远端资源（上传时判断走 POST 新建还是 PUT 更新）。 */
 export async function findRemoteMatches(
   asset: DiscoveredAsset

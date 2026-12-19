@@ -46,6 +46,35 @@ try {
     assert.equal(saved.usd.Other.input, 2);
     assert.equal(config.usd["model|x"].input, 2);
   }
+  {
+    const { filterLocalAssets, runAssetPreviews } =
+      await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
+    const items = Array.from({ length: 120 }, (_, index) => ({
+      native_id: "asset-" + index, display_name: "Helper " + index,
+      description: index % 2 ? "查询工具" : null,
+    }));
+    assert.equal(filterLocalAssets(items, "  "), items);
+    assert.equal(filterLocalAssets(items, "HELPER  查询").length, 60);
+    assert.deepEqual(filterLocalAssets(items, "查询 asset-119"), [items[119]]);
+    let active = 0, peak = 0;
+    const prepared = [], progress = [];
+    await runAssetPreviews(9, async index => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, index ? 1 : 8));
+      prepared[index] = index;
+      active--;
+    }, () => false, count => progress.push(count));
+    assert.equal(peak, 2);
+    assert.deepEqual(prepared, [0,1,2,3,4,5,6,7,8]);
+    assert.deepEqual(progress, [1,2,3,4,5,6,7,8,9]);
+    let stopped = false, started = 0;
+    await runAssetPreviews(20, async () => {
+      started++;
+      await Promise.resolve();
+      stopped = true;
+    }, () => stopped, () => assert.fail("published after cancellation"));
+    assert.equal(started, 2);
+  }
   const { hasRemoteUsage } = await server.ssrLoadModule("/src/merge.ts");
   assert.equal(hasRemoteUsage({ overall: { requests: 0, total_tokens: 0 } }), false);
   assert.equal(hasRemoteUsage({ overall: { requests: 1, total_tokens: 0 } }), true);
