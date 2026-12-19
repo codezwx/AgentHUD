@@ -355,8 +355,77 @@ fn preview_upload(plan: ExportPlan) -> Result<UploadPreview, AssetError> {
     Ok(UploadPreview { plan, baseline })
 }
 
+// 同一轮的两个工作线程共享取消状态。保留最近的取消 ID，覆盖尚在排队的调用。
+mod preview_cancel {
+    use super::AssetError;
+    use std::{cell::RefCell, collections::VecDeque, sync::Mutex};
+
+    static CANCELLED: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+    thread_local! {
+        static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn cancel(id: String) {
+        if id.is_empty() || id.len() > 128 {
+            return;
+        }
+        let mut ids = CANCELLED.lock().unwrap_or_else(|e| e.into_inner());
+        if ids.len() == 64 {
+            ids.pop_front();
+        }
+        ids.push_back(id);
+    }
+
+    pub(super) fn check() -> Result<(), AssetError> {
+        let stopped = CURRENT.with(|slot| {
+            slot.borrow().as_ref().is_some_and(|id| {
+                CANCELLED.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
+            })
+        });
+        if stopped {
+            Err(AssetError::new("CANCELLED", "批量预览已取消"))
+        } else {
+            Ok(())
+        }
+    }
+
+    // 仅在同步阻塞任务内生效，线程复用时不能影响正常上传或下一轮。
+    pub(super) fn run<T>(id: String, work: impl FnOnce() -> Result<T, AssetError>) -> Result<T, AssetError> {
+        struct Restore(Option<String>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.with(|slot| slot.replace(self.0.take()));
+            }
+        }
+        let _restore = Restore(CURRENT.with(|slot| slot.replace(Some(id))));
+        check()?;
+        let result = work()?;
+        check()?;
+        Ok(result)
+    }
+
+    #[test]
+    fn cancellation_covers_queued_and_running_groups_only() {
+        let id = "cancel-preview-test".to_string();
+        let result = run(id.clone(), || {
+            cancel(id.clone());
+            assert!(check().is_err());
+            run("other-preview".into(), check)
+        });
+        assert_eq!(result.unwrap_err().code(), "CANCELLED");
+        assert!(run::<()>(id, || panic!("queued group started")).is_err());
+        check().unwrap();
+    }
+}
+
+#[tauri::command]
+pub fn agent_assets_cancel_preview(preview_id: String) {
+    preview_cancel::cancel(preview_id);
+}
+
 #[tauri::command]
 pub async fn agent_assets_preview_batch(
+    preview_id: String,
     tool: String,
     kind: AssetKind,
     scope: Scope,
@@ -366,14 +435,19 @@ pub async fn agent_assets_preview_batch(
     if !(1..=32).contains(&native_ids.len()) {
         return Err(AssetError::validation("每组预览需要 1 到 32 项资源"));
     }
-    tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || preview_cancel::run(preview_id, || {
         registry::ensure_archivable(&tool, kind, scope)?;
         let adapter = registry::adapter_for(&tool)?;
         let plans = adapters::common::with_header_cache(|| {
             adapter.plan_batch(kind, scope, &native_ids, project_root.as_deref().map(std::path::Path::new))
         })?;
-        Ok(plans.into_iter().map(|plan| plan.and_then(preview_upload)).collect())
-    })
+        let mut results = Vec::with_capacity(plans.len());
+        for plan in plans {
+            preview_cancel::check()?;
+            results.push(plan.and_then(preview_upload));
+        }
+        Ok(results)
+    }))
     .await
     .map_err(join_error)?
 }

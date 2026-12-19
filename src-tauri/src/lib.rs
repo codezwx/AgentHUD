@@ -4527,6 +4527,7 @@ pub fn run() {
             agent_assets::agent_assets_pack,
             agent_assets::agent_assets_preview_upload,
             agent_assets::agent_assets_preview_batch,
+            agent_assets::agent_assets_cancel_preview,
             agent_assets::agent_assets_upload_local,
             agent_assets::agent_assets_export_source,
             agent_assets::agent_assets_install_remote,

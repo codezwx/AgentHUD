@@ -316,12 +316,15 @@ pub(crate) fn selected_plans<T>(
     for item in items {
         index.entry(key(item)).or_insert(item);
     }
-    Ok(ids.iter().map(|id| {
-        let item = index.get(id.as_str()).ok_or_else(|| {
-            AssetError::not_found(format!("未找到资源 {id}，请重新扫描"))
-        })?;
-        plan(item)
-    }).collect())
+    let mut results = Vec::with_capacity(ids.len());
+    for id in ids {
+        super::preview_cancel::check()?;
+        results.push(match index.get(id.as_str()) {
+            Some(item) => plan(item),
+            None => Err(AssetError::not_found(format!("未找到资源 {id}，请重新扫描"))),
+        });
+    }
+    Ok(results)
 }
 
 // ===== trait（契约 §6）=====

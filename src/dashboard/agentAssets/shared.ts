@@ -7,9 +7,11 @@ import { useEffect } from "react";
 import type { CSSProperties } from "react";
 import type { BrandIconName } from "../../BrandIcon";
 import type { MessageKey, TFn } from "../../i18n";
-import { listRemoteAgentAssets } from "../../api";
+import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch } from "../../api";
 import type {
   AssetErrorInfo,
+  ExportPlan,
+  UploadBaseline,
   AssetKind,
   AssetScope,
   CapabilityEntry,
@@ -318,6 +320,86 @@ export function filterLocalAssets(items: DiscoveredAsset[], query: string) {
     }
     return terms.every(term => text.includes(term));
   });
+}
+
+export interface UploadPrepItem {
+  asset: DiscoveredAsset;
+  /** 契约 §8.6 幂等键：阶段 1 生成，整个弹层内首次上传与失败重试一律复用。 */
+  requestId: string;
+  plan: ExportPlan | null;
+  baseline: UploadBaseline | null;
+  planError: AssetErrorInfo | null;
+  /** 阶段 1 预查的同名远端资源数（null 表示查询失败，不影响执行）。 */
+  matchCount: number | null;
+}
+
+export function needsPreviewRetry(item: UploadPrepItem) {
+  return !item.baseline || !item.plan || item.planError != null || item.matchCount == null;
+}
+
+/** 只对同一弹窗的固定列表复用基线。远端查询失败时不重新读取本地文件。 */
+export async function prepareUploadPreviews(
+  assets: DiscoveredAsset[],
+  projectRoot: string | null,
+  previous: UploadPrepItem[],
+  signal: AbortSignal,
+  progress: (value: { current: number; total: number }) => void,
+  preview = previewAssetBatch,
+  matcher = createRemoteMatcher,
+  cancel = cancelAssetPreview,
+) {
+  if (signal.aborted) return;
+  const prepared = previous.slice();
+  const pending = assets.flatMap((asset, i) =>
+    previous[i]?.asset === asset && !needsPreviewRetry(previous[i]) ? [] : [i]
+  );
+  const list = pending.map(i => assets[i]);
+  const groups = groupAssetPreviews(list);
+  const cancelled = () => signal.aborted;
+  const findMatches = matcher(list, cancelled);
+  const previewId = newRequestId();
+  const stop = () => { void cancel(previewId).catch(() => {}); };
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    progress({ current: 0, total: pending.length });
+    await runAssetPreviews(groups.length, async group => {
+      const indices = groups[group].map(i => pending[i]);
+      const local = indices.filter(i => {
+        const old = previous[i];
+        return old?.asset !== assets[i] || !old.plan || !old.baseline || old.planError != null;
+      });
+      if (local.length) {
+        const first = assets[local[0]];
+        const root = first.scope === "project" ? projectRoot : null;
+        const results = await preview(previewId, first, local.map(i => assets[i].native_id), root)
+          .catch(e => local.map(() => ({ Err: toAssetError(e) })));
+        if (cancelled()) return;
+        local.forEach((i, offset) => {
+          const asset = assets[i];
+          const requestId = previous[i]?.asset === asset ? previous[i].requestId : newRequestId();
+          const result = results[offset];
+          prepared[i] = result && "Ok" in result
+            ? { asset, requestId, ...result.Ok, planError: null, matchCount: null }
+            : { asset, requestId, plan: null, baseline: null, matchCount: null,
+                planError: result?.Err ?? toAssetError(new Error("Missing preview result")) };
+        });
+      }
+      for (const i of indices) {
+        if (cancelled()) return;
+        if (prepared[i].planError) continue;
+        try {
+          const matches = await findMatches(assets[i]);
+          prepared[i] = { ...prepared[i], matchCount: matches.length };
+        } catch {
+          // 查询失败仍可执行，正式上传前会重新匹配。
+        }
+      }
+      return indices.length;
+    }, cancelled, current => progress({ current, total: pending.length }));
+    if (!cancelled()) return prepared;
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
 }
 
 /** 一次对话框只有一个项目根。分组保留原下标，大小与 Rust 命令上限一致。 */

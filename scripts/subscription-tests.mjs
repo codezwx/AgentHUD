@@ -47,7 +47,7 @@ try {
     assert.equal(config.usd["model|x"].input, 2);
   }
   {
-    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews } =
+    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -86,6 +86,41 @@ try {
       stopped = true;
     }, () => stopped, () => assert.fail("published after cancellation"));
     assert.equal(started, 2);
+
+    const input = ["ready", "local", "remote"].map(native_id => ({ ...asset, native_id }));
+    const before = input.map((item, i) => ({
+      asset: item, requestId: String(i), plan: i === 1 ? null : {},
+      baseline: i === 1 ? null : {}, planError: i === 1 ? {} : null,
+      matchCount: i ? null : 0,
+    }));
+    const queried = [], reads = [], counts = [];
+    const after = await prepareUploadPreviews(input, null, before, new AbortController().signal,
+      value => counts.push(value), async (_, first, ids) => {
+        reads.push(...ids);
+        return [{ Ok: { plan: {}, baseline: {} } }];
+      }, () => async item => { queried.push(item.native_id); return []; });
+    assert.deepEqual(reads, ["local"]);
+    assert.deepEqual(queried, ["local", "remote"]);
+    assert.equal(after[0], before[0]);
+    assert.equal(after[2].baseline, before[2].baseline);
+    assert.equal(before[2].matchCount, null);
+    assert.deepEqual(after.map(i => i.requestId), ["0", "1", "2"]);
+    assert.deepEqual(counts, [{ current: 0, total: 2 }, { current: 2, total: 2 }]);
+
+    const controller = new AbortController();
+    const pending = [], cancelled = [], updates = [];
+    const job = prepareUploadPreviews(items, null, [], controller.signal,
+      value => updates.push(value), async id => {
+        pending.push(id);
+        await Promise.resolve();
+        return [];
+      }, () => async () => assert.fail("remote query after cancel"),
+      async id => cancelled.push(id));
+    controller.abort();
+    assert.equal(await job, undefined);
+    assert.equal(cancelled.length, 1);
+    assert.deepEqual(pending, [cancelled[0], cancelled[0]]);
+    assert.deepEqual(updates, [{ current: 0, total: items.length }]);
   }
   const { hasRemoteUsage } = await server.ssrLoadModule("/src/merge.ts");
   assert.equal(hasRemoteUsage({ overall: { requests: 0, total_tokens: 0 } }), false);

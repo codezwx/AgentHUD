@@ -63,6 +63,7 @@ pub(crate) fn with_header_cache<T>(scan: impl FnOnce() -> T) -> T {
 
 /// 仅供提取 Markdown 文件头。正文预览和敏感信息检查仍读取全文。
 pub(crate) fn read_header(path: &Path) -> Option<String> {
+    crate::agent_assets::preview_cancel::check().ok()?;
     if let Some(hit) = HEADERS.with(|slot| slot.borrow().as_ref()?.headers.get(path).cloned()) {
         return Some(hit);
     }
@@ -225,6 +226,7 @@ fn walk_skill_dir_rec(
     let mut items: Vec<_> = rd.filter_map(|e| e.ok()).collect();
     items.sort_by_cached_key(|e| e.file_name());
     for entry in items {
+        crate::agent_assets::preview_cancel::check()?;
         if out.len() >= MAX_WALK_ENTRIES {
             warnings.push(format!("文件数超过软上限 {MAX_WALK_ENTRIES}，已停止收集"));
             return Ok(());
@@ -336,6 +338,7 @@ fn walk_files_rec(
     // 过滤后再排序，只保留目录、链接和目标文件。file_type 无需读取文件大小。
     let mut items = Vec::new();
     for entry in rd.flatten() {
+        if crate::agent_assets::preview_cancel::check().is_err() { return; }
         let name = entry.file_name();
         let text = name.to_string_lossy();
         if text.starts_with('.') {
@@ -357,6 +360,7 @@ fn walk_files_rec(
     }
     items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     for (name, entry, ty, group) in items {
+        if crate::agent_assets::preview_cancel::check().is_err() { return; }
         if groups.iter().all(|files| files.len() > MAX_WALK_ENTRIES) {
             return;
         }

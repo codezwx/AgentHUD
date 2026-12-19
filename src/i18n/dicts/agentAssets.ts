@@ -321,6 +321,7 @@ export const agentAssets = {
     "正在获取全部远端资源（已获取 {count} 项）…",
   "dashboard.agentAssets.batch.prepareFailed": "准备阶段失败：{error}",
   "dashboard.agentAssets.batch.retryPrepare": "重试",
+  "dashboard.agentAssets.batch.retryPreviews": "重试预检失败项（{n}）",
   "dashboard.agentAssets.batch.scopeLabel": "范围：{scope}",
   "dashboard.agentAssets.batch.scopeLocalFiltered":
     "仅当前搜索可见项（关键词「{q}」）",
@@ -719,6 +720,7 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
     "Fetching all remote assets ({count} loaded)…",
   "dashboard.agentAssets.batch.prepareFailed": "Preparation failed: {error}",
   "dashboard.agentAssets.batch.retryPrepare": "Retry",
+  "dashboard.agentAssets.batch.retryPreviews": "Retry failed checks ({n})",
   "dashboard.agentAssets.batch.scopeLabel": "Scope: {scope}",
   "dashboard.agentAssets.batch.scopeLocalFiltered":
     "visible search results only (query \"{q}\")",

@@ -19,17 +19,14 @@ import {
   exportAssetSource,
   installRemoteAsset,
   localAssetSource,
-  previewAssetBatch,
   uploadLocalAsset,
 } from "../../api";
 import type {
-  UploadBaseline,
   AssetErrorInfo,
   AssetKind,
   AssetScope,
   CapabilityEntry,
   DiscoveredAsset,
-  ExportPlan,
   RemoteAsset,
 } from "../../api";
 import { Modal } from "./Modal";
@@ -39,15 +36,15 @@ import {
   errorText,
   collectRemoteAssets,
   createRemoteMatcher,
-  groupAssetPreviews,
-  runAssetPreviews,
+  prepareUploadPreviews,
+  needsPreviewRetry,
+  type UploadPrepItem,
   inputClass,
   installableScopes,
   installBlockedByFormat,
   isAbsolutePath,
   isRemoteExportable,
   kindLabel,
-  newRequestId,
   numberDetail,
   PROJECT_DATALIST_ID,
   SCOPE_ORDER,
@@ -75,17 +72,6 @@ export interface BatchLocalScopeContext {
 
 type BatchPhase = "preparing" | "confirm" | "running" | "result";
 type ItemStatus = "success" | "skipped" | "failed";
-
-interface UploadPrepItem {
-  asset: DiscoveredAsset;
-  /** 契约 §8.6 幂等键：阶段 1 生成，整个弹层内首次上传与失败重试一律复用。 */
-  requestId: string;
-  plan: ExportPlan | null;
-  baseline: UploadBaseline | null;
-  planError: AssetErrorInfo | null;
-  /** 阶段 1 预查的同名远端资源数（null 表示查询失败，不影响执行）。 */
-  matchCount: number | null;
-}
 
 interface BatchItemResult {
   key: string;
@@ -160,6 +146,7 @@ export function BatchDialog({
   const snap = initSnapshotRef.current;
 
   const [phase, setPhase] = useState<BatchPhase>("preparing");
+  const retrySnapshot = useRef<UploadPrepItem[]>([]);
   const [prepareNonce, setPrepareNonce] = useState(0);
   const [prepareError, setPrepareError] = useState<AssetErrorInfo | null>(null);
   const [prepareProgress, setPrepareProgress] = useState<{
@@ -210,48 +197,20 @@ export function BatchDialog({
     setSensitiveConfirmed(false);
 
     if (currentSnap.mode === "upload") {
-      const list = currentSnap.localAssets;
-      setPrepareProgress({ current: 0, total: list.length });
-      (async () => {
-        const prepared: UploadPrepItem[] = [];
-        const findRemoteMatches = createRemoteMatcher(list, () => aborted);
-        const groups = groupAssetPreviews(list);
-        await runAssetPreviews(groups.length, async groupIndex => {
-          const indices = groups[groupIndex];
-          const first = list[indices[0]];
-          const root = first.scope === "project" ? currentSnap.localProjectRoot : null;
-          const results = await previewAssetBatch(first, indices.map(i => list[i].native_id), root)
-            .catch(e => indices.map(() => ({ Err: toAssetError(e) })));
-          for (const [offset, i] of indices.entries()) {
-            if (aborted) return;
-            const asset = list[i];
-            const requestId = newRequestId();
-            const result = results[offset];
-            if (!result || "Err" in result) {
-              prepared[i] = {
-                asset, requestId, plan: null, baseline: null, matchCount: null,
-                planError: result?.Err ?? toAssetError(new Error("Missing preview result")),
-              };
-              continue;
-            }
-            let matchCount: number | null = null;
-            try {
-              matchCount = (await findRemoteMatches(asset)).length;
-            } catch {
-              // 无法判断是否已存在时保留未知状态。
-            }
-            if (aborted) return;
-            prepared[i] = { asset, requestId, ...result.Ok, planError: null, matchCount };
-          }
-          return indices.length;
-        }, () => aborted, current => setPrepareProgress({ current, total: list.length }));
-        if (aborted) return;
-        setUploadItems(prepared);
+      const controller = new AbortController();
+      prepareUploadPreviews(
+        currentSnap.localAssets, currentSnap.localProjectRoot, retrySnapshot.current,
+        controller.signal, setPrepareProgress,
+      ).then(items => {
+        if (!items || controller.signal.aborted) return;
+        setUploadItems(items);
         setPhase("confirm");
-      })();
-      return () => {
-        aborted = true;
-      };
+      }).catch(error => {
+        if (controller.signal.aborted) return;
+        setPrepareError(toAssetError(error));
+        setPhase("confirm");
+      });
+      return () => controller.abort();
     }
 
     // download / install：循环分页拉取当前筛选条件下的全部远端资源
@@ -315,6 +274,8 @@ export function BatchDialog({
       ),
     [uploadItems]
   );
+
+  const retryCount = useMemo(() => uploadItems.filter(needsPreviewRetry).length, [uploadItems]);
 
   const uploadTotalFiles = useMemo(
     () =>
@@ -956,7 +917,7 @@ export function BatchDialog({
         <>
           {phase === "preparing" && (
             <button type="button" className="db-btn" onClick={onClose}>
-              {t("dashboard.agentAssets.batch.close")}
+              {t("dashboard.agentAssets.batch.cancel")}
             </button>
           )}
           {phase === "confirm" && (
@@ -964,6 +925,18 @@ export function BatchDialog({
               <button type="button" className="db-btn" onClick={onClose}>
                 {t("dashboard.agentAssets.batch.close")}
               </button>
+              {!prepareError && retryCount > 0 && (
+                <button
+                  type="button"
+                  className="db-btn"
+                  onClick={() => {
+                    retrySnapshot.current = uploadItems;
+                    setPrepareNonce(n => n + 1);
+                  }}
+                >
+                  {t("dashboard.agentAssets.batch.retryPreviews", { n: retryCount })}
+                </button>
+              )}
               {prepareError ? (
                 <button
                   type="button"

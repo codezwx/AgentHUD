@@ -267,6 +267,7 @@ fn collect_disk(
     let mut files = Vec::with_capacity(ordered.len());
     let mut hash = Sha256::new();
     for pf in ordered {
+        super::preview_cancel::check()?;
         let bytes = crate::agent_assets::safety::read_file_bounded(
             root, &pf.path, remaining.min(MAX_FILE_BYTES),
         )?;

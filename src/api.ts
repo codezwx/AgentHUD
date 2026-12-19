@@ -1759,13 +1759,18 @@ type PreviewResult =
   | { Ok: { plan: ExportPlan; baseline: UploadBaseline } }
   | { Err: AssetErrorInfo };
 
+export function cancelAssetPreview(previewId: string) {
+  return invoke<void>("agent_assets_cancel_preview", { previewId });
+}
+
 export function previewAssetBatch(
+  previewId: string,
   { tool, kind, scope }: DiscoveredAsset,
   nativeIds: string[],
   projectRoot: string | null,
 ) {
   return invoke<PreviewResult[]>("agent_assets_preview_batch", {
-    tool, kind, scope, nativeIds, projectRoot,
+    previewId, tool, kind, scope, nativeIds, projectRoot,
   });
 }
 
