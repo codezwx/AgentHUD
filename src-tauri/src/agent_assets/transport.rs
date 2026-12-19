@@ -13,6 +13,9 @@
 //! 命令签名与返回结构即本模块定稿。
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::agent_assets::bundle::AssetBundle;
@@ -501,25 +504,77 @@ pub fn list_revisions(asset_id: &str) -> Result<Vec<RemoteRevision>, AssetError>
     Ok(page.items)
 }
 
+// 默认上传上限 25 MiB。仅保留最近一个小包，每次都需服务端重新鉴权。
+const MAX_ENVELOPE: usize = 32 * 1024 * 1024;
+const CACHE_LIMIT: usize = 4 * 1024 * 1024;
+type BundleKey = (String, [u8; 32]);
+
+struct CachedBundle {
+    key: BundleKey,
+    etag: String,
+    bytes: Vec<u8>,
+}
+
+fn read_bundle_bytes(reader: impl Read, limit: usize) -> Result<Vec<u8>, AssetError> {
+    let mut bytes = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)
+        .map_err(|e| AssetError::io(format!("读取资源包失败: {e}")))?;
+    if bytes.len() > limit {
+        return Err(AssetError::new("PAYLOAD_TOO_LARGE", format!("资源包信封超过 {limit} 字节")));
+    }
+    Ok(bytes)
+}
+
+fn download_bundle(
+    key: BundleKey,
+    cache: &Mutex<Option<CachedBundle>>,
+    send: impl FnOnce(Option<&str>) -> Result<ureq::Response, AssetError>,
+) -> Result<AssetBundle, AssetError> {
+    // 网络失败、版本删除或凭证变更时都不回退到旧内容。
+    let cached = cache.lock().unwrap_or_else(|p| p.into_inner())
+        .take().filter(|entry| entry.key == key);
+    let resp = send(cached.as_ref().map(|entry| entry.etag.as_str()))?;
+    let etag = resp.header("ETag").map(str::to_owned);
+    let bytes = match resp.status() {
+        304 => cached.filter(|entry| Some(&entry.etag) == etag.as_ref())
+            .ok_or_else(|| AssetError::bundle_invalid("资源包版本标识不匹配"))?.bytes,
+        200 => {
+            drop(cached);
+            read_bundle_bytes(resp.into_reader(), MAX_ENVELOPE)?
+        }
+        status => return Err(AssetError::bundle_invalid(format!("下载资源包响应异常: {status}"))),
+    };
+    let bundle = serde_json::from_slice(&bytes)
+        .map_err(|e| AssetError::bundle_invalid(format!("解析资源包信封失败: {e}")))?;
+    if let Some(etag) = etag.filter(|tag| !tag.is_empty() && bytes.capacity() <= CACHE_LIMIT) {
+        *cache.lock().unwrap_or_else(|p| p.into_inner()) = Some(CachedBundle { key, etag, bytes });
+    }
+    Ok(bundle)
+}
+
 /// `GET /agent-assets/<id>/revisions/<rev>/bundle`：下载某版本信封（契约 §8.5）。
 /// 内容较大，超时档 connect 5s / 总 60s。返回信封未复验——安装/预览前
 /// 调用方必须走 `bundle::parse_bundle` 复验指纹（契约 §3.3）。
 pub fn fetch_bundle(asset_id: &str, version: u64) -> Result<AssetBundle, AssetError> {
+    static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
+    static CACHE: Mutex<Option<CachedBundle>> = Mutex::new(None);
+    static PENDING: OnceLock<crate::sync::Flights<BundleKey, AssetBundle, AssetError>> = OnceLock::new();
     let (base, token) = require_config()?;
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout(Duration::from_secs(60))
-        .build();
-    let resp = agent
-        .get(&format!(
-            "{base}/agent-assets/{}/revisions/{version}/bundle",
-            urlencode(asset_id)
-        ))
-        .set("Authorization", &bearer(&token))
-        .call()
-        .map_err(|e| map_http_error("下载资源包", e))?;
-    resp.into_json::<AssetBundle>()
-        .map_err(|e| AssetError::bundle_invalid(format!("解析资源包信封失败: {e}")))
+    let url = format!("{base}/agent-assets/{}/revisions/{version}/bundle", urlencode(asset_id));
+    let key: BundleKey = (url.clone(), Sha256::digest(token.as_bytes()).into());
+    crate::sync::joined_read(PENDING.get_or_init(Mutex::default), key.clone(), || {
+        download_bundle(key, &CACHE, |etag| {
+            let agent = HTTP.get_or_init(|| ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(5))
+                .timeout(Duration::from_secs(60))
+                .build());
+            let mut request = agent.get(&url).set("Authorization", &bearer(&token));
+            if let Some(tag) = etag {
+                request = request.set("If-None-Match", tag);
+            }
+            request.call().map_err(|e| map_http_error("下载资源包", e))
+        })
+    })
 }
 
 /// 极简百分号编码（用于路径片段和查询值；UTF-8 字节逐个转义）。
@@ -543,6 +598,37 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_read_limit_includes_exact_boundary() {
+        assert_eq!(read_bundle_bytes(&b"1234"[..], 4).unwrap(), b"1234");
+        assert_eq!(read_bundle_bytes(&b"12345"[..], 4).unwrap_err().code, "PAYLOAD_TOO_LARGE");
+    }
+
+    #[test]
+    fn bundle_revalidates_only_matching_credentials_and_version() {
+        let key = ("url".to_owned(), [1; 32]);
+        let cache = Mutex::new(None);
+        let json = r#"{"manifest":{"schema_version":1,"tool":"codex","kind":"skill",
+            "native_format":"md","native_id":"x","display_name":"x","origin_scope":"user",
+            "entry_path":"x","files":[]},"contents":[],"manifest_sha256":"m","bundle_sha256":"b"}"#;
+        for status in [200, 304] {
+            let bundle = download_bundle(key.clone(), &cache, |tag| {
+                assert_eq!(tag.is_some(), status == 304);
+                let body = if status == 200 { json } else { "" };
+                Ok(format!("HTTP/1.1 {status} OK\r\nETag: test\r\n\r\n{body}")
+                    .parse::<ureq::Response>().unwrap())
+            }).unwrap();
+            assert_eq!(bundle.bundle_sha256, "b");
+        }
+        let other = ("url".to_owned(), [2; 32]);
+        let result = download_bundle(other, &cache, |tag| {
+            assert!(tag.is_none());
+            Ok(ureq::Response::new(304, "Not Modified", "").unwrap())
+        });
+        assert!(result.is_err());
+        assert!(cache.lock().unwrap().is_none());
+    }
 
     #[test]
     fn url_encoding_keeps_safe_chars() {

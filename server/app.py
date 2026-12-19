@@ -19,6 +19,7 @@ import re
 import sqlite3
 import threading
 import time
+import zlib
 
 if __name__ == "__main__":
     from bootstrap import prepare_dependencies
@@ -2040,6 +2041,17 @@ def list_agent_asset_revisions(asset_id):
     return jsonify({"items": items})
 
 
+def _gzip_asset_chunks(blob):
+    """读事务已关闭。分块压缩，避免同时保留整份压缩结果。"""
+    compressor = zlib.compressobj(level=1, wbits=31)
+    view = memoryview(blob)
+    for start in range(0, len(view), 64 * 1024):
+        chunk = compressor.compress(view[start:start + 64 * 1024])
+        if chunk:
+            yield chunk
+    yield compressor.flush()
+
+
 @app.get("/agent-assets/<asset_id>/revisions/<rev>/bundle")
 def get_agent_asset_bundle(asset_id, rev):
     """契约 §8.5：返回指定版本完整 AssetBundle 原信封（含内容）。"""
@@ -2053,17 +2065,41 @@ def get_agent_asset_bundle(asset_id, rev):
         version = int(rev)
     except (TypeError, ValueError):
         return _asset_validation_error("版本号必须是整数")
-    if version < 1:
-        return _asset_validation_error("版本号必须 ≥ 1")
-    blob = db.get_agent_asset_bundle(asset_id, version)
-    if blob is None:
+    if not 1 <= version <= (1 << 63) - 1:
+        return _asset_validation_error("版本号必须是有效正整数")
+    # 鉴权、版本存在性检查优先。双指纹描述清单与文件，JSON 键序可能不同，
+    # 因而使用弱 ETag。命中和 HEAD 都无需把完整信封读入 Python。
+    matches = request.if_none_match.contains_weak
+    if callable(getattr(db, "read_agent_asset_download", None)):
+        download = db.read_agent_asset_download(
+            asset_id, version, lambda tag: request.method != "HEAD" and not matches(tag)
+        )
+    else:
+        blob = db.get_agent_asset_bundle(asset_id, version)
+        download = (None, len(blob), blob) if blob is not None else None
+    if download is None:
         return _asset_error(
             "NOT_FOUND",
             404,
             "资源或版本不存在",
             {"asset_id": asset_id, "version": version},
         )
-    return Response(blob, mimetype="application/json")
+    tag, size, blob = download
+    if tag and matches(tag):
+        response = Response(status=304)
+    elif size >= 64 * 1024 and request.accept_encodings.best_match(["gzip", "identity"]) == "gzip":
+        chunks = iter(()) if request.method == "HEAD" else _gzip_asset_chunks(blob)
+        response = Response(chunks, mimetype="application/json")
+        response.headers["Content-Encoding"] = "gzip"
+    else:
+        response = Response(blob, mimetype="application/json")
+        response.content_length = size
+    if tag:
+        response.set_etag(tag, weak=True)
+    response.headers["Cache-Control"] = "private, no-cache"
+    response.vary.add("Authorization")
+    response.vary.add("Accept-Encoding")
+    return response
 
 
 # ===== 启动入口 =====

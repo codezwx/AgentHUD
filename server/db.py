@@ -2803,6 +2803,31 @@ def query_agent_asset_revisions(asset_id):
         conn.close()
 
 
+def read_agent_asset_download(asset_id, version, needs_body):
+    """在同一快照中核对版本并按需取信封，返回双指纹、长度和可选内容。"""
+    conn = get_conn()
+    try:
+        conn.execute("BEGIN")
+        row = conn.execute(
+            "SELECT manifest_sha256, bundle_sha256, length(bundle_blob) "
+            "FROM agent_asset_revisions WHERE asset_id = ? AND version = ?",
+            (asset_id, version),
+        ).fetchone()
+        if row is None:
+            return None
+        manifest_hash, content_hash, size = row
+        tag = f"{manifest_hash}-{content_hash}"
+        blob = None
+        if needs_body(tag):
+            blob = conn.execute(
+                "SELECT bundle_blob FROM agent_asset_revisions WHERE asset_id = ? AND version = ?",
+                (asset_id, version),
+            ).fetchone()[0]
+        return tag, size, blob
+    finally:
+        conn.close()
+
+
 def get_agent_asset_bundle(asset_id, version):
     """某版本完整 AssetBundle 信封（原 JSON 字节）；不存在返回 None。"""
     conn = get_conn()

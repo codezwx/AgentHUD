@@ -1839,13 +1839,13 @@ fn fetch_remote_usage_inner(
 }
 
 // 只共享尚未完成的读取。网络请求不持有表锁，不同时间范围可以并发。
-type Flights<K, V> = Mutex<HashMap<K, Arc<OnceLock<Result<V, String>>>>>;
+pub(crate) type Flights<K, V, E = String> = Mutex<HashMap<K, Arc<OnceLock<Result<V, E>>>>>;
 
-fn joined_read<K: Eq + std::hash::Hash + Clone, V: Clone>(
-    flights: &Flights<K, V>,
+pub(crate) fn joined_read<K: Eq + std::hash::Hash + Clone, V: Clone, E: Clone>(
+    flights: &Flights<K, V, E>,
     key: K,
-    fetch: impl FnOnce() -> Result<V, String>,
-) -> Result<V, String> {
+    fetch: impl FnOnce() -> Result<V, E>,
+) -> Result<V, E> {
     let slot = flights.lock().unwrap_or_else(|p| p.into_inner())
         .entry(key.clone()).or_default().clone();
     let _ = slot.get_or_init(fetch);
