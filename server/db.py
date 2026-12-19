@@ -2359,14 +2359,10 @@ def _read_agent_asset_idempotent_result(conn, device_id, client_request_id, now)
     删除资源后仍保留所有关联键至过期，包括其他设备内容去重命中的键。
     旧请求不得重建资源，也不能重放已失效的成功结果。
     """
-    conn.execute(
-        "DELETE FROM agent_asset_idempotency WHERE created_at < ?",
-        (now - AGENT_ASSET_IDEMPOTENCY_TTL_MS,),
-    )
     row = conn.execute(
         "SELECT result_json FROM agent_asset_idempotency "
-        "WHERE device_id = ? AND client_request_id = ?",
-        (device_id, client_request_id),
+        "WHERE device_id = ? AND client_request_id = ? AND created_at >= ?",
+        (device_id, client_request_id, now - AGENT_ASSET_IDEMPOTENCY_TTL_MS),
     ).fetchone()
     if row is None:
         return None
@@ -2377,12 +2373,7 @@ def _read_agent_asset_idempotent_result(conn, device_id, client_request_id, now)
             raise ValueError("幂等结果缺少有效 asset_id")
         asset_id.encode("utf-8")
     except (KeyError, TypeError, ValueError):
-        # 沿用损坏缓存按未命中处理的行为。
-        conn.execute(
-            "DELETE FROM agent_asset_idempotency "
-            "WHERE device_id = ? AND client_request_id = ?",
-            (device_id, client_request_id),
-        )
+        # 损坏记录按未命中处理，成功提交时由同键新结果覆盖。
         return None
     if conn.execute(
         "SELECT 1 FROM agent_assets WHERE asset_id = ?", (asset_id,)
@@ -2394,15 +2385,15 @@ def _read_agent_asset_idempotent_result(conn, device_id, client_request_id, now)
 
 def get_agent_asset_idempotent_result(device_id, client_request_id, now=None):
     """查 POST 幂等结果缓存（契约 §8.6），已删除的资源抛 AgentAssetNotFound。"""
-    with _db_lock:
-        conn = get_conn()
-        try:
-            with conn:
-                return _read_agent_asset_idempotent_result(
-                    conn, device_id, client_request_id, now_ms() if now is None else now
-                )
-        finally:
-            conn.close()
+    conn = get_conn()
+    try:
+        # 键和资源是否存在必须读取同一快照，写入前仍在写事务内复查。
+        conn.execute("BEGIN")
+        return _read_agent_asset_idempotent_result(
+            conn, device_id, client_request_id, now_ms() if now is None else now
+        )
+    finally:
+        conn.close()
 
 
 def insert_agent_asset(

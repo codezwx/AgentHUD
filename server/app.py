@@ -11,6 +11,7 @@ from contextlib import closing
 from itertools import islice
 import base64
 import hashlib
+import io
 import json
 import logging
 import math
@@ -1104,7 +1105,13 @@ def _purge_unattributed_snapshots(*, background=False):
 
 
 def _run_auto_cleanup():
-    # 两项清理独立，单次数据库异常不应终止每日任务。
+    # 各项清理独立，单次数据库异常不应终止每日任务。
+    try:
+        purge_keys = getattr(db, "purge_expired_agent_asset_idempotency", None)
+        if callable(purge_keys):
+            purge_keys()
+    except sqlite3.Error:
+        logging.exception("过期资产请求记录清理失败")
     try:
         _purge_unattributed_snapshots(background=True)
     except sqlite3.Error:
@@ -1573,43 +1580,6 @@ def _parse_asset_bundle(payload, limits):
             "bundle.contents 必须与 manifest.files 一一对应（数量一致）"
         )
 
-    decoded = []
-    for index, (item, meta) in enumerate(zip(contents, files)):
-        if not isinstance(item, dict):
-            return None, _asset_validation_error(
-                f"bundle.contents[{index}] 必须是对象"
-            )
-        path = meta["path"]
-        if item.get("path") != path:
-            return None, _asset_validation_error(
-                f"bundle.contents[{index}].path 与 manifest.files 不同序/不一致",
-                {"expected": path, "actual": item.get("path")},
-            )
-        encoded = item.get("content_base64")
-        if not isinstance(encoded, str):
-            return None, _asset_validation_error(
-                f"bundle.contents[{index}].content_base64 必须是字符串",
-                {"path": path},
-            )
-        try:
-            raw = base64.b64decode(encoded, validate=True)
-        except (TypeError, ValueError):
-            return None, _asset_validation_error(
-                f"bundle.contents[{index}].content_base64 不是合法 base64",
-                {"path": path},
-            )
-        size = meta["size"]
-        if len(raw) != size:
-            return None, _asset_validation_error(
-                "文件实际大小与清单 size 不一致",
-                {"path": path, "expected": size, "actual": len(raw)},
-            )
-        if hashlib.sha256(raw).hexdigest() != meta["sha256"]:
-            return None, _asset_validation_error(
-                "文件 sha256 复验失败", {"path": path}
-            )
-        decoded.append((path, raw))
-
     manifest_sha256 = bundle.get("manifest_sha256")
     bundle_sha256 = bundle.get("bundle_sha256")
     if (
@@ -1643,12 +1613,63 @@ def _parse_asset_bundle(payload, limits):
             {"expected": manifest_sha256, "actual": actual_manifest_sha256},
         )
 
-    # §3.3：按 path 升序逐条喂入 path 字节 + 0x00 + 原始内容字节
+    del canonical
     digest = hashlib.sha256()
-    for path, raw in decoded:
+    total_size = 0
+    for index, (item, meta) in enumerate(zip(contents, files)):
+        if not isinstance(item, dict):
+            return None, _asset_validation_error(
+                f"bundle.contents[{index}] 必须是对象"
+            )
+        path = meta["path"]
+        if item.get("path") != path:
+            return None, _asset_validation_error(
+                f"bundle.contents[{index}].path 与 manifest.files 不同序/不一致",
+                {"expected": path, "actual": item.get("path")},
+            )
+        encoded = item.get("content_base64")
+        if not isinstance(encoded, str):
+            return None, _asset_validation_error(
+                f"bundle.contents[{index}].content_base64 必须是字符串",
+                {"path": path},
+            )
+        size = meta["size"]
+        if len(encoded) != ((size + 2) // 3) * 4:
+            return None, _asset_validation_error(
+                "文件编码长度与清单 size 不一致", {"path": path, "expected": size}
+            )
+
+        # 已验证清单按路径升序。块宽为 4 的倍数，仅最后一块允许填充。
         digest.update(path.encode("utf-8"))
         digest.update(b"\x00")
-        digest.update(raw)
+        file_digest = hashlib.sha256()
+        actual = 0
+        chunk_size = 64 * 1024
+        try:
+            for start in range(0, len(encoded), chunk_size):
+                chunk = encoded[start:start + chunk_size]
+                if start + chunk_size < len(encoded) and "=" in chunk:
+                    raise ValueError("unexpected padding")
+                raw = base64.b64decode(chunk, validate=True)
+                actual += len(raw)
+                file_digest.update(raw)
+                digest.update(raw)
+        except (TypeError, ValueError):
+            return None, _asset_validation_error(
+                f"bundle.contents[{index}].content_base64 不是合法 base64",
+                {"path": path},
+            )
+        if actual != size:
+            return None, _asset_validation_error(
+                "文件实际大小与清单 size 不一致",
+                {"path": path, "expected": size, "actual": actual},
+            )
+        if file_digest.hexdigest() != meta["sha256"]:
+            return None, _asset_validation_error(
+                "文件 sha256 复验失败", {"path": path}
+            )
+        total_size += actual
+
     actual_bundle_sha256 = digest.hexdigest()
     if actual_bundle_sha256 != bundle_sha256:
         return None, _asset_validation_error(
@@ -1656,18 +1677,35 @@ def _parse_asset_bundle(payload, limits):
             {"expected": bundle_sha256, "actual": actual_bundle_sha256},
         )
 
+    # 按收到的键序生成紧凑信封，避免为整包同时创建 Unicode 和 UTF-8 副本。
+    blob = io.BytesIO()
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+    for part in encoder.iterencode(bundle):
+        blob.write(part.encode("utf-8"))
     return {
         "asset_meta": asset_meta,
         "revision_meta": {
             "manifest_sha256": manifest_sha256,
             "bundle_sha256": bundle_sha256,
-            "total_size": sum(len(raw) for _path, raw in decoded),
+            "total_size": total_size,
             "entry_count": len(files),
         },
-        # 原信封按收到的键序整体落库，下载时原样返回
-        "bundle_blob": json.dumps(
-            bundle, ensure_ascii=False, separators=(",", ":")
-        ).encode("utf-8"),    }, None
+        "bundle_blob": blob.getvalue(),
+    }, None
+
+
+def _check_asset_unicode(value):
+    """JSON 转义可能产生孤立代理项。跳过纯 ASCII 的大段 base64。"""
+    if isinstance(value, str):
+        if not value.isascii():
+            value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_asset_unicode(key)
+            _check_asset_unicode(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_asset_unicode(item)
 
 
 def _read_asset_json_body(limits):
@@ -1685,7 +1723,13 @@ def _read_asset_json_body(limits):
             f"请求体 {content_length} 超过上限 {max_bytes} 字节",
             {"size": content_length, "limit": max_bytes},
         )
-    raw = request.get_data(cache=True)
+    # 不依赖传输层是否提供长度，最多读到上限后的第一个字节。
+    raw = bytearray()
+    while len(raw) <= max_bytes:
+        chunk = request.stream.read(min(65536, max_bytes + 1 - len(raw)))
+        if not chunk:
+            break
+        raw.extend(chunk)
     if len(raw) > max_bytes:
         return None, _asset_error(
             "PAYLOAD_TOO_LARGE",
@@ -1694,13 +1738,13 @@ def _read_asset_json_body(limits):
             {"size": len(raw), "limit": max_bytes},
         )
     try:
+        escaped = b"\\u" in raw
         text = raw.decode("utf-8")
+        del raw
         payload = json.loads(text)
-        # json.loads 接受 `\ud800` 这类孤立代理项转义，后续 ensure_ascii=False
-        # 落库/复验时会抛 UnicodeEncodeError（Flask 层变成 HTML 500）。这里
-        # 先做一次 UTF-8 编码探测，统一折成 §4.2 的 VALIDATION_FAILED。
-        json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    except (UnicodeDecodeError, ValueError):
+        if escaped:
+            _check_asset_unicode(payload)
+    except (ValueError, RecursionError):
         return None, _asset_validation_error(
             "请求体必须是合法 UTF-8 JSON（字符串不得包含非法 Unicode）"
         )
@@ -1789,6 +1833,7 @@ def create_agent_asset():
         if cached is not None:
             return jsonify(cached)
         context, err = _parse_asset_bundle(payload, limits)
+        del payload
         if err:
             return err
         result = db.insert_agent_asset(
@@ -1845,6 +1890,7 @@ def update_agent_asset(asset_id):
         return _asset_validation_error("expected_version 必须是正整数")
 
     context, err = _parse_asset_bundle(payload, limits)
+    del payload
     if err:
         return err
 
