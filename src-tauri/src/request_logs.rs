@@ -559,7 +559,7 @@ fn select_list(conn: &Connection, source: &str) -> String {
          COALESCE(input_tokens,0), COALESCE(output_tokens,0), \
          COALESCE(cache_read_input_tokens,0), COALESCE(cache_creation_input_tokens,0), \
          COALESCE(reasoning_tokens,0), COALESCE(computed_total_tokens,0), \
-         {session}, {project}, {duration}, {ttft}, {first_token}, {completed}, {status}, {raw_first_token}, {row_key}, \
+         {session}, {project}, {duration}, {ttft}, {first_token}, {completed}, {status}, {raw_first_token}, {row_key} AS log_row_id, \
          {error_code}, {retry_count}, {timing_estimated}, {service_tier}"
     )
 }
@@ -692,9 +692,14 @@ fn normalize_status(status: Option<&str>) -> Option<String> {
     }
 }
 
-/// 时间区间 + 可选模型筛选的 WHERE（`?3` 传 NULL 表示不筛模型）
-const WHERE_LOG: &str =
-    "WHERE started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR model_id = ?3)";
+/// 使用直接等值条件，让 SQLite 能利用模型索引。未选模型时保留参数位置。
+fn log_filter(model: Option<&str>) -> &'static str {
+    if model.is_some() {
+        "WHERE started_at >= ?1 AND started_at < ?2 AND model_id = ?3"
+    } else {
+        "WHERE started_at >= ?1 AND started_at < ?2 AND ?3 IS NULL"
+    }
+}
 
 /// 缓存命中率的分母口径：`separate` 源（claude / kimi）的 input_tokens **不含**
 /// 缓存读（缓存读写单独成列），分母 = 输入 + 缓存读 + 缓存写；其余 `included`
@@ -1132,9 +1137,7 @@ fn merge_remote_usage(
     }
 }
 
-/// 单来源全范围聚合（与分页查询同一 WHERE）：一条聚合 SQL 出请求数与各项
-/// token 和，另一条按 model_id 分组出成本折算输入（两条 SQL 结果合并为
-/// SourceTotals；请求数为 0 时不必再发分组查询）。
+/// 同一次分组读取请求数、各项 token 与逐行计费权重，避免重新扫描整个时间范围。
 fn query_source_totals(
     conn: &Connection,
     source: &str,
@@ -1148,33 +1151,7 @@ fn query_source_totals(
     let cache_read_expr = &tokens.cache_read;
     let cache_write_expr = &tokens.cache_write;
     let total_expr = &tokens.total;
-    let mut totals = conn.query_row(
-        &format!(
-            "SELECT COUNT(*), \
-                    COALESCE(SUM({input_expr}),0), COALESCE(SUM({output_expr}),0), \
-                    COALESCE(SUM({cache_read_expr}),0), \
-                    COALESCE(SUM({cache_write_expr}),0), \
-                    COALESCE(SUM(reasoning_tokens),0), \
-                    COALESCE(SUM({total_expr}),0) \
-             FROM model_usage {WHERE_LOG}"
-        ),
-        params![from_ms, to_ms, model],
-        |row| {
-            Ok(SourceTotals {
-                requests: row.get(0)?,
-                input_tokens: row.get(1)?,
-                output_tokens: row.get(2)?,
-                cache_read_tokens: row.get(3)?,
-                cache_write_tokens: row.get(4)?,
-                // 5 = reasoning_tokens（汇总契约不展示，跳过读取）
-                total_tokens: row.get(6)?,
-                by_model: Vec::new(),
-            })
-        },
-    )?;
-    if totals.requests == 0 {
-        return Ok(totals);
-    }
+    let filter = log_filter(model);
     let mut stmt = conn.prepare(&format!(
         "SELECT COALESCE(model_id,''), COALESCE(SUM({input_expr}),0), \
                 COALESCE(SUM({output_expr}),0), COALESCE(SUM({cache_read_expr}),0), \
@@ -1182,32 +1159,40 @@ fn query_source_totals(
                 COALESCE(SUM({billed_non_cache_input}),0), \
                 COALESCE(SUM({billed_cache_read}),0), \
                 COALESCE(SUM({billed_cache_write}),0), \
-                COALESCE(SUM({billed_output}),0) \
-         FROM model_usage {WHERE_LOG} GROUP BY model_id",
+                COALESCE(SUM({billed_output}),0), COUNT(*) \
+         FROM model_usage {filter} GROUP BY model_id",
         billed_non_cache_input = &tokens.billed_non_cache_input,
         billed_cache_read = &tokens.billed_cache_read,
         billed_cache_write = &tokens.billed_cache_write,
         billed_output = &tokens.billed_output,
     ))?;
-    let groups = stmt
-        .query_map(params![from_ms, to_ms, model], |row| {
-            Ok(ModelTokens {
-                model_id: row.get(0)?,
-                input_tokens: row.get(1)?,
-                output_tokens: row.get(2)?,
-                cache_read_tokens: row.get(3)?,
-                total_tokens: row.get(4)?,
-                cache_write_tokens: row.get(5)?,
-                billing: Some(BillingWeights {
-                    non_cache_input: row.get(6)?,
-                    cache_read: row.get(7)?,
-                    cache_write: row.get(8)?,
-                    output: row.get(9)?,
-                }),
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    totals.by_model = groups;
+    let mut totals = SourceTotals::default();
+    let mut rows = stmt.query(params![from_ms, to_ms, model])?;
+    // 与 SQLite SUM 的溢出行为一致，不能把非法账本静默折成负数。
+    let add = |a: i64, b: i64| a.checked_add(b).ok_or(rusqlite::Error::IntegralValueOutOfRange(0, b));
+    while let Some(row) = rows.next()? {
+        let group = ModelTokens {
+            model_id: row.get(0)?,
+            input_tokens: row.get(1)?,
+            output_tokens: row.get(2)?,
+            cache_read_tokens: row.get(3)?,
+            total_tokens: row.get(4)?,
+            cache_write_tokens: row.get(5)?,
+            billing: Some(BillingWeights {
+                non_cache_input: row.get(6)?,
+                cache_read: row.get(7)?,
+                cache_write: row.get(8)?,
+                output: row.get(9)?,
+            }),
+        };
+        totals.requests = add(totals.requests, row.get(10)?)?;
+        totals.input_tokens = add(totals.input_tokens, group.input_tokens)?;
+        totals.output_tokens = add(totals.output_tokens, group.output_tokens)?;
+        totals.cache_read_tokens = add(totals.cache_read_tokens, group.cache_read_tokens)?;
+        totals.cache_write_tokens = add(totals.cache_write_tokens, group.cache_write_tokens)?;
+        totals.total_tokens = add(totals.total_tokens, group.total_tokens)?;
+        totals.by_model.push(group);
+    }
     Ok(totals)
 }
 
@@ -4239,10 +4224,14 @@ pub(crate) fn query_source(
     model: Option<&str>,
     limit: i64,
 ) -> Result<(SourceTotals, Vec<RequestLogRow>), String> {
-    let Some(conn) = open_source(source)? else {
+    let Some(mut conn) = open_source_read_only(source)? else {
         return Ok((SourceTotals::default(), Vec::new()));
     };
-    query_source_at(&conn, source, from_ms, to_ms, model, limit)
+    // 后台导入可能与翻页并发，明细和汇总必须使用同一份本机快照。
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let result = query_source_at(&tx, source, from_ms, to_ms, model, limit)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(result)
 }
 
 pub(crate) fn query_source_at(
@@ -4273,9 +4262,11 @@ pub(crate) fn visit_log_rows(
     limit: i64,
     mut visit: impl FnMut(RequestLogRow),
 ) -> Result<(), String> {
+    // 分页前缀与跨来源归并都按行键字符串倒序；全量会话读取无需额外排序。
+    let tie = if limit < 0 { "" } else { ", CAST(log_row_id AS TEXT) COLLATE BINARY DESC" };
     let sql = format!(
-        "SELECT {} FROM model_usage {WHERE_LOG} ORDER BY started_at DESC LIMIT ?4",
-        select_list(conn, source)
+        "SELECT {} FROM model_usage {} ORDER BY started_at DESC{tie} LIMIT ?4",
+        select_list(conn, source), log_filter(model)
     );
     let mut stmt = conn
         .prepare(&sql)
@@ -4297,7 +4288,7 @@ fn query_source_models(
     from_ms: i64,
     to_ms: i64,
 ) -> Result<Vec<RequestLogModelCount>, String> {
-    let Some(conn) = open_source(source)? else {
+    let Some(conn) = open_source_read_only(source)? else {
         return Ok(Vec::new());
     };
     query_source_models_at(&conn, from_ms, to_ms)
@@ -4315,7 +4306,7 @@ fn query_source_models_at(
             // 失败时为空串；其它来源本就没有空名行，过滤是 no-op，行为不变）
             "SELECT COALESCE(model_id,''), COUNT(*) FROM model_usage \
              WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(model_id,'') != '' \
-             GROUP BY model_id ORDER BY 2 DESC",
+             GROUP BY model_id",
         )
         .map_err(|e| format!("准备模型清单查询失败: {e}"))?;
     let rows = stmt
@@ -4706,14 +4697,29 @@ where
 /// 合并后的请求日志排序：时间倒序；同毫秒先按 device（None = 本机恒在前，
 /// 远端行按设备 id 稳定序），再按来源名稳定序，最后按行键（row_key）定序，
 /// 保证同源同设备同毫秒的并发记录在两次查询间顺序确定。
-fn sort_merged_rows(merged: &mut [RequestLogRow]) {
-    merged.sort_by(|a, b| {
-        b.started_at
-            .cmp(&a.started_at)
-            .then_with(|| a.device.cmp(&b.device))
-            .then_with(|| a.source.cmp(&b.source))
-            .then_with(|| b.row_key.cmp(&a.row_key))
-    });
+fn log_order(a: &RequestLogRow, b: &RequestLogRow) -> std::cmp::Ordering {
+    b.started_at
+        .cmp(&a.started_at)
+        .then_with(|| a.device.cmp(&b.device))
+        .then_with(|| a.source.cmp(&b.source))
+        .then_with(|| b.row_key.cmp(&a.row_key))
+}
+
+/// 各来源只提供截至当前页的前缀。定位全局页边界后，仅排序本页行。
+fn log_page(mut rows: Vec<RequestLogRow>, skip: usize, size: usize) -> Vec<RequestLogRow> {
+    if skip >= rows.len() || size == 0 {
+        return Vec::new();
+    }
+    if skip > 0 {
+        rows.select_nth_unstable_by(skip, log_order);
+    }
+    let tail = &mut rows[skip..];
+    if size < tail.len() {
+        tail.select_nth_unstable_by(size, log_order);
+    }
+    let mut page: Vec<_> = rows.into_iter().skip(skip).take(size).collect();
+    page.sort_unstable_by(log_order);
+    page
 }
 
 /// 请求日志分页的同步实现：本地来源合并后按时间倒序；scope = "all" 时
@@ -4754,7 +4760,7 @@ fn collect_request_logs(
         .saturating_mul(page_size)
         .min(MAX_FETCH_ROWS);
 
-    let (totals, mut merged, failed_sources) = std::thread::scope(|threads| {
+    let (totals, merged, failed_sources) = std::thread::scope(|threads| {
         // Start HTTP before SQLite work. A single remote device has no local lane.
         let pending = (all_devices && device_id.is_none()).then(|| {
             threads.spawn(|| fetch_remote_lane(&sources, from_ms, to_ms, model, limit, None))
@@ -4775,17 +4781,8 @@ fn collect_request_logs(
     });
     let total: i64 = totals.iter().map(|(_, item)| item.requests).sum();
 
-    // 时间倒序；同毫秒先按 device（None = 本机恒在前，远端行按设备 id 稳定序），
-    // 再按来源名稳定序，最后按行键（row_key）定序，保证同源同设备同毫秒的并发记录
-    // 在两次查询间顺序确定
-    sort_merged_rows(&mut merged);
-
     let skip = usize::try_from(page.saturating_mul(page_size)).unwrap_or(usize::MAX);
-    let mut rows: Vec<RequestLogRow> = merged
-        .into_iter()
-        .skip(skip)
-        .take(page_size as usize)
-        .collect();
+    let mut rows = log_page(merged, skip, page_size as usize);
 
     // 花费：当前页逐行、汇总按模型分组，都走 cost_for 口径（无价格模型按 0）；
     // 人民币 = 美元 × 当前汇率。远端行用同一份本机价格表折算（远端汇总的
@@ -4847,13 +4844,24 @@ pub fn collect_request_log_models(
             }
         }
     }
+    Ok(top_log_models(counts))
+}
+
+fn top_log_models(counts: BTreeMap<String, i64>) -> Vec<RequestLogModelCount> {
     let mut merged: Vec<RequestLogModelCount> = counts
         .into_iter()
         .map(|(model_id, count)| RequestLogModelCount { model_id, count })
         .collect();
-    merged.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.model_id.cmp(&b.model_id)));
-    merged.truncate(MAX_MODEL_OPTIONS);
-    Ok(merged)
+    // 先跨来源合并再取前 100 项，避免逐库排序和提前截断造成漏项。
+    let order = |a: &RequestLogModelCount, b: &RequestLogModelCount| {
+        b.count.cmp(&a.count).then_with(|| a.model_id.cmp(&b.model_id))
+    };
+    if merged.len() > MAX_MODEL_OPTIONS {
+        merged.select_nth_unstable_by(MAX_MODEL_OPTIONS, order);
+        merged.truncate(MAX_MODEL_OPTIONS);
+    }
+    merged.sort_unstable_by(order);
+    merged
 }
 
 fn task_request_row_id(source: &str, row_key: &str) -> Option<i64> {
@@ -5605,10 +5613,56 @@ mod tests {
         assert_eq!(row.ttft_ms, Some(700.0));
     }
 
-    /// 单来源聚合：一条聚合 SQL（计数 + token 和）+ 一条按模型分组 SQL 合并；
+    #[test]
+    fn log_paging_matches_full_order_and_keeps_totals_at_tied_cutoffs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage (
+                id INTEGER PRIMARY KEY, started_at INTEGER, model_id TEXT, provider_id TEXT,
+                input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER,
+                cache_creation_input_tokens INTEGER, reasoning_tokens INTEGER, computed_total_tokens INTEGER);
+             WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<137)
+             INSERT INTO model_usage SELECT n, 100+n/30, CASE WHEN n%4=0 THEN 'b' ELSE 'a' END,
+                'p', 2, 3, 0, 0, 0, 5 FROM ids;"
+        ).unwrap();
+        let mut all = Vec::new();
+        for source in ["codex", "claude"] {
+            let (totals, rows) = query_source_at(&conn, source, 100, 105, Some("a"), -1).unwrap();
+            assert_eq!((totals.requests, totals.total_tokens), (103, 515));
+            all.extend(rows);
+        }
+        all.sort_by(log_order);
+        for skip in [0, 20, 80, 180, 200, 220] {
+            let mut merged = Vec::new();
+            for source in ["codex", "claude"] {
+                let (totals, rows) = query_source_at(
+                    &conn, source, 100, 105, Some("a"), (skip + 20) as i64,
+                ).unwrap();
+                assert_eq!(totals.requests, 103);
+                merged.extend(rows);
+            }
+            let page = log_page(merged, skip, 20);
+            let keys = |row: &RequestLogRow| row.row_key.clone();
+            assert_eq!(page.iter().map(keys).collect::<Vec<_>>(),
+                all.iter().skip(skip).take(20).map(keys).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn log_model_cutoff_preserves_counts_and_lexical_ties() {
+        let mut counts: BTreeMap<_, _> = (0..150).map(|i| (format!("m{i:03}"), 1)).collect();
+        *counts.get_mut("m149").unwrap() += 2;
+        let models = top_log_models(counts);
+        assert_eq!(models.len(), MAX_MODEL_OPTIONS);
+        assert_eq!(models[0].model_id, "m149");
+        assert_eq!(models[0].count, 3);
+        assert_eq!(models[99].model_id, "m098");
+    }
+
+    /// 单来源一次分组，同时产出完整统计与逐模型计费权重；
     /// 模型筛选条件同样生效；无行时请求数为 0 且不报错。
     #[test]
-    fn query_source_totals_merges_two_sqls() {
+    fn query_source_totals_from_model_groups() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE model_usage (
@@ -6238,8 +6292,8 @@ mod tests {
             make("codex|dev-a|1"),
             make("codex|dev-a|3"),
         ];
-        sort_merged_rows(&mut first);
-        sort_merged_rows(&mut second);
+        first = log_page(first, 0, 3);
+        second = log_page(second, 0, 3);
 
         let keys_first: Vec<&str> = first.iter().map(|r| r.row_key.as_str()).collect();
         let keys_second: Vec<&str> = second.iter().map(|r| r.row_key.as_str()).collect();
