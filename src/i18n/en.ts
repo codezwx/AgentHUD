@@ -2094,6 +2094,8 @@ export const en: typeof zh = {
     "dashboard.sync.fieldPing": "Reachability",
     "dashboard.sync.fieldLastSync": "Last sync",
     "dashboard.sync.fieldPending": "Pending upload",
+    "dashboard.sync.pendingUnknown": "Unavailable",
+    "dashboard.sync.connectionChanged": "The sync connection changed. Refresh before trying again.",
     "dashboard.sync.pendingCount": "{count} records",
     "dashboard.sync.pingOk": "OK",
     "dashboard.sync.pingUnreachable": "Unreachable",

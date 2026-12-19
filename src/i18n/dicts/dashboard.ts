@@ -477,6 +477,8 @@ export const dashboard = {
   "dashboard.sync.fieldPing": "连通状态",
   "dashboard.sync.fieldLastSync": "上次同步",
   "dashboard.sync.fieldPending": "待上传",
+  "dashboard.sync.pendingUnknown": "暂不可用",
+  "dashboard.sync.connectionChanged": "同步连接已变更，请刷新后重试。",
   "dashboard.sync.pendingCount": "{count} 条",
   "dashboard.sync.pingOk": "正常",
   "dashboard.sync.pingUnreachable": "不可达",

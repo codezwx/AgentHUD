@@ -6,14 +6,14 @@
  *    上次同步 / 待上传）+ 模式行（manual/auto 即改即存 + auto 间隔 blur
  *    提交）+ 操作行（立即同步 / 暂停开启 / 断开连接）；
  * ② 服务端设备表——master token 解锁管理操作（改名 / 合并 / 删数据），
- *    数据源是 listRemoteDevices 的原始结果（不过滤零记录设备，与筛选下拉的
+ *    复用清理状态里的完整清单，失败时回退 listRemoteDevices（不过滤零记录设备，与筛选下拉的
  *    selectableRemoteDevices 口径不同）；
  * ③ 服务端数据管理——自动清理配置 + 三个危险清理（全部走确认弹层）。
  *
  * 数据获取：本页自己管理（不走 syncConfig.ts 的模块缓存，刷新即重读）；
  * 配置 / 设备 / 清理状态 / 连通探测各自独立容错，一个失败不拖垮整页；
  * refreshAll 带请求序号守卫（loadReqId，照 ReportPanel 先例），旧请求的
- * 响应不覆盖新请求。对齐总览页不做自动轮询，刷新按钮拉全量。
+ * 响应不覆盖新请求。切回窗口只补读本机状态，远端由刷新按钮拉取。
  * 配置读失败时可重试，确认损坏时可在页面归档后重新连接。
  *
  * SyncConfig 写回铁律（照 SyncPanel.tsx 改名回写的事故注释先例）：改任何
@@ -22,7 +22,7 @@
  * last_sync_at 与各来源上传游标，全量写回会把游标回退造成一批记录重复上传
  * （Rust 侧 upload_incremental 结尾另有落盘竞态防护，两端双保险）。
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type TFn } from "../i18n";
 import { AlertBanner } from "../layout";
 import { DropdownMenu } from "../DropdownMenu";
@@ -100,6 +100,36 @@ export function isCurrentConfigRead(
   );
 }
 
+/** 两个服务端接口都调用 db.list_devices，空数组也是有效的管理清单。 */
+export async function readSyncManagement(
+  current: () => boolean,
+  readStatus = getCleanupStatus,
+  readDevices = listRemoteDevices,
+) {
+  let status: CleanupStatus | null = null;
+  let cleanupError: string | null = null;
+  try {
+    status = await readStatus();
+  } catch (e) {
+    cleanupError = String(e);
+  }
+  if (!current()) return null;
+  if (Array.isArray(status?.devices)) {
+    return { status, cleanupError, devices: status.devices, devicesError: null };
+  }
+  // 兼容未提供清单的旧服务端；清理状态失败时仍允许独立管理设备。
+  try {
+    const devices = await readDevices();
+    return current() ? { status, cleanupError, devices, devicesError: null } : null;
+  } catch (e) {
+    return current() ? { status, cleanupError, devices: null, devicesError: String(e) } : null;
+  }
+}
+
+function sameConnection(a: SyncConfig, b: SyncConfig) {
+  return a.server_url === b.server_url && a.device_token === b.device_token && a.device_id === b.device_id;
+}
+
 export function SyncPage() {
   const { t } = useI18n();
 
@@ -111,7 +141,9 @@ export function SyncPage() {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [pending, setPending] = useState(0);
+  const [pending, setPending] = useState<number | null>(null);
+  const [pendingError, setPendingError] = useState<string | null>(null);
+  const lastLocalRead = useRef(0);
   const [ping, setPing] = useState<SyncPingResult | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
   const [devicesError, setDevicesError] = useState<string | null>(null);
@@ -169,46 +201,51 @@ export function SyncPage() {
     flashTimer.current = window.setTimeout(() => setFlash(null), ms);
   }
 
-  /** 注册后的附属数据并行拉取（pending / 连通 / 设备 / 清理状态），
-   *  各自独立容错：单块失败只落对应 error，不拖垮整页；每个写入点都带
-   *  请求序号检查（调用前提：已有 device_token） */
+  function clearConnectionView() {
+    setDevices(null);
+    setDevicesError(null);
+    setPending(null);
+    setPendingError(null);
+    setPing(null);
+    setCleanupStatus(null);
+    setCleanupError(null);
+    setConfirm(null);
+    setRenameTarget(null);
+    setMergeSource(null);
+    setMasterInput("");
+    setShowMaster(false);
+    setDaysDraft(30);
+  }
+
+  // 待上传统计失败不能显示为已全部上传。
+  async function readPending(current: () => boolean) {
+    try {
+      const count = await pendingUploadCount();
+      if (!current()) return;
+      setPending(count);
+      setPendingError(null);
+    } catch (e) {
+      if (!current()) return;
+      setPending(null);
+      setPendingError(String(e));
+    }
+  }
+
   async function fetchAttached(reqId: number) {
-    pendingUploadCount()
-      .then((n) => {
-        if (reqId === loadReqId.current) setPending(n);
-      })
-      .catch(() => {
-        if (reqId === loadReqId.current) setPending(0);
-      });
-    pingSyncServer()
-      .then((r) => {
-        if (reqId === loadReqId.current) setPing(r);
-      })
-      .catch((e) => {
-        if (reqId === loadReqId.current)
-          setPing({ status: "error", detail: String(e) });
-      });
-    try {
-      const list = await listRemoteDevices();
-      if (reqId !== loadReqId.current) return;
-      setDevices(list);
-      setDevicesError(null);
-    } catch (e) {
-      if (reqId !== loadReqId.current) return;
-      setDevices(null);
-      setDevicesError(String(e));
-    }
-    try {
-      const st = await getCleanupStatus();
-      if (reqId !== loadReqId.current) return;
-      setCleanupStatus(st);
-      setDaysDraft(st.auto_config.auto_days || 30);
-      setCleanupError(null);
-    } catch (e) {
-      if (reqId !== loadReqId.current) return;
-      setCleanupStatus(null);
-      setCleanupError(String(e));
-    }
+    const current = () => reqId === loadReqId.current;
+    lastLocalRead.current = Date.now();
+    void readPending(current);
+    void pingSyncServer().then(
+      result => { if (current()) setPing(result); },
+      error => { if (current()) setPing({ status: "error", detail: String(error) }); },
+    );
+    const result = await readSyncManagement(current);
+    if (!current() || !result) return;
+    setDevices(result.devices);
+    setDevicesError(result.devicesError);
+    setCleanupStatus(result.status);
+    setCleanupError(result.cleanupError);
+    if (result.status) setDaysDraft(result.status.auto_config.auto_days || 30);
   }
 
   /** 全量刷新：配置重读（不走 syncConfig.ts 缓存）→ 注册则并行拉附属数据。
@@ -235,6 +272,7 @@ export function SyncPage() {
       ) {
         return;
       }
+      if (config && !sameConnection(config, cfg)) clearConnectionView();
       setConfig(cfg);
       setConfigError(null);
       setModeDraft(cfg.mode);
@@ -242,13 +280,7 @@ export function SyncPage() {
       if (cfg.device_token) {
         await fetchAttached(reqId);
       } else {
-        // 未注册 / 已断开：远端数据全部清空，避免残留上一连接的设备表
-        setPending(0);
-        setPing(null);
-        setDevices(null);
-        setDevicesError(null);
-        setCleanupStatus(null);
-        setCleanupError(null);
+        clearConnectionView();
       }
     } catch (e) {
       if (
@@ -264,6 +296,7 @@ export function SyncPage() {
       const corrupt = e instanceof SyncConfigCorruptError;
       if (corrupt) {
         setConfig(null);
+        clearConnectionView();
         // 配置坏档不能被共享缓存/设备清单继续当作有效身份使用。
         clearSyncConfigCache();
         clearRemoteDevicesCache();
@@ -292,20 +325,10 @@ export function SyncPage() {
       configWriteVersion.current += 1;
       setConfig(null);
       setConfigError(null);
-      setDevices(null);
-      setDevicesError(null);
-      setPending(0);
-      setPing(null);
-      setCleanupStatus(null);
-      setCleanupError(null);
+      clearConnectionView();
       setActionError(null);
       setFlash(null);
       window.clearTimeout(flashTimer.current);
-      setConfirm(null);
-      setRenameTarget(null);
-      setMergeSource(null);
-      setMasterInput("");
-      setShowMaster(false);
       setRegForm({ server_url: "", master_token: "", device_name: "" });
       setLoading(true);
       setRefreshing(false);
@@ -318,6 +341,7 @@ export function SyncPage() {
       }, 0);
     });
     return () => {
+      loadReqId.current++;
       unsubscribe();
       window.clearTimeout(flashTimer.current);
       if (configNotifyTimer.current != null) {
@@ -327,6 +351,57 @@ export function SyncPage() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 自动同步发生在后台。窗口恢复时仅补读本地进度，焦点和可见事件共用冷却时间。
+  useEffect(() => {
+    if (!config?.device_token || !config.enabled || config.mode !== "auto" ||
+        refreshing || syncing || busy || configError) return;
+    let disposed = false;
+    let reading = false;
+    const resume = async () => {
+      const elapsed = Date.now() - lastLocalRead.current;
+      if (disposed || document.hidden || reading || (elapsed >= 0 && elapsed < 30_000)) return;
+      const reqId = loadReqId.current;
+      const version = configWriteVersion.current;
+      const current = () => !disposed && isCurrentConfigRead(
+        reqId, loadReqId.current, version, configWriteVersion.current
+      );
+      reading = true;
+      lastLocalRead.current = Date.now();
+      try {
+        const latest = await getSyncConfig();
+        if (!current()) return;
+        if (!sameConnection(config, latest)) {
+          clearConnectionView();
+          setConfig(null);
+          setLoading(true);
+          void refreshAllRef.current();
+          return;
+        }
+        // 不重置正在编辑的模式、间隔及清理天数。
+        await readPending(current);
+        if (current()) setConfig(latest);
+      } catch (e) {
+        if (!current()) return;
+        if (e instanceof SyncConfigCorruptError) {
+          clearConnectionView();
+          setConfig(null);
+          clearSyncConfigCache();
+          clearRemoteDevicesCache();
+        }
+        setConfigError({ message: String(e), corrupt: e instanceof SyncConfigCorruptError });
+      } finally {
+        reading = false;
+      }
+    };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [config, refreshing, syncing, busy, configError]);
 
   async function handleRecoverConfig() {
     setBusy(true);
@@ -356,10 +431,15 @@ export function SyncPage() {
       | Partial<SyncConfig>
       | ((latest: SyncConfig) => Partial<SyncConfig>)
   ) {
+    const version = configWriteVersion.current;
     const latest = await getSyncConfig();
+    if (version !== configWriteVersion.current || !config || !sameConnection(config, latest)) {
+      throw new Error(t("dashboard.sync.connectionChanged"));
+    }
     const changes = typeof patch === "function" ? patch(latest) : patch;
     const next = { ...latest, ...changes };
     await setSyncConfig(next);
+    if (version !== configWriteVersion.current) throw new Error(t("dashboard.sync.connectionChanged"));
     // 写入成功即令在途旧读取失效；失败路径不触发，保留原有效缓存。
     invalidateConfigReads();
     setConfig(next);
@@ -462,9 +542,9 @@ export function SyncPage() {
       const res = await renameDevice(masterInput.trim(), deviceId, newName);
       if (res.updated === 0) {
         // 设备已被他人删除：提示并刷新，不留悬空弹层
-        setActionError(t("sync.deviceMissing"));
         setRenameTarget(null);
         await refreshAll();
+        setActionError(t("sync.deviceMissing"));
         return;
       }
       // 改的是本机设备名时回写 sync.json 保持一致（避免下次同步注册成新
@@ -553,11 +633,16 @@ export function SyncPage() {
     }
     setBusy(true);
     setActionError(null);
+    const reqId = loadReqId.current;
     try {
-      await setAutoCleanup(masterInput.trim(), enabled, days);
-      setCleanupStatus(await getCleanupStatus());
+      const autoConfig = await setAutoCleanup(masterInput.trim(), enabled, days);
+      if (reqId !== loadReqId.current) return;
+      setCleanupStatus(previous => previous && { ...previous, auto_config: autoConfig });
+      setDaysDraft(autoConfig.auto_days || 30);
       showFlash(t("dashboard.sync.autoCleanupSaved"), 1500);
     } catch (e) {
+      if (reqId !== loadReqId.current) return;
+      setDaysDraft(cleanupStatus?.auto_config.auto_days || 30);
       setActionError(String(e));
     } finally {
       setBusy(false);
@@ -568,19 +653,18 @@ export function SyncPage() {
   const registered = config != null && config.device_token.length > 0;
   const paused = config != null && !config.enabled;
   /** 本机置顶，其余按注册时间升序（与服务端返回顺序一致） */
-  const sortedDevices =
+  const sortedDevices = useMemo(() =>
     devices == null
       ? null
       : [
           ...devices.filter((d) => d.device_id === config?.device_id),
           ...devices.filter((d) => d.device_id !== config?.device_id),
-        ];
-  const totalRecords = cleanupStatus?.total_records ?? 0;
+        ], [devices, config?.device_id]);
   const devicesSub =
-    sortedDevices != null
+    sortedDevices != null && cleanupStatus != null
       ? t("dashboard.sync.devicesSub", {
           count: sortedDevices.length,
-          records: totalRecords,
+          records: cleanupStatus.total_records,
         })
       : undefined;
 
@@ -624,7 +708,7 @@ export function SyncPage() {
             type="button"
             className="db-btn"
             onClick={() => void refreshAll()}
-            disabled={refreshing || (busy && confirm?.kind === "recover")}
+            disabled={refreshing || busy || syncing || registering}
           >
             <RefreshIcon
               className={`h-3.5 w-3.5 ${refreshing ? "db-spin" : ""}`}
@@ -817,8 +901,9 @@ export function SyncPage() {
                 <span className="db-sync-grid__label">
                   {t("dashboard.sync.fieldPending")}
                 </span>
-                <span className="db-sync-grid__value num">
-                  {t("dashboard.sync.pendingCount", { count: pending })}
+                <span className="db-sync-grid__value num" title={pendingError ?? undefined}>
+                  {pendingError ? t("dashboard.sync.pendingUnknown") : pending == null ? "…" :
+                    t("dashboard.sync.pendingCount", { count: pending })}
                 </span>
               </div>
             </div>
@@ -993,7 +1078,7 @@ export function SyncPage() {
                                 type="button"
                                 className="db-linkbtn"
                                 onClick={() => setRenameTarget(d)}
-                                disabled={!masterReady || busy}
+                                disabled={!masterReady || busy || refreshing || syncing}
                                 title={opsTitle ?? t("dashboard.sync.rename")}
                               >
                                 {t("dashboard.sync.rename")}
@@ -1040,7 +1125,7 @@ export function SyncPage() {
                                   type="button"
                                   className="db-linkbtn"
                                   onClick={() => setMergeSource(d)}
-                                  disabled={!masterReady || busy}
+                                  disabled={!masterReady || busy || refreshing || syncing}
                                   title={
                                     opsTitle ?? t("dashboard.sync.mergeHint")
                                   }
@@ -1053,7 +1138,7 @@ export function SyncPage() {
                                   onClick={() =>
                                     setConfirm({ kind: "device", device: d })
                                   }
-                                  disabled={!masterReady || busy}
+                                  disabled={!masterReady || busy || refreshing || syncing}
                                   title={
                                     opsTitle ??
                                     t("dashboard.sync.deleteDataHint")
@@ -1126,7 +1211,7 @@ export function SyncPage() {
                         Math.max(1, daysDraft)
                       )
                     }
-                    disabled={!masterReady || busy}
+                    disabled={!masterReady || busy || refreshing || syncing}
                     title={
                       masterReady
                         ? undefined
@@ -1155,7 +1240,7 @@ export function SyncPage() {
                           );
                         }
                       }}
-                      disabled={!masterReady || busy}
+                      disabled={!masterReady || busy || refreshing || syncing}
                       className="num"
                     />
                   </label>
@@ -1173,7 +1258,7 @@ export function SyncPage() {
                       type="button"
                       className="db-btn"
                       onClick={() => setConfirm({ kind: "before" })}
-                      disabled={!masterReady || busy}
+                      disabled={!masterReady || busy || refreshing || syncing}
                       title={
                         masterReady
                           ? undefined
@@ -1191,7 +1276,7 @@ export function SyncPage() {
                       type="button"
                       className="db-btn"
                       onClick={() => setConfirm({ kind: "all" })}
-                      disabled={!masterReady || busy}
+                      disabled={!masterReady || busy || refreshing || syncing}
                       title={
                         masterReady
                           ? undefined
@@ -1209,7 +1294,7 @@ export function SyncPage() {
                       type="button"
                       className="db-btn"
                       onClick={() => setConfirm({ kind: "reset" })}
-                      disabled={!masterReady || busy}
+                      disabled={!masterReady || busy || refreshing || syncing}
                       title={
                         masterReady
                           ? undefined

@@ -914,9 +914,37 @@ try {
     }
   }
   {
-    const { isCurrentConfigRead } = await server.ssrLoadModule(
+    const { isCurrentConfigRead, readSyncManagement } = await server.ssrLoadModule(
       "/src/dashboard/SyncPage.tsx"
     );
+    const devices = [{ device_id: "empty", record_count: 0 }, { device_id: "active", record_count: 8 }];
+    let reads = 0;
+    const fallback = async () => { reads++; return devices; };
+    for (const list of [devices, []]) {
+      const status = { devices: list, total_records: 8, auto_config: { auto_days: 30 } };
+      const result = await readSyncManagement(() => true, async () => status, fallback);
+      assert.equal(result.status, status);
+      assert.equal(result.devices, list);
+      assert.equal(reads, 0);
+    }
+    const fail = async () => { throw new Error("unavailable"); };
+    assert.equal(await readSyncManagement(() => false, fail, fallback), null);
+    assert.equal(reads, 0);
+    const partial = await readSyncManagement(() => true, fail, fallback);
+    assert.equal(partial.devices, devices);
+    assert.match(partial.cleanupError, /unavailable/);
+    assert.equal(partial.devicesError, null);
+    const legacy = await readSyncManagement(() => true, async () => ({ total_records: 8 }), fallback);
+    assert.equal(legacy.devices, devices);
+    assert.equal(reads, 2);
+    const unavailable = await readSyncManagement(() => true, fail, fail);
+    assert.equal(unavailable.devices, null);
+    assert.match(unavailable.devicesError, /unavailable/);
+    let current = true;
+    assert.equal(await readSyncManagement(() => current, fail, async () => {
+      current = false;
+      return devices;
+    }), null);
     assert.equal(isCurrentConfigRead(2, 2, 3, 3), true);
     assert.equal(isCurrentConfigRead(1, 2, 3, 3), false, "older refresh must be ignored");
     assert.equal(
