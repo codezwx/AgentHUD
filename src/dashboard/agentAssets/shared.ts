@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import type { CSSProperties } from "react";
 import type { BrandIconName } from "../../BrandIcon";
 import type { MessageKey, TFn } from "../../i18n";
-import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch } from "../../api";
+import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch, previewExportDestinations } from "../../api";
 import type {
   AssetErrorInfo,
   DiskExportResult,
@@ -203,17 +203,54 @@ export function partitionInstallAssets(capabilities: CapabilityEntry[] | null, a
   return { install, manual };
 }
 
-/** 与导出目录的 slugify 规则对应。批内有同名目标时保持默认跳过，避免后写覆盖先写。 */
-export function hasExportCollision(assets: RemoteAsset[]) {
-  const seen = new Set<string>();
-  for (const asset of assets) {
-    const slug = asset.native_id.replace(/[^\p{Alphabetic}\p{N}_.-]+/gu, "-")
-      .replace(/^-+|-+$/g, "").replace(/^\.+|\.+$/g, "") || "asset";
-    const key = [asset.tool, asset.kind, slug].join("-").normalize().toLowerCase();
-    if (seen.has(key)) return true;
-    seen.add(key);
+export function downloadDestinations(assets: RemoteAsset[], root: string, overrides: Map<string, string>) {
+  return assets.map(asset => ({
+    asset, dir: overrides.get(asset.asset_id) ?? root.trim(), custom: overrides.has(asset.asset_id),
+  }));
+}
+
+export async function checkDownloadDestinations(
+  targets: ReturnType<typeof downloadDestinations>,
+  cancelled: () => boolean,
+  probe = previewExportDestinations,
+) {
+  const results: Awaited<ReturnType<typeof probe>> = [];
+  const keys = new Map<string, number>();
+  for (let i = 0; i < targets.length; i += 256) {
+    if (cancelled()) return;
+    const chunk = targets.slice(i, i + 256);
+    const replies = await probe(chunk.map(({ asset, dir }) => ({
+      tool: asset.tool, kind: asset.kind, native_id: asset.native_id, dest_dir: dir,
+    })));
+    if (cancelled()) return;
+    if (replies.length !== chunk.length) throw new Error("Incomplete destination preview");
+    for (const reply of replies) {
+      if ("Ok" in reply) {
+        const key = reply.Ok.identity.normalize().toLowerCase();
+        keys.set(key, (keys.get(key) ?? 0) + 1);
+      }
+      results.push(reply);
+    }
   }
-  return false;
+  const counts = { conflict: 0, existing: 0, ready: 0, invalid: 0 };
+  const rows = targets.map((target, i) => {
+    const reply = results[i];
+    const info = "Ok" in reply ? reply.Ok : null;
+    const error = "Err" in reply ? reply.Err : null;
+    const category: keyof typeof counts = !info ? "invalid"
+      : (keys.get(info.identity.normalize().toLowerCase()) ?? 0) > 1 ? "conflict"
+      : info.exists ? "existing" : "ready";
+    counts[category]++;
+    const path = info?.path ?? target.dir;
+    const { asset } = target;
+    return {
+      ...target, category, path, error, exists: !!info?.exists,
+      get search() {
+        return [asset.tool, asset.display_name, asset.native_id, pathSearchText(path), error?.message].join(" ");
+      },
+    };
+  });
+  return { targets, rows, counts };
 }
 
 /** 该工具未在本机实测（verified_versions 全空）：安装弹层展示知情提示。 */

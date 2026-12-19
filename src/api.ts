@@ -1784,6 +1784,19 @@ export function uploadLocalAsset(
   return invoke<RemoteAssetResult>("agent_assets_upload_local", { source, baseline, target });
 }
 
+export interface ExportDestination {
+  dest_dir: string;
+  tool: string;
+  kind: string;
+  native_id: string;
+}
+
+export function previewExportDestinations(items: ExportDestination[]) {
+  return invoke<Array<
+    { Ok: { path: string; identity: string; exists: boolean } } | { Err: AssetErrorInfo }
+  >>("agent_assets_preview_destinations", { items });
+}
+
 export function exportAssetSource(
   source: { mode: "local"; source: LocalAssetSource }
     | { mode: "remote"; asset_id: string; version: number; baseline?: UploadBaseline },

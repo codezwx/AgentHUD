@@ -50,7 +50,7 @@ try {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
-      groupToolInstructions, transferWarnings, partitionInstallAssets, hasExportCollision } =
+      groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -270,12 +270,39 @@ try {
     assert.equal(split.manual[0], resources[1]);
     assert.deepEqual(partitionInstallAssets(null, resources), { install: [], manual: [] });
     assert.deepEqual(partitionInstallAssets(caps, split.manual).install, []);
-    assert.equal(hasExportCollision(split.manual), false);
-    const names = ids => ids.map(native_id => ({ ...resources[1], native_id }));
-    assert.equal(hasExportCollision(names(["Team/reviewer", "team-reviewer"])), true);
-    assert.equal(hasExportCollision(names(["..", "asset"])), true);
-    assert.equal(hasExportCollision(names(["中文 名", "中文-名"])), true);
-    assert.equal(hasExportCollision(names(["a", "b"])), false);
+    const previewCalls = [];
+    const probe = async items => {
+      previewCalls.push(items.length);
+      return items.map(({ dest_dir, native_id }) => {
+        if (native_id === "invalid") return { Err: { code: "IO", message: "denied" } };
+        const path = dest_dir + "/" + native_id;
+        return { Ok: { path, identity: path, exists: native_id === "old" } };
+      });
+    };
+    const samples = Array.from({ length: 257 }, (_, i) => ({
+      ...resources[0], asset_id: String(i), native_id: ["Demo", "old", "invalid"][i] ?? String(i),
+    }));
+    samples[256].native_id = "demo";
+    const initialTargets = downloadDestinations(samples, " D:/root ", new Map());
+    const checked = await checkDownloadDestinations(initialTargets, () => false, probe);
+    assert.deepEqual(previewCalls, [256, 1]);
+    assert.deepEqual(checked.counts, { conflict: 2, ready: 253, existing: 1, invalid: 1 });
+    assert.equal(checked.rows[2].error.message, "denied");
+    assert.equal(filterBatchDetails(checked.rows, "existing", "root/old").length, 1);
+    const moved = downloadDestinations(samples, "D:/root", new Map([["256", "D:/other"]]));
+    const resolved = await checkDownloadDestinations(moved, () => false, probe);
+    assert.equal(resolved.counts.conflict, 0);
+    assert.equal(resolved.rows[256].path, "D:/other/demo");
+    assert.equal(resolved.rows[256].asset, samples[256]);
+    assert.equal(resolved.rows[0].path, "D:/root/Demo");
+    assert.equal(initialTargets[256].dir, "D:/root");
+    let cancelledProbe = false;
+    assert.equal(await checkDownloadDestinations(moved, () => cancelledProbe, async chunk => {
+      cancelledProbe = true;
+      return probe(chunk);
+    }), undefined);
+    assert.deepEqual(previewCalls, [256, 1, 256, 1, 256]);
+    await assert.rejects(checkDownloadDestinations(moved, () => false, async () => []));
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

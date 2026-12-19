@@ -4530,6 +4530,7 @@ pub fn run() {
             agent_assets::agent_assets_cancel_preview,
             agent_assets::agent_assets_upload_local,
             agent_assets::agent_assets_export_source,
+            agent_assets::install::agent_assets_preview_destinations,
             agent_assets::agent_assets_install_remote,
             agent_assets::agent_assets_list_remote,
             agent_assets::agent_assets_upload,

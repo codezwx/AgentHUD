@@ -50,7 +50,8 @@ import {
   isAbsolutePath,
   isRemoteExportable,
   partitionInstallAssets,
-  hasExportCollision,
+  checkDownloadDestinations,
+  downloadDestinations,
   kindLabel,
   numberDetail,
   PROJECT_DATALIST_ID,
@@ -206,8 +207,6 @@ export function BatchDialog({
   const [primaryItems, setPrimaryItems] = useState<RemoteAsset[]>([]);
   const [manualAssets, setManualAssets] = useState<RemoteAsset[]>([]);
   const remoteItems = manualDownload ? manualAssets : primaryItems;
-  const collision = useMemo(() => manualDownload && hasExportCollision(manualAssets),
-    [manualDownload, manualAssets]);
   const [excludedCount, setExcludedCount] = useState(0);
 
   // 阶段 1 确认表单状态
@@ -218,6 +217,47 @@ export function BatchDialog({
     useState(defaultProjectRoot);
   const [overwrite, setOverwrite] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  const [overrides, setOverrides] = useState(new Map<string, string>());
+  const [checkNonce, setCheckNonce] = useState(0);
+  const targets = useMemo(() => snap.mode === "download" && remoteItems.length && isAbsolutePath(destDir)
+    ? downloadDestinations(remoteItems, destDir, overrides) : null,
+    [snap.mode, remoteItems, destDir, overrides]);
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof checkDownloadDestinations>>>();
+  const [probeError, setProbeError] = useState<AssetErrorInfo | null>(null);
+  const destinations = preview?.targets === targets ? preview : undefined;
+  const collision = !!destinations?.counts.conflict;
+  useEffect(() => {
+    setProbeError(null);
+    if (!targets) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      checkDownloadDestinations(targets, () => stale).then(result => {
+        if (!stale) setPreview(result);
+      }).catch(error => {
+        if (!stale) setProbeError(toAssetError(error));
+      });
+    }, 300);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [targets, checkNonce]);
+
+  function setDownloadRoot(dir: string) {
+    setDestDir(dir);
+    setOverrides(new Map());
+    setOverwrite(false);
+    setFormError(null);
+  }
+
+  function changeDestination(id: string, dir?: string) {
+    setOverrides(previous => {
+      const next = new Map(previous);
+      if (dir) next.set(id, dir);
+      else next.delete(id);
+      return next;
+    });
+    setOverwrite(false);
+    setFormError(null);
+  }
 
   // 阶段 2 运行态与阶段 3 结果
   const [runProgress, setRunProgress] = useState<{
@@ -423,7 +463,6 @@ export function BatchDialog({
         lastPublish = performance.now();
         setStats(snapshot());
       };
-      const trimmedDest = destDir.trim();
       const trimmedRoot =
         targetScope === "project" ? installProjectRoot.trim() : null;
 
@@ -433,7 +472,7 @@ export function BatchDialog({
         () => cancelRef.current
       );
       let uploadHadRun = false;
-      let downloadHadWritten = false;
+      let lastWrittenDir: string | null = null;
 
       for (let pos = 0; pos < indices.length; pos += 1) {
         const idx = indices[pos];
@@ -598,15 +637,22 @@ export function BatchDialog({
             });
           }
           try {
+            const target = destinations?.rows[idx];
+            if (!target || target.asset !== asset) throw new Error("Missing destination preview");
+            // 瞬时检查失败可以恢复；未在确认页看到的已有目录永远不覆盖。
+            if (target.error) {
+              const refreshed = await checkDownloadDestinations([target], () => cancelRef.current);
+              if (!refreshed || refreshed.rows[0].error) throw refreshed?.rows[0].error ?? target.error;
+            }
             const res = await exportAssetSource(
               {
                 mode: "remote", asset_id: asset.asset_id, version: asset.latest_version,
                 baseline: revisionFingerprint(asset),
               },
-              trimmedDest,
-              manualDownload && overwrite && !collision
+              target.dir,
+              manualDownload && overwrite && !collision && target.exists && !target.error
             );
-            if (res.written.length > 0) downloadHadWritten = true;
+            if (res.written.length > 0) lastWrittenDir = target.dir;
             if (res.written.length === 0 && res.skipped.length > 0) {
               record(idx, {
                 key: asset.asset_id,
@@ -767,8 +813,8 @@ export function BatchDialog({
       if (currentSnap.mode === "upload" && uploadHadRun) {
         onUploadCompleted();
       }
-      if (currentSnap.mode === "download" && downloadHadWritten && trimmedDest) {
-        onDestDirUsed(trimmedDest);
+      if (currentSnap.mode === "download" && lastWrittenDir) {
+        onDestDirUsed(lastWrittenDir);
       }
       if (mountedRef.current) {
         setCancelling(false);
@@ -778,7 +824,7 @@ export function BatchDialog({
       }
     },
     [
-      destDir,
+      destinations,
       installProjectRoot,
       onDestDirUsed,
       onUploadCompleted,
@@ -802,6 +848,7 @@ export function BatchDialog({
         setFormError(t("dashboard.agentAssets.plan.destDirRequired"));
         return;
       }
+      if (targets && !destinations) return;
       if (!isAbsolutePath(destDir)) {
         setFormError(t("dashboard.agentAssets.batch.absolutePathRequired"));
         return;
@@ -853,6 +900,8 @@ export function BatchDialog({
     void executeBatch(allIndices, emptyBase);
   }, [
     actionableCount,
+    targets,
+    destinations,
     destDir,
     executeBatch,
     hasSensitive,
@@ -902,6 +951,7 @@ export function BatchDialog({
   function switchManualDownload(enabled: boolean) {
     // 两个操作使用独立确认，不能把安装覆盖授权带到下载目录。
     setManualDownload(enabled);
+    setOverrides(new Map());
     setOverwrite(false);
     setFormError(null);
     setResults([]);
@@ -919,6 +969,7 @@ export function BatchDialog({
   const startDisabled =
     actionableCount === 0 ||
     prepareError != null ||
+    (targets != null && !destinations) ||
     (snap.mode === "upload" && hasSensitive && !sensitiveConfirmed) ||
     (snap.mode === "install" && availableInstallScopes.length === 0);
 
@@ -1245,9 +1296,7 @@ export function BatchDialog({
                               "dashboard.agentAssets.plan.destDirPlaceholder"
                             )}
                             onChange={(e) => {
-                              setDestDir(e.target.value);
-                              setOverwrite(false);
-                              setFormError(null);
+                              setDownloadRoot(e.target.value);
                             }}
                           />
                           <button
@@ -1255,9 +1304,7 @@ export function BatchDialog({
                             className="db-btn db-btn--sm"
                             onClick={() =>
                               void pickDirectory((dir) => {
-                                setDestDir(dir);
-                                setOverwrite(false);
-                                setFormError(null);
+                                setDownloadRoot(dir);
                               })
                             }
                           >
@@ -1272,7 +1319,60 @@ export function BatchDialog({
                       </label>
                       <div className="space-y-1 text-[11px]" style={dimText}>
                         <p>{t("dashboard.agentAssets.transfer.downloadHint")}</p>
-                        {manualDownload && !collision && (
+                        {targets && !destinations && (probeError ? (
+                          <p className="text-rose-600">
+                            {errorText(t, probeError)}{" "}
+                            <button className="db-linkbtn" type="button" onClick={() => setCheckNonce(n => n + 1)}>
+                              {t("dashboard.agentAssets.batch.retryPrepare")}
+                            </button>
+                          </p>
+                        ) : <p role="status">{t("dashboard.agentAssets.targets.checking")}</p>)}
+                        {destinations && (
+                          <div className="flex flex-col gap-2">
+                            <p className="font-medium" style={{ color: "var(--db-text)" }}>
+                              {t("dashboard.agentAssets.targets.summary", destinations.counts)}
+                              <button type="button" className="db-linkbtn ml-2" onClick={() => {
+                                setPreview(undefined);
+                                setOverwrite(false);
+                                setCheckNonce(n => n + 1);
+                              }}>
+                                {t("dashboard.agentAssets.targets.refresh")}
+                              </button>
+                            </p>
+                            <DetailList rows={destinations.rows}
+                              searchHint={t("dashboard.agentAssets.targets.search")}
+                              labels={{
+                                conflict: t("dashboard.agentAssets.targets.conflict"),
+                                existing: t("dashboard.agentAssets.targets.existing"),
+                                invalid: t("dashboard.agentAssets.targets.invalid"),
+                                ready: t("dashboard.agentAssets.targets.ready"),
+                              }}>
+                              {row => (
+                                <div key={row.asset.asset_id} className="break-all border-b p-2 last:border-b-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <strong>{row.asset.display_name} · {row.asset.native_id}</strong>
+                                    <span className={row.category === "ready" ? "" : "text-amber-600"}>
+                                      {t(`dashboard.agentAssets.targets.${row.category}` as const)}
+                                      {row.category === "conflict" && row.exists && " · " + t("dashboard.agentAssets.targets.existing")}
+                                    </span>
+                                    <button type="button" className="db-linkbtn" onClick={() =>
+                                      void pickDirectory(dir => changeDestination(row.asset.asset_id, dir))}>
+                                      {t("dashboard.agentAssets.targets.redirect")}
+                                    </button>
+                                    {row.custom && (
+                                      <button type="button" className="db-linkbtn" onClick={() => changeDestination(row.asset.asset_id)}>
+                                        {t("dashboard.agentAssets.targets.reset")}
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="num db-mono">{row.path}</p>
+                                  {row.error && <p className="text-rose-600">{errorText(t, row.error)}</p>}
+                                </div>
+                              )}
+                            </DetailList>
+                          </div>
+                        )}
+                        {manualDownload && !!destinations?.counts.existing && !collision && (
                           <label className="flex items-center gap-2">
                             <input type="checkbox" checked={overwrite}
                               onChange={e => setOverwrite(e.target.checked)} />

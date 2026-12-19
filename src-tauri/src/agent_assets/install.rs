@@ -803,6 +803,62 @@ pub fn export_bundle(
     export_verified(bundle::parse_bundle(bundle)?, dest_dir, overwrite)
 }
 
+fn export_folder(tool: &str, kind: AssetKind, native_id: &str) -> String {
+    format!("{}-{}-{}", tool, kind.as_str(), common::slugify(native_id))
+}
+
+#[derive(Deserialize)]
+pub struct ExportDestination {
+    dest_dir: PathBuf,
+    tool: String,
+    kind: AssetKind,
+    native_id: String,
+}
+
+#[derive(Serialize)]
+pub struct ExportPreview {
+    path: PathBuf,
+    identity: PathBuf,
+    exists: bool,
+}
+
+// 预览只读元数据，不能调用会创建目录的 ensure_dir_root。
+fn preview_destination(item: ExportDestination) -> Result<ExportPreview, AssetError> {
+    super::registry::adapter_for(&item.tool)?;
+    let root = item.dest_dir;
+    if !root.is_absolute() || root.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(AssetError::validation("请选择不含 .. 的绝对目录"));
+    }
+    let folder = export_folder(&item.tool, item.kind, &item.native_id);
+    let path = root.join(&folder);
+    let identity = match std::fs::symlink_metadata(&root) {
+        Ok(md) if !md.is_dir() || md.file_type().is_symlink() => {
+            return Err(AssetError::path_unsafe("目标根必须是普通目录"));
+        }
+        Ok(_) => root.canonicalize().map_err(|e| AssetError::io(e.to_string()))?.join(folder),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.components().collect(),
+        Err(e) => return Err(AssetError::io(e.to_string())),
+    };
+    let exists = match std::fs::symlink_metadata(&path) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(AssetError::io(e.to_string())),
+    };
+    Ok(ExportPreview { path, identity, exists })
+}
+
+#[tauri::command]
+pub async fn agent_assets_preview_destinations(
+    items: Vec<ExportDestination>,
+) -> Result<Vec<Result<ExportPreview, AssetError>>, AssetError> {
+    if items.len() > 256 {
+        return Err(AssetError::validation("每次最多预览 256 个目标目录"));
+    }
+    tauri::async_runtime::spawn_blocking(move || items.into_iter().map(preview_destination).collect())
+        .await
+        .map_err(super::join_error)
+}
+
 pub(super) fn export_verified(
     parsed: ParsedBundle,
     dest_dir: &Path,
@@ -832,12 +888,7 @@ pub(super) fn export_verified(
         .map_err(|e| AssetError::io(format!("创建导出目录 {} 失败: {e}", dest_dir.display())))?;
     ensure_dir_root(&dest_dir)?;
 
-    let dir_name = format!(
-        "{}-{}-{}",
-        m.tool,
-        m.kind.as_str(),
-        common::slugify(&m.native_id)
-    );
+    let dir_name = export_folder(&m.tool, m.kind, &m.native_id);
     let target = dest_dir.join(&dir_name);
     let exists = std::fs::symlink_metadata(&target).is_ok();
     if exists && !overwrite {
@@ -1512,6 +1563,24 @@ mod tests {
         // 缺 project_root
         assert!(resolve_layout_with(&env, CLAUDE, AssetKind::Skill, Scope::Project, None).is_err());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn preview_is_read_only_and_uses_export_folder_names() {
+        let root = temp_root("preview-target");
+        let dest = root.join("missing");
+        let probe = |dir: &Path| preview_destination(ExportDestination {
+            dest_dir: dir.to_owned(), tool: CLAUDE.into(),
+            kind: AssetKind::Skill, native_id: "team/demo".into(),
+        });
+        let first = probe(&dest).unwrap();
+        assert_eq!(first.path, dest.join("claude-skill-team-demo"));
+        assert!(!first.exists && !dest.exists());
+        std::fs::create_dir_all(&first.path).unwrap();
+        assert!(probe(&dest).unwrap().exists);
+        assert!(probe(Path::new("relative")).is_err());
+        assert!(probe(&dest.join("..")).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
