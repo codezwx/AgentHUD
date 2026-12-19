@@ -1,0 +1,179 @@
+//! On-demand comparison of adjacent, half-open windows in the indexed task ledger.
+use super::*;
+use crate::local_day::{day_bucket_start, next_day_bucket_start};
+
+#[derive(Default, Serialize)]
+pub(super) struct Day {
+    start: i64,
+    pub(super) end: i64,
+    usd: f64,
+    cny: f64,
+    requests: i64,
+    missing: i64,
+}
+
+impl Day {
+    pub(super) fn add(&mut self, usd: f64, fx: f64, missing: i64) {
+        self.usd += usd;
+        self.cny = self.usd * fx;
+        self.requests += 1;
+        self.missing += missing;
+    }
+}
+
+fn days(from: i64, to: i64) -> Result<Vec<Day>, String> {
+    let mut start = from;
+    let mut result = Vec::new();
+    while start < to {
+        let end = day_bucket_start(start)
+            .and_then(next_day_bucket_start)
+            .filter(|&next| next > start)
+            .ok_or("Invalid local day")?
+            .min(to);
+        result.push(Day {
+            start,
+            end,
+            ..Default::default()
+        });
+        start = end;
+    }
+    Ok(result)
+}
+
+#[derive(Serialize)]
+pub(crate) struct Period {
+    from: i64,
+    to: i64,
+    days: Vec<Day>,
+    sessions: Vec<LiveSession>,
+    daily: Vec<Vec<Day>>,
+}
+
+fn period(from: i64, to: i64, prices: &mut SessionPrices<'_>, fx: f64) -> Result<Period, String> {
+    let mut sessions = Vec::new();
+    let mut daily = Vec::new();
+    for source in ["codex", "claude"] {
+        let Some(conn) = open_source(source)? else {
+            continue;
+        };
+        let groups = session_groups(&conn, source, from, to, &mut HashMap::new())?;
+        if groups.is_empty() {
+            continue;
+        }
+        let (mut titles, mut index) = if source == "codex" {
+            let active = groups.keys().map(String::as_str).collect();
+            let index = codex_metadata(&conn, &active, true).map_err(|e| e.to_string())?;
+            (read_codex_titles(Some(&active)), index)
+        } else {
+            Default::default()
+        };
+        let mut meta = metadata::Metadata::load(&conn, source, from, to);
+        let start = sessions.len();
+        for (id, mut rows) in groups {
+            if id.is_empty() {
+                continue;
+            }
+            rows.sort_by_key(|row| row.started_at);
+            if let Some(context) = index.contexts.remove(&id) {
+                exclude_codex_replays(&mut rows, context);
+            }
+            if rows.is_empty() {
+                continue;
+            }
+            let mut bins = days(from, to)?;
+            let mut session = aggregate_with_days(
+                source,
+                &id,
+                &rows,
+                prices,
+                fx,
+                to,
+                &meta.background,
+                true,
+                false,
+                &mut bins,
+            );
+            let info = meta.info(source, &id, &session.model_id);
+            session.title = titles.remove(&id).or(info.title);
+            session.project = session.project.or(info.project);
+            // Only the model ledger and task identities are needed for trends.
+            session.recent_requests = Arc::default();
+            session.top_requests.clear();
+            session.insights = None;
+            sessions.push(session);
+            daily.push(bins);
+        }
+        lineage::attach(&mut sessions[start..], &conn, source, index.paths);
+    }
+    Ok(Period {
+        from,
+        to,
+        days: days(from, to)?,
+        sessions,
+        daily,
+    })
+}
+
+#[tauri::command]
+pub async fn get_project_trends(window_hours: i64, end_ms: i64) -> Result<[Period; 2], String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let span = clamp_window(Some(window_hours)) * 3_600_000;
+        let end = end_ms.min(now_ms());
+        if end < span * 2 {
+            return Err("Invalid comparison period".into());
+        }
+        let pricing = crate::load_pricing()?;
+        let mut prices = SessionPrices::new(&pricing.usd);
+        let fx = crate::load_fx_rate();
+        Ok([
+            period(end - 2 * span, end - span, &mut prices, fx)?,
+            period(end - span, end, &mut prices, fx)?,
+        ])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::make_session_row;
+    use super::*;
+
+    #[test]
+    fn split_at_local_midnight_preserves_cost_and_missing_prices() {
+        let boundary = day_bucket_start(1_750_000_000_000).unwrap();
+        let mut bins = days(boundary - 100, boundary + 100).unwrap();
+        assert_eq!(bins.len(), 2);
+        assert_eq!(bins[0].end, bins[1].start);
+        assert_eq!(days(boundary - 100, boundary).unwrap().len(), 1);
+        let mut rows: Vec<_> = [boundary - 1, boundary, boundary + 1]
+            .into_iter()
+            .map(|ts| make_session_row("codex", ts, 100, 50, 0, 10))
+            .collect();
+        rows[2].model_id = "missing".into();
+        let prices = BTreeMap::from([(
+            "claude-sonnet".into(),
+            ModelPrice {
+                output: 10.0,
+                ..Default::default()
+            },
+        )]);
+        let session = aggregate_with_days(
+            "codex",
+            "s",
+            &rows,
+            &mut SessionPrices::new(&prices),
+            7.0,
+            boundary + 100,
+            &Default::default(),
+            true,
+            false,
+            &mut bins,
+        );
+        assert_eq!((bins[0].requests, bins[1].requests), (1, 2));
+        assert_eq!((bins[0].missing, bins[1].missing), (0, 1));
+        assert!(bins[0].usd > 0.0);
+        assert_eq!(bins[0].usd + bins[1].usd, session.cost_usd);
+        assert_eq!(bins[0].cny + bins[1].cny, session.cost_cny);
+    }
+}

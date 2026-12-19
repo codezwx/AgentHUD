@@ -26,6 +26,7 @@ mod watch;
 mod refresh;
 mod lineage;
 mod insights;
+pub(crate) mod trends;
 pub(crate) use lineage::read_meta as read_codex_meta;
 
 mod metadata;
@@ -358,6 +359,22 @@ fn aggregate(
     include_tasks: bool,
     include_points: bool,
 ) -> LiveSession {
+    aggregate_with_days(source, session_id, rows, pricing, fx, now, background,
+        include_tasks, include_points, &mut [])
+}
+
+fn aggregate_with_days(
+    source: &str,
+    session_id: &str,
+    rows: &[RequestLogRow],
+    pricing: &mut SessionPrices<'_>,
+    fx: f64,
+    now: i64,
+    background: &std::collections::HashSet<String>,
+    include_tasks: bool,
+    include_points: bool,
+    days: &mut [trends::Day],
+) -> LiveSession {
     let task = include_tasks && matches!(source, "codex" | "claude") && !session_id.is_empty();
     let mut models = BTreeMap::new();
     let mut agg = Agg {
@@ -399,6 +416,11 @@ fn aggregate(
         };
         let unpriced = i64::from(tokens > 0 && cost.is_none());
         let cost_usd = cost.unwrap_or_default();
+        if !days.is_empty() {
+            if let Some(day) = days.iter_mut().find(|day| row.started_at < day.end) {
+                day.add(cost_usd, fx, unpriced);
+            }
+        }
         if let Some(stats) = &mut insights {
             let failed = row.status.as_deref() == Some("error");
             if failed || row.retry_count > 0 {

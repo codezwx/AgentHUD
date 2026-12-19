@@ -11378,6 +11378,12 @@ body.card-resizing * {
 
 :is(.db-ranking, .db-project-cost) { font-size: 12px; color: var(--db-text-dim); margin-bottom: 12px; }
 :is(.db-ranking, .db-project-cost) summary { color: var(--db-accent); cursor: pointer; font-weight: 600; }
+.db-trends__bar {
+  display: grid; align-items: center; grid-template-columns: minmax(130px, 2fr) 1fr auto;
+  gap: 8px; margin: 5px 0; font-variant-numeric: tabular-nums;
+}
+.db-trends__bar > span:nth-child(2) { background: var(--db-border); border-radius: 4px; }
+.db-trends__bar i { display: block; height: 7px; border-radius: 4px; background: var(--db-accent); }
 .db-project-cost input {
   background: var(--db-bg); color: var(--db-text); border: 1px solid var(--db-border);
   border-radius: 5px; padding: 5px 8px; font: inherit; max-width: 100%;

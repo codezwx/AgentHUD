@@ -23,8 +23,16 @@ const { outputFiles } = await build({
           task_models: [{ ...totals, model_id }], recent_requests: [request], top_requests: [request],
           retry_stats: totals };
       });
-      window.showTasks = (n) => root.render(<I18nProvider><TaskTimeline sessions={sessions.slice(0,n)}
-        generatedAt={300} today windowHours={6} currency="usd" onDismiss={()=>{}} onOpen={()=>{}} /></I18nProvider>);
+      window.snapshot = [sessions.slice(0, 1), sessions].map((items, i) => {
+        const from = 1700000000000 + i * 21600000;
+        const to = from + 21600000;
+        const day = { start: from, end: to, usd: 0, cny: 0, requests: 0, missing: 0 };
+        return { from, to, days: [day], sessions: items, daily: items.map(s => [
+          { ...day, usd: s.cost_usd, cny: s.cost_cny, requests: 1 }
+        ]) };
+      });
+      window.showTasks = (n, today = true) => root.render(<I18nProvider><TaskTimeline sessions={sessions.slice(0,n)}
+        generatedAt={1700043200000} today={today} windowHours={6} currency="usd" onDismiss={()=>{}} onOpen={()=>{}} /></I18nProvider>);
       window.showTasks(8);
     `,
   },
@@ -127,6 +135,28 @@ try {
     await page.evaluate(() => window.showTasks(4));
     await projects.locator("[role=status]").waitFor();
     assert.equal(await detail.count(), 0);
+    await page.evaluate(() => {
+      window.showTasks(8, false);
+      window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        window.call = [cmd, args];
+        if (!window.retried) { window.retried = true; throw Error("offline"); }
+        return window.snapshot;
+      };
+    });
+    const trends = page.locator(".db-trends");
+    await trends.locator("summary").click();
+    await trends.locator("button:enabled").first().click();
+    const first = trends.locator("tbody tr").first();
+    await first.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.call),
+      ["get_project_trends", { windowHours: 6, endMs: 1700043200000 }]);
+    assert.deepEqual(await first.locator("td").allInnerTexts(), ["/one", "$1.00", "$8.00", "+$7.00", "+700.0%"]);
+    assert.equal(await trends.locator("tbody tr").last().locator("td").last().innerText(), "—");
+    await first.locator("button").click();
+    assert.equal(await trends.locator(".db-trends__bar").count(), 2);
+    assert.match(await trends.locator(".db-project-detail").innerText(), /child-model/);
+    await trends.getByRole("button", { name: /task1/ }).click();
+    assert.match(await page.locator("h3.db-sessions__detail-title").innerText(), /task1/);
     assert.deepEqual(errors, []);
     await page.close();
   }

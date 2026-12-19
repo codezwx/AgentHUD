@@ -218,6 +218,20 @@ try {
       assert.equal(other.agents.amount, 0);
       assert.equal(projects.reduce((sum, p) => sum + p.amount, 0), 6 * factor);
     }
+    const { change, projectChanges } = await server.ssrLoadModule("/src/dashboard/sessions/ProjectTrends.tsx");
+    const cost = (amount, missing = 0) => ({ amount, missing, requests: 1 });
+    assert.deepEqual(change(cost(0), cost(4)), { delta: 4, rate: null });
+    assert.deepEqual(change(cost(2), undefined), { delta: -2, rate: -100 });
+    assert.deepEqual(change(cost(2, 1), cost(4)), { delta: null, rate: null });
+    const bin = { usd: 0, cny: 0, missing: 0, requests: 0 };
+    const current = { sessions: samples, days: [bin, bin], daily: [
+      [{ ...bin, usd: 1, cny: 7 }, bin], [bin, { ...bin, usd: 1, cny: 7 }],
+    ] };
+    const previous = { sessions: [{ ...root, project: "/gone" }], days: [bin], daily: [[bin]] };
+    const trends = projectChanges([previous, current], "cny");
+    assert.deepEqual(trends.map(t => t.delta), [14, -7]);
+    assert.deepEqual(trends[0].after.days.map(d => d.amount), [7, 7]);
+    assert.equal(trends[0].after.agents.amount, 7);
     const side = compareSide(groupTasks(samples)[0]);
     const { rankingData, rankTasks } =
       await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");
