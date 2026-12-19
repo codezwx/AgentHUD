@@ -330,8 +330,9 @@ mod tests {
             130
         );
         assert_eq!(
-            query_source_heat(&all, "codex", from, now)
+            query_source_activity(&all, "codex", from, now, true)
                 .unwrap()
+                .heat
                 .iter()
                 .map(|item| item.2)
                 .sum::<i64>(),

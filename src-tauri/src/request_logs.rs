@@ -1447,7 +1447,7 @@ pub(crate) fn collect_usage_overview(
 /// failed/cancelled 是例外：它们统计区间内**全部**请求行（含模型名为空的
 /// 失败行——Claude 历史失败行三级回退全部失败时模型名为空，被模型聚合的
 /// `COALESCE(model_id,'') != ''` 过滤掉，若按模型行求和会漏计这些失败），
-/// 由 query_source_status_counts 单独统计。
+/// 由 query_source_activity 单独统计。
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsageSummary {
@@ -1972,40 +1972,73 @@ fn query_source_model_usage(
     Ok((rows_out, hit_numerator, hit_denominator))
 }
 
-/// 单来源区间内的状态计数与活跃日期键：(全部行数, 失败数, 中断数, 去重后的
-/// 本地日期键列表)。全部行数含空模型名行，仅作 summary.total_requests（失败率
-/// 分母）的跨来源累加输入。
-/// 日期键返回**列表**而不是计数：天数必须跨来源取并集（同一自然日 5 个来源
-/// 各自活跃只算 1 天，直接相加会把并集算成 5），并集只能在聚合所有来源后做。
-/// 注意这里**不过滤**空模型名：summary.failed / cancelled 必须覆盖 Claude
-/// 历史失败行（模型名三级回退全部失败时为空，被模型聚合过滤）。
-/// status 列缺失 → 表达式为 NULL，计数自然为 0；started_at 参与 WHERE 比较，
-/// NULL 行不会进入日期键查询。
-fn query_source_status_counts(
+#[derive(Default)]
+struct SourceActivity {
+    requests: i64,
+    failed: i64,
+    cancelled: i64,
+    days: Vec<String>,
+    heat: Vec<(String, usize, i64)>,
+}
+
+/// 短窗口按本地小时分组，长窗口只收集去重日期。空模型名仍计入活跃日和失败率，
+/// 但不能将其 token 混入仅统计具名模型的热力图。
+fn query_source_activity(
     conn: &Connection,
+    source: &str,
     from_ms: i64,
     to_ms: i64,
-) -> rusqlite::Result<(i64, i64, i64, Vec<String>)> {
-    let status_sql = status_expr(conn);
-    let (total, failed, cancelled) = conn.query_row(
-        &format!(
-            "SELECT \
-                COUNT(*), \
-                COALESCE(SUM(CASE WHEN {status_sql} = 'error' THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM(CASE WHEN {status_sql} = 'cancelled' THEN 1 ELSE 0 END), 0) \
-             FROM model_usage WHERE started_at >= ?1 AND started_at < ?2"
-        ),
-        params![from_ms, to_ms],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    heat: bool,
+) -> rusqlite::Result<SourceActivity> {
+    let status = status_expr(conn);
+    let counts = format!(
+        "COUNT(*), COALESCE(SUM(CASE WHEN {status} = 'error' THEN 1 ELSE 0 END), 0),
+         COALESCE(SUM(CASE WHEN {status} = 'cancelled' THEN 1 ELSE 0 END), 0)"
+    );
+    let range = "FROM model_usage WHERE started_at >= ?1 AND started_at < ?2";
+    if !heat {
+        // 日期键为固定格式，不含逗号。只对日期去重，避免全量请求按日排序。
+        return conn.query_row(
+            &format!(
+                "SELECT GROUP_CONCAT(DISTINCT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch', 'localtime')),
+                        {counts} {range}"
+            ),
+            params![from_ms, to_ms],
+            |row| {
+                let keys: Option<String> = row.get(0)?;
+                Ok(SourceActivity {
+                    days: keys.as_deref().unwrap_or_default().split_terminator(',').map(str::to_owned).collect(),
+                    requests: row.get(1)?,
+                    failed: row.get(2)?,
+                    cancelled: row.get(3)?,
+                    heat: Vec::new(),
+                })
+            },
+        );
+    }
+
+    let total = usage_token_sql(conn, source).total;
     let mut stmt = conn.prepare(&format!(
-        "SELECT DISTINCT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch', 'localtime') \
-         FROM model_usage WHERE started_at >= ?1 AND started_at < ?2"
+        "SELECT strftime('%Y-%m-%dT%H', started_at / 1000, 'unixepoch', 'localtime'),
+                {counts}, SUM(CASE WHEN COALESCE(model_id, '') != '' THEN {total} END)
+         {range} GROUP BY 1 ORDER BY 1"
     ))?;
-    let days = stmt
-        .query_map(params![from_ms, to_ms], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok((total, failed, cancelled, days))
+    let mut result = SourceActivity::default();
+    let mut rows = stmt.query(params![from_ms, to_ms])?;
+    while let Some(row) = rows.next()? {
+        result.requests += row.get::<_, i64>(1)?;
+        result.failed += row.get::<_, i64>(2)?;
+        result.cancelled += row.get::<_, i64>(3)?;
+        let Some(key) = row.get::<_, Option<String>>(0)? else { continue };
+        let Some((day, hour)) = key.split_once('T') else { continue };
+        if let (Ok(hour), Some(value)) = (hour.parse::<usize>(), row.get::<_, Option<i64>>(4)?) {
+            result.heat.push((day.to_owned(), hour, value));
+        }
+        if result.days.last().map(String::as_str) != Some(day) {
+            result.days.push(day.to_owned());
+        }
+    }
+    Ok(result)
 }
 
 /// 趋势桶聚合的中间态（成本折算在查询循环内逐桶逐模型完成）。
@@ -2075,6 +2108,8 @@ fn query_source_model_usage_trend(
     })?;
 
     let mut merged: BTreeMap<String, TrendAcc> = BTreeMap::new();
+    // 同一模型跨多个趋势桶只匹配一次价格，未命中也仅在本次查询内复用。
+    let mut prices = BTreeMap::new();
     for row in rows {
         let (
             bucket,
@@ -2093,7 +2128,9 @@ fn query_source_model_usage_trend(
         if model_id.is_empty() {
             continue;
         }
-        let cost_usd = match lookup_model_price(&model_id, pricing) {
+        let price = *prices.entry(model_id)
+            .or_insert_with_key(|id| lookup_model_price(id, pricing));
+        let cost_usd = match price {
             Some(p) => price_cost_from_billing_weights(
                 separate,
                 p,
@@ -2116,6 +2153,20 @@ fn query_source_model_usage_trend(
         entry.cost_usd += cost_usd;
     }
     Ok(merged)
+}
+
+/// 上期只需请求、token、花费。使用单个趋势桶，省去按供应商拆分和耗时等明细。
+fn previous_usage(
+    conn: &Connection,
+    source: &str,
+    from_ms: i64,
+    to_ms: i64,
+    pricing: &BTreeMap<String, crate::pricing::ModelPrice>,
+) -> rusqlite::Result<TrendAcc> {
+    let mut buckets = query_source_model_usage_trend(
+        conn, source, from_ms, to_ms, "'previous'", pricing,
+    )?;
+    Ok(buckets.remove("previous").unwrap_or_default())
 }
 
 /// 本地某小时最早可表示时刻：整点先走共享的严格本地解析，缺失或伪候选
@@ -2696,43 +2747,6 @@ fn heat_days_for_window(from_ms: i64, to_ms: i64) -> Vec<String> {
     days
 }
 
-/// 单来源按（本地日期, 本地小时）聚合的合计 Token，供跨来源热力图相加。
-fn query_source_heat(
-    conn: &Connection,
-    source: &str,
-    from_ms: i64,
-    to_ms: i64,
-) -> rusqlite::Result<Vec<(String, usize, i64)>> {
-    let tokens = usage_token_sql(conn, source);
-    let total_expr = &tokens.total;
-    let sql = format!(
-        "SELECT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch', 'localtime') AS d, \
-                CAST(strftime('%H', started_at / 1000, 'unixepoch', 'localtime') AS INTEGER) AS h, \
-                COALESCE(SUM({total_expr}), 0) \
-         FROM model_usage \
-         WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(model_id, '') != '' \
-         GROUP BY d, h"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![from_ms, to_ms], |row| {
-        Ok((
-            row.get::<_, Option<String>>(0)?,
-            row.get::<_, Option<i64>>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (day_opt, hour_opt, tokens) = row?;
-        if let (Some(day), Some(hour)) = (day_opt, hour_opt) {
-            if (0..24).contains(&hour) {
-                out.push((day, hour as usize, tokens));
-            }
-        }
-    }
-    Ok(out)
-}
-
 /// 将多个来源的 (日期, 小时, token) 单元跨来源相加为行优先矩阵（days.len() × 24）。
 fn assemble_model_usage_heat(
     days: Vec<String>,
@@ -2761,17 +2775,18 @@ fn assemble_model_usage_heat(
     }
 }
 
-/// 单来源截至 up_to_ms 的全部活跃本地自然日键（供跨来源计算 streak_days）。
+/// 窗口内日期已由状态统计提供。连续天数沿用原先包含截止毫秒的口径。
 fn query_source_active_dates(
     conn: &Connection,
+    covered_from: i64,
     up_to_ms: i64,
 ) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch', 'localtime') \
          FROM model_usage \
-         WHERE started_at > 0 AND started_at <= ?1",
+         WHERE started_at > 0 AND started_at <= ?1 AND (started_at < ?2 OR started_at = ?1)",
     )?;
-    let rows = stmt.query_map(params![up_to_ms], |row| row.get::<_, Option<String>>(0))?;
+    let rows = stmt.query_map(params![up_to_ms, covered_from], |row| row.get::<_, Option<String>>(0))?;
     let mut out = Vec::new();
     for row in rows {
         if let Some(day) = row? {
@@ -2993,6 +3008,64 @@ pub fn collect_model_usage(
             }
         });
         let Some(conn) = remote_source.or(local.as_ref()) else { continue };
+        if let (Some(prev), Some((prev_from, prev_to))) = (&mut prev_summary, prev_window) {
+            match previous_usage(conn, source, prev_from, prev_to, &pricing.usd) {
+                Ok(totals) => {
+                    prev.requests = prev.requests.saturating_add(totals.requests);
+                    prev.total_tokens = prev.total_tokens.saturating_add(totals.total_tokens);
+                    prev.cost_usd += totals.cost_usd;
+                    prev.cost_cny += totals.cost_usd * fx;
+                }
+                Err(e) => {
+                    eprintln!("[agenthud-request-logs] 来源 {source} 上一周期查询失败，环比不可用: {e}");
+                    prev_summary = None;
+                }
+            }
+        }
+
+        let activity = query_source_activity(conn, source, from_ms, to_ms, include_heat)
+            .or_else(|e| {
+                if !include_heat {
+                    return Err(e);
+                }
+                eprintln!("[agenthud-request-logs] 来源 {source} 热力图失败，单独读取状态: {e}");
+                failed_sources.push(source.to_string());
+                query_source_activity(conn, source, from_ms, to_ms, false)
+            });
+        let mut empty = false;
+        let mut covered_from = to_ms;
+        match activity {
+            Ok(stats) => {
+                total_requests = total_requests.saturating_add(stats.requests);
+                failed_requests = failed_requests.saturating_add(stats.failed);
+                cancelled_requests = cancelled_requests.saturating_add(stats.cancelled);
+                status_by_source.insert(source, (stats.failed, stats.cancelled, stats.days.len() as i64));
+                streak_dates.extend(stats.days.iter().cloned());
+                active_dates.extend(stats.days);
+                if include_heat {
+                    heat_cells.push(stats.heat);
+                }
+                covered_from = from_ms;
+                empty = stats.requests == 0;
+            }
+            Err(e) => {
+                eprintln!("[agenthud-request-logs] 来源 {source} 状态统计失败: {e}");
+                failed_sources.push(source.to_string());
+            }
+        }
+        if covered_from > 0 {
+            match query_source_active_dates(conn, covered_from, to_ms) {
+                Ok(days) => streak_dates.extend(days),
+                Err(e) => {
+                    eprintln!("[agenthud-request-logs] 来源 {source} 活跃日期查询失败: {e}");
+                    failed_sources.push(source.to_string());
+                }
+            }
+        }
+        // 没有本期请求仍需保留上期和连续天数，其他分组均为空。
+        if empty {
+            continue;
+        }
         if source == "codex" {
             match query_codex_modes(&conn, from_ms, to_ms) {
                 Ok(modes) => codex_modes = modes,
@@ -3029,38 +3102,6 @@ pub fn collect_model_usage(
                 failed_sources.push(source.to_string());
             }
         }
-        let mut streak_covered_by_status = false;
-        match query_source_status_counts(&conn, from_ms, to_ms) {
-            Ok((total, failed, cancelled, day_keys)) => {
-                total_requests = total_requests.saturating_add(total);
-                failed_requests = failed_requests.saturating_add(failed);
-                cancelled_requests = cancelled_requests.saturating_add(cancelled);
-                let source_active_days = day_keys.len() as i64;
-                if from_ms <= 0 {
-                    streak_dates.extend(day_keys.iter().cloned());
-                    streak_covered_by_status = true;
-                }
-                active_dates.extend(day_keys);
-                status_by_source.insert(source, (failed, cancelled, source_active_days));
-            }
-            Err(e) => {
-                eprintln!(
-                    "[agenthud-request-logs] 来源 {source} 状态计数查询失败，已跳过: {e}"
-                );
-                failed_sources.push(source.to_string());
-            }
-        }
-        if !streak_covered_by_status {
-            match query_source_active_dates(&conn, to_ms) {
-                Ok(all_days) => streak_dates.extend(all_days),
-                Err(e) => {
-                    eprintln!(
-                        "[agenthud-request-logs] 来源 {source} 活跃日期查询失败，已跳过: {e}"
-                    );
-                    failed_sources.push(source.to_string());
-                }
-            }
-        }
         match query_source_model_usage_trend(&conn, source, from_ms, to_ms, bucket_expr, &pricing.usd) {
             Ok(map) => trend_maps.push((source, map)),
             Err(e) => {
@@ -3079,30 +3120,6 @@ pub fn collect_model_usage(
         {
             eprintln!("[agenthud-request-logs] 来源 {source} 会话分组查询失败，已跳过: {e}");
             failed_sources.push(source.to_string());
-        }
-        if include_heat {
-            match query_source_heat(&conn, source, from_ms, to_ms) {
-                Ok(cells) => heat_cells.push(cells),
-                Err(e) => {
-                    eprintln!("[agenthud-request-logs] 来源 {source} 时段热力图查询失败，已跳过: {e}");
-                    failed_sources.push(source.to_string());
-                }
-            }
-        }
-        if let (Some(prev), Some((prev_from, prev_to))) = (&mut prev_summary, prev_window) {
-            match query_source_model_usage(conn, source, prev_from, prev_to, &pricing.usd, fx) {
-                Ok((rows, _, _)) => {
-                    let totals = summarize_model_usage(&rows, 0, 0);
-                    prev.requests = prev.requests.saturating_add(totals.requests);
-                    prev.total_tokens = prev.total_tokens.saturating_add(totals.total_tokens);
-                    prev.cost_usd += totals.cost_usd;
-                    prev.cost_cny += totals.cost_cny;
-                }
-                Err(e) => {
-                    eprintln!("[agenthud-request-logs] 来源 {source} 上一周期查询失败，环比不可用: {e}");
-                    prev_summary = None;
-                }
-            }
         }
     }
 
@@ -7119,8 +7136,8 @@ mod tests {
         )
         .unwrap();
 
-        let (total, failed, cancelled, day_keys) =
-            query_source_status_counts(&conn, 0, i64::MAX).unwrap();
+        let SourceActivity { requests: total, failed, cancelled, days: day_keys, .. } =
+            query_source_activity(&conn, "claude", 0, i64::MAX, false).unwrap();
         assert_eq!(failed, 3, "error 计 3 条（含空模型名行）");
         assert_eq!(cancelled, 2);
         // 总行数（失败率分母）= 窗口内全部 7 行：含第 2 行空模型名失败行，
@@ -7145,8 +7162,8 @@ mod tests {
             .earliest()
             .unwrap()
             .timestamp_millis();
-        let (total_window, failed_window, cancelled_window, day_keys_window) =
-            query_source_status_counts(&conn, at(2), today_end).unwrap();
+        let SourceActivity { requests: total_window, failed: failed_window, cancelled: cancelled_window, days: day_keys_window, .. } =
+            query_source_activity(&conn, "claude", at(2), today_end, true).unwrap();
         assert_eq!(total_window, 5, "窗口内共 5 行（含 02:00 空模型名失败行）");
         assert_eq!(failed_window, 2, "02:00 空名行 + 23:00 m-c");
         assert_eq!(cancelled_window, 1, "03:00 m-a");
@@ -7159,10 +7176,32 @@ mod tests {
                 "CREATE TABLE model_usage (started_at INTEGER, model_id TEXT);",
             )
             .unwrap();
-        let (total, failed, cancelled, day_keys) =
-            query_source_status_counts(&legacy, 0, i64::MAX).unwrap();
+        let SourceActivity { requests: total, failed, cancelled, days: day_keys, .. } =
+            query_source_activity(&legacy, "claude", 0, i64::MAX, false).unwrap();
         assert_eq!((total, failed, cancelled), (0, 0, 0));
         assert!(day_keys.is_empty(), "旧库无 status 列时日期键应为空列表");
+    }
+
+    #[test]
+    fn activity_reuses_window_days_without_counting_empty_models_in_heat() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage(started_at INTEGER, model_id TEXT, status TEXT, computed_total_tokens INTEGER);
+             INSERT INTO model_usage VALUES
+             (100000000,'m','completed',1), (300000000,'m','completed',10),
+             (300000001,'','error',900), (300000002,NULL,'cancelled',700),
+             (500000000,'m','completed',5), (700000000,'m','completed',7);"
+        ).unwrap();
+        let current = query_source_activity(&conn, "claude", 300000000, 500000000, true).unwrap();
+        assert_eq!((current.requests, current.failed, current.cancelled), (3, 1, 1));
+        assert_eq!(current.days.len(), 1);
+        assert_eq!(current.heat.len(), 1);
+        assert_eq!(current.heat[0].2, 10);
+        let other = query_source_active_dates(&conn, 300000000, 500000000).unwrap();
+        assert_eq!(other.len(), 2);
+        assert!(!other.contains(&current.days[0]));
+        let empty = previous_usage(&conn, "claude", 300000001, 500000000, &BTreeMap::new()).unwrap();
+        assert_eq!((empty.requests, empty.total_tokens), (0, 0));
     }
 
     /// B2 项目分组：含行内项目列（claude）、session_meta 子查询（codex）与无项目列（zcode→未归类），
@@ -7398,8 +7437,8 @@ mod tests {
             )
             .unwrap();
 
-        let cells_a = query_source_heat(&src_a, "zcode", from_7d, to_now + 1).unwrap();
-        let cells_b = query_source_heat(&src_b, "zcode", from_7d, to_now + 1).unwrap();
+        let cells_a = query_source_activity(&src_a, "zcode", from_7d, to_now + 1, true).unwrap().heat;
+        let cells_b = query_source_activity(&src_b, "zcode", from_7d, to_now + 1, true).unwrap().heat;
         let heat = assemble_model_usage_heat(days_7d, &[cells_a, cells_b]);
         assert_eq!(heat.cols, 24);
         assert_eq!(heat.days.len(), 7);
@@ -7945,7 +7984,7 @@ mod tests {
             assert_eq!(sessions["session-parity"].input_tokens, 200, "{name}");
             assert_eq!(sessions["session-parity"].output_tokens, 20, "{name}");
 
-            let heat = query_source_heat(&conn, source, 0, i64::MAX).unwrap();
+            let heat = query_source_activity(&conn, source, 0, i64::MAX, true).unwrap().heat;
             assert_eq!(heat.len(), 1, "{name}");
             assert_eq!(
                 heat.iter().map(|cell| cell.2).sum::<i64>(),
@@ -8084,7 +8123,7 @@ mod tests {
         assert_eq!(session.models.len(), 3);
         parity_close(session.cost_cny, 0.00135);
 
-        let heat = query_source_heat(&conn, "codex", 0, i64::MAX).unwrap();
+        let heat = query_source_activity(&conn, "codex", 0, i64::MAX, true).unwrap().heat;
         assert_eq!(heat.len(), 2);
         assert_eq!(heat.iter().map(|cell| cell.2).sum::<i64>(), 212);
 
@@ -8317,6 +8356,11 @@ mod tests {
 
             // 模型列表：真实桌面查询过滤空模型名；映射后核对集合完全一致，防重复/遗漏。
             let (rows, _, _) = query_source_model_usage(&conn, source, from, to, usd, fx).unwrap();
+            let previous = previous_usage(&conn, source, from, to, usd).unwrap();
+            let full = summarize_model_usage(&rows, 0, 0);
+            assert_eq!((previous.requests, previous.total_tokens), (full.requests, full.total_tokens));
+            parity_close(previous.cost_usd, full.cost_usd);
+            parity_close(previous.cost_usd * fx, full.cost_cny);
             let expected_models = expected["models"].as_array().unwrap();
             let expected_by_id: std::collections::BTreeMap<&str, &serde_json::Value> =
                 expected_models
