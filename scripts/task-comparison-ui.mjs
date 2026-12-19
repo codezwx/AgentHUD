@@ -10,6 +10,8 @@ const { outputFiles } = await build({
       import { createRoot } from "react-dom/client";
       import { I18nProvider } from "./src/i18n";
       import { TaskTimeline } from "./src/dashboard/sessions/TaskTimelinePanel";
+      import { BudgetProvider } from "./src/dashboard/sessions/BudgetProvider";
+      import { BudgetPanel } from "./src/dashboard/sessions/BudgetPanel";
       const root = createRoot(document.getElementById("root"));
       const sessions = Array.from({ length: 8 }, (_, i) => {
         const cost = i === 7 ? 2 : 1;
@@ -33,6 +35,9 @@ const { outputFiles } = await build({
       });
       window.showTasks = (n, today = true) => root.render(<I18nProvider><TaskTimeline sessions={sessions.slice(0,n)}
         generatedAt={1700043200000} today={today} windowHours={6} currency="usd" onDismiss={()=>{}} onOpen={()=>{}} /></I18nProvider>);
+      window.showBudget = key => root.render(<I18nProvider>
+        <BudgetProvider key={key} onOpen={()=>{}}><BudgetPanel currency="usd" sessions={sessions} /></BudgetProvider>
+      </I18nProvider>);
       window.showTasks(8);
     `,
   },
@@ -46,7 +51,8 @@ try {
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    await page.setContent('<div id="root"></div>');
+    await page.route("https://budget.invalid/**", route => route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' }));
+    await page.goto("https://budget.invalid/");
     await page.addStyleTag({ path: "src/dashboard.css" });
     await page.evaluate(() => {
       window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { window.call = [cmd, args]; return null; } };
@@ -157,10 +163,53 @@ try {
     assert.match(await trends.locator(".db-project-detail").innerText(), /child-model/);
     await trends.getByRole("button", { name: /task1/ }).click();
     assert.match(await page.locator("h3.db-sessions__detail-title").innerText(), /task1/);
+    await page.evaluate(() => {
+      window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+        window.call = [cmd, args];
+        return [args.daily ? window.snapshot[1] : null, args.monthly ? window.snapshot[1] : null];
+      };
+      window.showBudget(1);
+    });
+    const budget = page.locator(".db-budgets");
+    await budget.locator("summary").click();
+    const path = budget.locator("input").first(), limit = budget.locator("input[type=number]");
+    const save = budget.locator("button[type=submit]");
+    await path.fill("/one");
+    await limit.fill("0");
+    assert.ok(await save.isDisabled());
+    await limit.fill("10");
+    await save.click();
+    const alert = page.locator(".db-budget-alert");
+    await alert.waitFor();
+    assert.equal(await alert.getAttribute("data-level"), "1");
+    assert.equal(await budget.locator(".db-budget-tasks details").count(), 6);
+    await budget.locator(".db-budget-tasks summary").first().click();
+    assert.match(await budget.locator(".db-budget-tasks details").first().innerText(), /child-model/);
+    await alert.locator("button").last().click();
+    await page.evaluate(() => window.showBudget(2));
+    await budget.locator("summary").click();
+    await budget.locator("progress").waitFor();
+    assert.equal(await alert.count(), 0);
+    const rule = budget.locator(".db-budget-row");
+    await rule.locator("button").first().click();
+    await limit.fill("8");
+    await save.click();
+    await alert.waitFor();
+    assert.equal(await alert.getAttribute("data-level"), "2");
+    await alert.locator("button").last().click();
+    await path.fill("/one");
+    await budget.locator("select").first().selectOption("month");
+    await limit.fill("20");
+    await save.click();
+    await budget.locator("progress").nth(1).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.call), ["get_project_budgets", { daily: true, monthly: true }]);
+    await rule.last().locator("button").nth(1).click();
+    await rule.last().locator("button").nth(1).click();
+    assert.equal(await rule.count(), 1);
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log("Task comparison, ranking, project costs, request navigation and expiry passed.");
+  console.log("Task comparison, project costs, budget alert thresholds, persistence and deletion passed.");
 } finally {
   await browser.close();
 }

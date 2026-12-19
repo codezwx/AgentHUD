@@ -1,0 +1,141 @@
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useI18n } from "../../i18n";
+import type { Currency, LiveSession } from "../../types";
+import { formatTaskCost, groupTasks, type TaskGroup } from "./taskTimeline";
+
+const STORAGE = "agenthud.project-budgets.v1";
+export type Cycle = "day" | "month";
+export type Rule = {
+  path: string; cycle: Cycle; currency: Currency; limit: number;
+  acknowledged?: { from: number; level: number };
+};
+type Period = { sessions: LiveSession[]; from: number; to: number };
+type Ledger = [Period | null, Period | null];
+export const ruleKey = (r: Pick<Rule, "path" | "cycle">) => JSON.stringify([r.path, r.cycle]);
+
+export function validRule(r: Rule) {
+  return !!r && typeof r.path === "string" && r.path.trim().length > 0 &&
+    (r.cycle === "day" || r.cycle === "month") && (r.currency === "usd" || r.currency === "cny") &&
+    Number.isFinite(r.limit) && r.limit >= 0.01 && r.limit <= 1e12;
+}
+
+function readRules(): Rule[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE) ?? "[]");
+    return Array.isArray(saved) ? saved.filter(validRule) : [];
+  } catch { return []; }
+}
+
+export function budgetUsage(rules: Rule[], ledger: Ledger) {
+  const indexes = ledger.map(period => {
+    const byPath = new Map<string, TaskGroup[]>();
+    if (period) for (const group of groupTasks(period.sessions)) {
+      const path = group.root.project;
+      if (!path) continue;
+      const tasks = byPath.get(path) ?? [];
+      tasks.push(group);
+      byPath.set(path, tasks);
+    }
+    return byPath;
+  });
+  return rules.flatMap(rule => {
+    const index = rule.cycle === "day" ? 0 : 1;
+    const period = ledger[index];
+    if (!period) return [];
+    const tasks = (indexes[index].get(rule.path) ?? []).map(group => ({
+      group, amount: group[rule.currency],
+      missing: group.members.reduce((n, { session }) => n + session.unpriced_requests, 0),
+    })).sort((a, b) => b.amount - a.amount);
+    const amount = tasks.reduce((n, task) => n + task.amount, 0);
+    const missing = tasks.reduce((n, task) => n + task.missing, 0);
+    const ratio = amount / rule.limit;
+    const level = ratio >= 1 - 1e-12 ? 2 : ratio >= 0.8 - 1e-12 ? 1 : 0;
+    const acknowledged = rule.acknowledged;
+    const notify = level > 0 && !(acknowledged && acknowledged.from === period.from && acknowledged.level >= level);
+    return [{ rule, amount, missing, level, ratio, notify, tasks, from: period.from, to: period.to }];
+  });
+}
+
+type State = {
+  rules: Rule[]; usage: ReturnType<typeof budgetUsage>; busy: boolean; failed: boolean;
+  save: (next: Rule[]) => boolean; reload: () => void; focus: string;
+};
+const Context = createContext<State | null>(null);
+export const useBudgets = () => useContext(Context);
+
+export function BudgetProvider({ children, onOpen }: { children: ReactNode; onOpen: () => void }) {
+  const { t } = useI18n();
+  const [rules, setRules] = useState(readRules);
+  const [ledger, setLedger] = useState<Ledger>([null, null]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+  const [focus, setFocus] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const daily = rules.some(r => r.cycle === "day");
+  const monthly = rules.some(r => r.cycle === "month");
+  useEffect(() => {
+    if (!daily && !monthly) {
+      setLedger([null, null]); setFailed(false); setBusy(false);
+      return;
+    }
+    let active = true, pending = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = async () => {
+      if (!active || pending || document.hidden) return;
+      clearTimeout(timer);
+      pending = true;
+      setBusy(true);
+      try {
+        const result = await invoke<Ledger>("get_project_budgets", { daily, monthly });
+        if (active) { setLedger(result); setFailed(false); }
+      } catch {
+        if (active) { setFailed(true); setLedger([null, null]); }
+      } finally {
+        pending = false;
+        if (active) {
+          setBusy(false);
+          const now = new Date();
+          const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+          timer = setTimeout(load, Math.min(300000, midnight.getTime() - now.getTime() + 500));
+        }
+      }
+    };
+    const visibility = () => {
+      if (!document.hidden) {
+        setLedger([null, null]);
+        void load();
+      }
+    };
+    timer = setTimeout(load, 0);
+    document.addEventListener("visibilitychange", visibility);
+    return () => { active = false; clearTimeout(timer); document.removeEventListener("visibilitychange", visibility); };
+  }, [daily, monthly, refresh]);
+
+  const usage = useMemo(() => budgetUsage(rules, ledger), [rules, ledger]);
+  const save = (next: Rule[]) => {
+    try { localStorage.setItem(STORAGE, JSON.stringify(next)); }
+    catch { setStorageError(true); return false; }
+    setStorageError(false);
+    setRules(next);
+    return true;
+  };
+  const alert = usage.filter(row => row.notify).sort((a, b) => b.ratio - a.ratio)[0];
+  return <Context.Provider value={{ rules, usage, busy, failed, save, focus, reload: () => setRefresh(n => n + 1) }}>
+    {storageError && <div className="db-hintbar" role="alert">{t("dashboard.sessions.budget.storage")}</div>}
+    {alert && <div className="db-budget-alert" role="alert" data-level={alert.level}>
+      <strong>{t(alert.level === 2 ? "dashboard.sessions.budget.over" : "dashboard.sessions.budget.near")}</strong>
+      <span>{alert.rule.path} · {t(alert.rule.cycle === "day" ? "dashboard.sessions.budget.day" : "dashboard.sessions.budget.month")}
+        {" · "}{formatTaskCost(alert.amount, alert.rule.currency)} / {formatTaskCost(alert.rule.limit, alert.rule.currency)}
+        {alert.missing > 0 && " · " + t("dashboard.sessions.cost.missing", { n: alert.missing })}</span>
+      <button type="button" className="db-linkbtn" onClick={() => {
+        setFocus(ruleKey(alert.rule)); onOpen();
+      }}>{t("dashboard.sessions.budget.view")}</button>
+      <button type="button" className="db-linkbtn" onClick={() => save(rules.map(rule =>
+        rule === alert.rule ? { ...rule, acknowledged: { from: alert.from, level: alert.level } } : rule
+      ))}>{t("dashboard.sessions.budget.dismiss")}</button>
+    </div>}
+    {children}
+  </Context.Provider>;
+}

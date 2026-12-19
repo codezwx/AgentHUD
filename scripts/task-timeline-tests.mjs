@@ -232,6 +232,26 @@ try {
     assert.deepEqual(trends.map(t => t.delta), [14, -7]);
     assert.deepEqual(trends[0].after.days.map(d => d.amount), [7, 7]);
     assert.equal(trends[0].after.agents.amount, 7);
+    const { validRule, budgetUsage } = await server.ssrLoadModule("/src/dashboard/sessions/BudgetProvider.tsx");
+    const budget = { path: root.project, cycle: "day", currency: "usd", limit: 2.5 };
+    const snapshot = { sessions: samples.map(s => ({ ...s, unpriced_requests: 0 })), from: 5, to: 10 };
+    assert.ok(validRule(budget));
+    for (const limit of [0, -1, NaN, Infinity]) assert.ok(!validRule({ ...budget, limit }));
+    const [near] = budgetUsage([budget], [snapshot, null]);
+    assert.equal(near.level, 1);
+    assert.equal(near.amount, 2);
+    assert.equal(near.tasks.length, 1);
+    const ack = { ...budget, acknowledged: { from: 5, level: 1 } };
+    assert.equal(budgetUsage([ack], [snapshot, null])[0].notify, false);
+    assert.equal(budgetUsage([ack], [{ ...snapshot, from: 8 }, null])[0].notify, true);
+    const extra = { ...root, session_id: "extra", unpriced_requests: 1 };
+    const [over] = budgetUsage([ack], [{ ...snapshot, sessions: [...snapshot.sessions, extra] }, null]);
+    assert.equal(over.level, 2);
+    assert.equal(over.missing, 1);
+    assert.equal(over.notify, true);
+    const monthly = { ...budget, cycle: "month", currency: "cny", limit: 14 };
+    assert.equal(budgetUsage([monthly], [snapshot, null]).length, 0);
+    assert.equal(budgetUsage([monthly], [null, snapshot])[0].level, 2);
     const side = compareSide(groupTasks(samples)[0]);
     const { rankingData, rankTasks } =
       await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");

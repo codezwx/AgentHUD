@@ -49,7 +49,13 @@ pub(crate) struct Period {
     daily: Vec<Vec<Day>>,
 }
 
-fn period(from: i64, to: i64, prices: &mut SessionPrices<'_>, fx: f64) -> Result<Period, String> {
+fn period(
+    from: i64,
+    to: i64,
+    prices: &mut SessionPrices<'_>,
+    fx: f64,
+    include_days: bool,
+) -> Result<Period, String> {
     let mut sessions = Vec::new();
     let mut daily = Vec::new();
     for source in ["codex", "claude"] {
@@ -80,7 +86,11 @@ fn period(from: i64, to: i64, prices: &mut SessionPrices<'_>, fx: f64) -> Result
             if rows.is_empty() {
                 continue;
             }
-            let mut bins = days(from, to)?;
+            let mut bins = if include_days {
+                days(from, to)?
+            } else {
+                Vec::new()
+            };
             let mut session = aggregate_with_days(
                 source,
                 &id,
@@ -101,14 +111,20 @@ fn period(from: i64, to: i64, prices: &mut SessionPrices<'_>, fx: f64) -> Result
             session.top_requests.clear();
             session.insights = None;
             sessions.push(session);
-            daily.push(bins);
+            if include_days {
+                daily.push(bins);
+            }
         }
         lineage::attach(&mut sessions[start..], &conn, source, index.paths);
     }
     Ok(Period {
         from,
         to,
-        days: days(from, to)?,
+        days: if include_days {
+            days(from, to)?
+        } else {
+            Vec::new()
+        },
         sessions,
         daily,
     })
@@ -126,8 +142,44 @@ pub async fn get_project_trends(window_hours: i64, end_ms: i64) -> Result<[Perio
         let mut prices = SessionPrices::new(&pricing.usd);
         let fx = crate::load_fx_rate();
         Ok([
-            period(end - 2 * span, end - span, &mut prices, fx)?,
-            period(end - span, end, &mut prices, fx)?,
+            period(end - 2 * span, end - span, &mut prices, fx, true)?,
+            period(end - span, end, &mut prices, fx, true)?,
+        ])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn budget_start(now: i64, monthly: bool) -> Result<i64, String> {
+    use chrono::Datelike;
+    let date = crate::local_day::local_naive_at(now)
+        .ok_or("Invalid local date")?
+        .date();
+    let start = if monthly {
+        date.with_day(1).ok_or("Invalid month")?
+    } else {
+        date
+    };
+    crate::local_day::local_day_start_on_or_after_date(start)
+        .ok_or_else(|| "Invalid budget period".into())
+}
+
+// Read each requested calendar window independently so lineage and project attribution
+// use the same window as the corresponding task ledger. No imports or history writes.
+#[tauri::command]
+pub async fn get_project_budgets(
+    daily: bool,
+    monthly: bool,
+) -> Result<[Option<Period>; 2], String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let end = now_ms();
+        let pricing = crate::load_pricing()?;
+        let mut prices = SessionPrices::new(&pricing.usd);
+        let fx = crate::load_fx_rate();
+        let mut load = |month| period(budget_start(end, month)?, end, &mut prices, fx, false);
+        Ok([
+            daily.then(|| load(false)).transpose()?,
+            monthly.then(|| load(true)).transpose()?,
         ])
     })
     .await
@@ -138,6 +190,24 @@ pub async fn get_project_trends(window_hours: i64, end_ms: i64) -> Result<[Perio
 mod tests {
     use super::super::tests::make_session_row;
     use super::*;
+
+    #[test]
+    fn budget_windows_reset_at_local_midnight_and_month_start() {
+        use crate::local_day::local_day_start_on_date;
+        let date = |year, month, day| {
+            local_day_start_on_date(chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap())
+                .unwrap()
+        };
+        for (end, previous_day, previous_month) in [
+            (date(2024, 3, 1), date(2024, 2, 29), date(2024, 2, 1)),
+            (date(2025, 1, 1), date(2024, 12, 31), date(2024, 12, 1)),
+        ] {
+            assert_eq!(budget_start(end - 1, false).unwrap(), previous_day);
+            assert_eq!(budget_start(end - 1, true).unwrap(), previous_month);
+            assert_eq!(budget_start(end, false).unwrap(), end);
+            assert_eq!(budget_start(end, true).unwrap(), end);
+        }
+    }
 
     #[test]
     fn split_at_local_midnight_preserves_cost_and_missing_prices() {

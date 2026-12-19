@@ -19,6 +19,7 @@ import type { ComponentType, FunctionComponent } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { takePendingDashboardPage } from "../api";
 import type { TaskReminder } from "../types";
+import { BudgetProvider } from "./sessions/BudgetProvider";
 import { isTaskReminder } from "./sessions/taskTimeline";
 import { listen } from "@tauri-apps/api/event";
 import { LanguageToggle, ThemeToggle } from "../layout";
@@ -505,6 +506,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
 
         <main className="db-main">
           {navigationReady && (
+            <BudgetProvider onOpen={() => openRoute("tasks")}>
             <Suspense fallback={<div role="status" className="db-page">{t("common.loading")}</div>}>
               {view === "overview" ? (
                 syncReady ? <OverviewPage agentVisibility={agentVisibility} /> :
@@ -546,6 +548,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
                 />
               )}
             </Suspense>
+            </BudgetProvider>
           )}
         </main>
       </div>

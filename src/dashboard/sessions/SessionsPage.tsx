@@ -7,6 +7,7 @@ import { useI18n } from "../../i18n";
 import { AlertBanner, EmptyState } from "../../layout";
 import { DropdownMenu } from "../../DropdownMenu";
 import { formatTokensLocale } from "../../format";
+import { BudgetPanel } from "./BudgetPanel";
 import { useCurrencyPref } from "../settings/currencyPref";
 import { costOf } from "../overview/derive";
 import { sourceLabel, sourceShortLabel } from "../logs/model";
@@ -823,6 +824,8 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
             : currency.toUpperCase() + " · " + t("dashboard.sessions.metricSources") + " " + sources.size}
         />
       </div>}
+
+      {tab === "tasks" && <BudgetPanel sessions={sessions} currency={currency} />}
 
       {loading && feed == null ? (
         <Card>
