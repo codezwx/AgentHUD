@@ -279,6 +279,37 @@ try {
     assert.equal(monthlyForecast(history(29, [22,23,24]), [0], "usd", 21, 30, 0).estimate.total, 22.5);
     assert.equal(monthlyForecast(hist, [0], "cny", 896, 1100, 0).estimate.pace, 21);
     assert.equal(near.forecast, null);
+    const { backtest } = await server.ssrLoadModule("/src/dashboard/sessions/BudgetBacktest.tsx");
+    const calendar = Array.from({ length: 29 }, (_, i) => ({
+      start: day(i + 1), end: day(i + 2), usd: 0, cny: 0, missing: 0, requests: 0,
+    }));
+    const bins = calendar.map(d => ({ ...d, usd: 1, cny: 7, requests: 1, project: root.project }));
+    const month = { from: day(1), to: day(30), sessions: [root], days: calendar, daily: [bins] };
+    const baseline = backtest(month, monthly);
+    assert.equal(baseline.samples, 26);
+    assert.equal(baseline.mae, 0);
+    assert.equal(baseline.rows[2].estimate, null);
+    assert.equal(baseline.rows[3].estimate.total, 203);
+    const shock = bins.map((bin, i) => i === 9 ? { ...bin, cny: 77 } : bin);
+    const changed = backtest({ ...month, daily: [shock] }, monthly);
+    assert.equal(changed.final.amount, 273);
+    assert.equal(changed.rows[9].estimate.total, 203);
+    assert.equal(changed.rows[9].error, -70);
+    assert.ok(changed.rows[9].spike);
+    assert.equal(changed.rows[10].estimate.total, 463);
+    assert.equal(changed.rows[10].error, 190);
+    const unpriced = backtest({ ...month, daily: [bins.map((d, i) => i === 9 ? { ...d, missing: 1 } : d)] }, monthly);
+    assert.equal(unpriced.rows[9].estimate.total, 203);
+    assert.equal(unpriced.rows[10].estimate, null);
+    assert.equal(unpriced.mae, null);
+    const moved = backtest({ ...month, sessions: [{ ...root, project: "/future" }, first],
+      daily: [bins.map((d, i) => i === 28 ? { ...d, project: "/future" } : d), bins] }, monthly);
+    assert.equal(moved.rows[28].estimate.total, 406);
+    assert.equal(moved.final.requests, 0);
+    const laterParent = backtest({ ...month, sessions: [root, first],
+      daily: [[{ ...bins[28], project: "/future" }], bins] }, monthly);
+    assert.equal(laterParent.rows[28].estimate.total, 203);
+    assert.equal(backtest({ ...month, sessions: [], daily: [] }, monthly).samples, 0);
     const side = compareSide(groupTasks(samples)[0]);
     const { rankingData, rankTasks } =
       await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");

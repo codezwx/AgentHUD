@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession } from "../../types";
+import { BudgetBacktest } from "./BudgetBacktest";
 import { ruleKey, useBudgets, validRule, type Cycle, type Rule } from "./BudgetProvider";
 import { formatTaskCost, stamp, targetName, taskCosts } from "./taskTimeline";
 import { SessionPager, PICK_SIZE } from "./SessionPager";
@@ -90,6 +91,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
               <button type="button" className="db-linkbtn" onClick={() => setRemove("")}>{t("common.cancel")}</button>
             </>}
         </div>
+        {rule.cycle === "month" && <BudgetBacktest rule={rule} />}
         {row && <>
           <div className="db-compare__links">
             <progress max={1} value={Math.min(row.ratio, 1)} aria-label={rule.path} />

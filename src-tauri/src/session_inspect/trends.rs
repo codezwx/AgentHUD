@@ -10,6 +10,8 @@ pub(super) struct Day {
     cny: f64,
     requests: i64,
     missing: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
 }
 
 impl Day {
@@ -49,12 +51,25 @@ pub(crate) struct Period {
     daily: Vec<Vec<Day>>,
 }
 
+// Keep each day's last recorded project so a later move cannot change earlier forecasts.
+fn record_projects(rows: &[RequestLogRow], bins: &mut [Day]) {
+    for row in rows.iter().rev() {
+        if let Some(path) = row.project.as_ref().filter(|p| !p.is_empty()) {
+            let index = bins.partition_point(|day| day.end <= row.started_at);
+            if let Some(day) = bins.get_mut(index) {
+                day.project.get_or_insert_with(|| path.clone());
+            }
+        }
+    }
+}
+
 fn period(
     from: i64,
     to: i64,
     prices: &mut SessionPrices<'_>,
     fx: f64,
     include_days: bool,
+    replay: bool,
 ) -> Result<Period, String> {
     // Resolve local day boundaries once for all sessions, including DST transitions.
     let calendar = if include_days {
@@ -105,6 +120,12 @@ fn period(
                 false,
                 &mut bins,
             );
+            if replay {
+                record_projects(&rows, &mut bins);
+                bins.retain(|day| day.requests > 0);
+                bins.shrink_to_fit();
+                session.task_models.clear();
+            }
             let info = meta.info(source, &id, &session.model_id);
             session.title = titles.remove(&id).or(info.title);
             session.project = session.project.or(info.project);
@@ -140,8 +161,8 @@ pub async fn get_project_trends(window_hours: i64, end_ms: i64) -> Result<[Perio
         let mut prices = SessionPrices::new(&pricing.usd);
         let fx = crate::load_fx_rate();
         Ok([
-            period(end - 2 * span, end - span, &mut prices, fx, true)?,
-            period(end - span, end, &mut prices, fx, true)?,
+            period(end - 2 * span, end - span, &mut prices, fx, true, false)?,
+            period(end - span, end, &mut prices, fx, true, false)?,
         ])
     })
     .await
@@ -184,7 +205,14 @@ pub async fn get_project_budgets(
         let mut prices = SessionPrices::new(&pricing.usd);
         let fx = crate::load_fx_rate();
         let mut load = |month| {
-            let mut result = period(budget_start(end, month)?, end, &mut prices, fx, month)?;
+            let mut result = period(
+                budget_start(end, month)?,
+                end,
+                &mut prices,
+                fx,
+                month,
+                false,
+            )?;
             compact_budget_days(&mut result.daily);
             Ok::<_, String>(result)
         };
@@ -197,10 +225,70 @@ pub async fn get_project_budgets(
     .map_err(|e| e.to_string())?
 }
 
+fn closed_month(now: i64, year: i32, month: u32) -> Result<(i64, i64), String> {
+    use crate::local_day::{local_day_start_on_or_after_date, local_naive_at};
+    use chrono::{Datelike, Months, NaiveDate};
+    let current = local_naive_at(now)
+        .and_then(|dt| dt.date().with_day(1))
+        .ok_or("Invalid clock")?;
+    let first = NaiveDate::from_ymd_opt(year, month, 1).ok_or("Invalid month")?;
+    if first >= current || first < current - Months::new(12) {
+        return Err("Select a completed month in the last year".into());
+    }
+    let start = |date| local_day_start_on_or_after_date(date).ok_or("Invalid month boundary");
+    Ok((start(first)?, start(first + Months::new(1))?))
+}
+
+#[tauri::command]
+pub async fn get_budget_backtest(year: i32, month: u32) -> Result<Period, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (from, to) = closed_month(now_ms(), year, month)?;
+        let pricing = crate::load_pricing()?;
+        period(
+            from,
+            to,
+            &mut SessionPrices::new(&pricing.usd),
+            crate::load_fx_rate(),
+            true,
+            true,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::make_session_row;
     use super::*;
+
+    #[test]
+    fn backtest_uses_closed_months_and_preserves_project_moves() {
+        let now = crate::local_day::local_day_start_on_date(
+            chrono::NaiveDate::from_ymd_opt(2025, 2, 5).unwrap(),
+        )
+        .unwrap();
+        let (from, to) = closed_month(now, 2024, 2).unwrap();
+        assert!(closed_month(now, 2024, 1).is_err());
+        assert!(closed_month(now, 2025, 2).is_err());
+        assert!(closed_month(now, 2025, 3).is_err());
+        assert_eq!(
+            closed_month(now, 2025, 1).unwrap().0,
+            closed_month(now, 2024, 12).unwrap().1
+        );
+        let mut bins = days(from, to).unwrap();
+        assert_eq!(bins.len(), 29);
+        let mut rows = Vec::new();
+        for (ts, path) in [(from, "a"), (from + 1, "b"), (bins[1].start, "c")] {
+            let mut row = make_session_row("codex", ts, 1, 0, 0, 1);
+            row.project = Some(path.into());
+            rows.push(row);
+        }
+        record_projects(&rows, &mut bins);
+        assert_eq!(bins[0].project.as_deref(), Some("b"));
+        assert_eq!(bins[1].project.as_deref(), Some("c"));
+        assert_eq!(bins[2].project, None);
+    }
 
     #[test]
     fn budget_windows_reset_at_local_midnight_and_month_start() {

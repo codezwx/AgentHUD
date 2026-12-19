@@ -4281,6 +4281,7 @@ pub fn run() {
             session_inspect::get_live_sessions,
             session_inspect::trends::get_project_trends,
             session_inspect::trends::get_project_budgets,
+            session_inspect::trends::get_budget_backtest,
             session_inspect::tools::get_session_tools,
             // HUD 详情卡（独立窗口）：开卡登记锚点 → 卡片页量尺寸后摆窗口
             // 并 show（此时内容仍是隐藏态，不会被看见）→ 播完退出动画再真

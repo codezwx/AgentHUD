@@ -167,6 +167,14 @@ try {
       window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
         window.call = [cmd, args];
         const snapshot = window.snapshot[1];
+        if (cmd === "get_budget_backtest") {
+          const start = d => new Date(args.year, args.month - 1, d).getTime();
+          const n = new Date(args.year, args.month, 0).getDate();
+          const days = Array.from({ length: n }, (_, i) => ({ start: start(i+1), end: start(i+2) }));
+          const sessions = window.emptyMonth ? [] : [snapshot.sessions[0]];
+          return { from: start(1), to: start(n+1), days, sessions, daily: sessions.map(() =>
+            days.map((d, i) => ({ ...d, usd: i === 8 ? 10 : 1, cny: 7, requests: 1, missing: 0, project: "/one" }))) };
+        }
         const day = d => new Date(2026, 2, d).getTime();
         const days = Array.from({ length: 8 }, (_, i) => ({ start: day(i+1), end: day(i+2) }));
         const monthly = { ...snapshot, from: day(1), to: new Date(2026, 2, 8, 12).getTime(), days,
@@ -217,13 +225,26 @@ try {
     assert.match(await forecast.innerText(), /\$8.14/);
     assert.match(await forecast.innerText(), /Mar 22|3月22日/);
     assert.equal(await alert.count(), 0);
+    const test = budget.locator(".db-backtest");
+    assert.equal(await test.count(), 1);
+    await test.locator("summary").click();
+    await test.locator("table").waitFor();
+    assert.equal(await test.locator("option").count(), 12);
+    assert.match(await test.innerText(), /平均绝对误差|Mean absolute error/);
+    assert.match(await test.locator("tbody tr").nth(8).innerText(), /突增|Spike/);
+    assert.match(await test.locator("tbody tr").nth(8).innerText(), /−\$9.00/);
+    await page.evaluate(() => { window.emptyMonth = true; });
+    await test.locator("select").selectOption("1");
+    await test.getByText(/没有请求记录|No requests/).waitFor();
+    assert.equal(await test.locator("table").count(), 0);
+    await test.locator("summary").click();
     await rule.last().locator("button").nth(1).click();
     await rule.last().locator("button").nth(1).click();
     assert.equal(await rule.count(), 1);
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log("Task comparison, project costs, budget thresholds, monthly forecast and deletion passed.");
+  console.log("Task comparison, project costs, budget thresholds, monthly forecast, backtest and deletion passed.");
 } finally {
   await browser.close();
 }
