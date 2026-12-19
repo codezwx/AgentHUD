@@ -6,7 +6,7 @@
  * 折算提示展示（与差异面板的「≈ ¥」同口径）。原窄窗 PricingPanel 已随二期
  * 减负移除，本宽表为价格编辑的唯一实现。
  */
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { Currency, ModelPrice } from "../../types";
 import { useI18n, type MessageKey } from "../../i18n";
 import {
@@ -27,7 +27,10 @@ function sourceLabelKey(source: PriceSource): MessageKey {
       : "dashboard.pricing.sourceUnpriced";
 }
 
-export function PriceTable({
+const PAGE_SIZE = 50;
+
+export const PriceTable = memo(function PriceTable({
+  disabled,
   rows,
   total,
   currency,
@@ -37,6 +40,7 @@ export function PriceTable({
   onCommit,
   onRemove,
 }: {
+  disabled: boolean;
   /** 过滤后要展示的行 */
   rows: PriceRow[];
   /** 过滤前的总行数（区分「一个模型都没有」与「搜索无结果」两种空态） */
@@ -50,6 +54,10 @@ export function PriceTable({
 }) {
   const { t } = useI18n();
 
+  const [requested, setPage] = useState(1);
+  const pages = Math.ceil(rows.length / PAGE_SIZE);
+  const page = Math.min(requested, pages);
+
   if (rows.length === 0) {
     return (
       <div className="db-empty">
@@ -61,42 +69,53 @@ export function PriceTable({
   }
 
   return (
-    <div className="db-price-wrap">
-      <table className="db-table db-price-table">
-        <thead>
-          <tr>
-            <th>{t("dashboard.pricing.colModel")}</th>
-            {PRICE_FIELDS.map((field) => (
-              <th key={field.key} className="db-table__num">
-                {t(field.labelKey)}
+    <fieldset disabled={disabled} className="min-w-0">
+      <div key={page} className="db-price-wrap">
+        <table className="db-table db-price-table">
+          <thead>
+            <tr>
+              <th>{t("dashboard.pricing.colModel")}</th>
+              {PRICE_FIELDS.map((field) => (
+                <th key={field.key} className="db-table__num">
+                  {t(field.labelKey)}
+                </th>
+              ))}
+              <th>{t("dashboard.pricing.colSource")}</th>
+              <th className="db-price-table__ops">
+                {t("dashboard.pricing.colActions")}
               </th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((row) => (
+              <PriceRowView
+                key={row.id}
+                row={row}
+                currency={currency}
+                fxRate={fxRate}
+                dIn={draft[`${row.id}|input`]}
+                dOut={draft[`${row.id}|output`]}
+                dCache={draft[`${row.id}|cache_read`]}
+                onDraftChange={onDraftChange}
+                onCommit={onCommit}
+                onRemove={onRemove}
+              />
             ))}
-            <th>{t("dashboard.pricing.colSource")}</th>
-            <th className="db-price-table__ops">
-              {t("dashboard.pricing.colActions")}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <PriceRowView
-              key={row.id}
-              row={row}
-              currency={currency}
-              fxRate={fxRate}
-              dIn={draft[`${row.id}|input`]}
-              dOut={draft[`${row.id}|output`]}
-              dCache={draft[`${row.id}|cache_read`]}
-              onDraftChange={onDraftChange}
-              onCommit={onCommit}
-              onRemove={onRemove}
-            />
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </tbody>
+        </table>
+      </div>
+      {pages > 1 && (
+        <div className="db-pager">
+          <button type="button" className="db-btn db-btn--sm" disabled={page === 1}
+            onClick={() => setPage(page - 1)}>‹ {t("dashboard.logs.pagePrev")}</button>
+          <span className="db-pager__info num">{t("dashboard.logs.pageInfo", { page, total: pages })}</span>
+          <button type="button" className="db-btn db-btn--sm" disabled={page === pages}
+            onClick={() => setPage(page + 1)}>{t("dashboard.logs.pageNext")} ›</button>
+        </div>
+      )}
+    </fieldset>
   );
-}
+});
 
 /** 单行（memo：草稿按三个原始类型 props 传递，键入时只重渲染这一行） */
 const PriceRowView = memo(function PriceRowView({

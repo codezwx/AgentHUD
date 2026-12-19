@@ -18,6 +18,34 @@ try {
       server.ssrLoadModule(`/src/dashboard/${page}/model.ts`)
     )
   );
+  {
+    const { buildPriceRows, filterPriceRows, mergePriceDrafts } =
+      await server.ssrLoadModule("/src/dashboard/pricing/helpers.ts");
+    const { lookupPrice } = await server.ssrLoadModule("/src/modelName.ts");
+    const base = { input: 2, output: 5, cache_read: 1, cache_write: 3 };
+    const config = { hidden: ["hidden"], usd: {
+      "GLM-4.6": base, "glm-4-6": { ...base, input: 9 }, "model|x": base,
+      Other: base, OTHER: { ...base, input: 4 }, HIDDEN: base,
+    } };
+    const rows = buildPriceRows(config, ["provider/GLM-4.6", "glm-4-6", "unknown", "hidden"].map(model_id => ({ model_id })));
+    assert.ok(!rows.some(row => row.id.toLowerCase() === "hidden"));
+    for (const row of rows) {
+      const match = lookupPrice(config.usd, row.id);
+      assert.equal(row.configured, !!match);
+      if (match) assert.deepEqual(row.price, match);
+    }
+    assert.deepEqual(filterPriceRows(rows, "PROVIDER  glm-4-6").map(r => r.id), ["provider/GLM-4.6"]);
+    assert.equal(filterPriceRows(rows, "  "), rows);
+    const saved = mergePriceDrafts(config, {
+      "model|x|input": "1.25", "model|x|output": "7", "glm-4.6|cache_read": "0.2",
+    });
+    assert.deepEqual(saved.usd["model|x"], { ...base, input: 1.25, output: 7 });
+    assert.deepEqual(saved.usd["glm-4.6"], { ...base, cache_read: 0.2 });
+    assert.equal(saved.usd["GLM-4.6"], undefined);
+    assert.equal(saved.usd.OTHER.input, 4);
+    assert.equal(saved.usd.Other.input, 2);
+    assert.equal(config.usd["model|x"].input, 2);
+  }
   const { hasRemoteUsage } = await server.ssrLoadModule("/src/merge.ts");
   assert.equal(hasRemoteUsage({ overall: { requests: 0, total_tokens: 0 } }), false);
   assert.equal(hasRemoteUsage({ overall: { requests: 1, total_tokens: 0 } }), true);

@@ -813,6 +813,9 @@ export const dashboard = {
   "dashboard.pricing.noDiff": "无差异，价格已是最新",
   "dashboard.pricing.collapse": "收起",
   "dashboard.pricing.applying": "应用中…",
+  "dashboard.pricing.saveBeforeApply": "请先保存手动编辑的价格，再应用选中更新。",
+  "dashboard.pricing.selectNew": "全选新增模型",
+  "dashboard.pricing.selectChanged": "全选价格变动",
   "dashboard.pricing.applySelected": "应用选中",
   "dashboard.pricing.applySelectedCount": "应用选中 ({count})",
 

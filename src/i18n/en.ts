@@ -2448,6 +2448,9 @@ export const en: typeof zh = {
     "dashboard.pricing.noDiff": "No differences, prices are up to date",
     "dashboard.pricing.collapse": "Collapse",
     "dashboard.pricing.applying": "Applying…",
+    "dashboard.pricing.saveBeforeApply": "Save your manual price edits before applying updates.",
+    "dashboard.pricing.selectNew": "Select all new models",
+    "dashboard.pricing.selectChanged": "Select all price changes",
     "dashboard.pricing.applySelected": "Apply selected",
     "dashboard.pricing.applySelectedCount": "Apply selected ({count})",
 

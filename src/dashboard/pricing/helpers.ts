@@ -5,7 +5,7 @@
  * 已随二期减负移除，本模块为唯一实现）。
  */
 import type { ModelInfo, ModelPrice, PricingConfig } from "../../types";
-import { canonicalModelId, displayModelName, lookupPrice } from "../../modelName";
+import { canonicalModelId, displayModelName, indexPrices, lookupPrice, priceLookupKey } from "../../modelName";
 import type { MessageKey } from "../../i18n";
 
 /** 可编辑的价格字段（顺序即表格列顺序；ModelPrice 实际只有这三项） */
@@ -67,6 +67,7 @@ export interface PriceRow {
   id: string;
   /** 展示名（剥 provider 前缀，仅标签用） */
   displayName: string;
+  searchKey: string;
   /** 当前价格（无配置为 ZERO_PRICE 占位） */
   price: ModelPrice;
   /** 价格表中是否有该模型条目 */
@@ -91,7 +92,7 @@ export function buildPriceRows(
   const seen = new Set<string>();
   const ids: string[] = [];
   for (const id of [
-    ...models.map((model) => model.model_id),
+    ...dbIds,
     ...Object.keys(pricing.usd),
   ]) {
     const key = canonicalModelId(id);
@@ -101,14 +102,50 @@ export function buildPriceRows(
     ids.push(id);
   }
   ids.sort();
+  const index = indexPrices(pricing.usd);
   return ids.map((id) => {
-    const price = lookupPrice(pricing.usd, id);
+    const price = lookupPrice(pricing.usd, id, index);
     return {
       id,
       displayName: displayModelName(id),
+      searchKey: priceLookupKey(id),
       price: price ?? ZERO_PRICE,
       configured: price != null,
       source: !dbIds.has(id) ? "manual" : price != null ? "configured" : "unpriced",
     };
   });
+}
+
+export function filterPriceRows(rows: PriceRow[], query: string) {
+  const terms = priceLookupKey(query).split(" ").filter(Boolean);
+  return terms.length ? rows.filter(row => terms.every(term => row.searchKey.includes(term))) : rows;
+}
+
+// 模型 ID 可能含有分隔符，只有最后一段是字段名。
+export function draftModelId(key: string) {
+  return key.slice(0, key.lastIndexOf("|"));
+}
+
+/** 只合并编辑过的归一键，其他模型保持原始写法和价格。 */
+export function mergePriceDrafts(pricing: PricingConfig, draft: Record<string, string>): PricingConfig {
+  const entries = Object.entries(draft);
+  if (!entries.length) return pricing;
+  const index = entries.length > 1 ? indexPrices(pricing.usd) : undefined;
+  const edits = new Map<string, { id: string; price: ModelPrice }>();
+  for (const [key, raw] of entries) {
+    const id = draftModelId(key);
+    const field = key.slice(id.length + 1);
+    if (!PRICE_FIELDS.some(item => item.key === field)) continue;
+    const target = canonicalModelId(id);
+    const base = edits.get(target)?.price ?? lookupPrice(pricing.usd, id, index) ?? ZERO_PRICE;
+    edits.set(target, { id, price: { ...base, [field]: parseDraft(raw) } });
+  }
+  if (!edits.size) return pricing;
+  const usd = new Map(Object.entries(pricing.usd));
+  for (const id of usd.keys()) {
+    const edit = edits.get(canonicalModelId(id));
+    if (edit && edit.id !== id) usd.delete(id);
+  }
+  for (const { id, price } of edits.values()) usd.set(id, price);
+  return { ...pricing, usd: Object.fromEntries(usd) };
 }

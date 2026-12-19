@@ -15,6 +15,9 @@ export function DiffPanel({
   selected,
   fxRate,
   applying,
+  busy,
+  dirty,
+  onSelectGroup,
   onToggle,
   onApply,
   onCollapse,
@@ -27,6 +30,9 @@ export function DiffPanel({
   selected: Set<string>;
   fxRate: number;
   applying: boolean;
+  busy: boolean;
+  dirty: boolean;
+  onSelectGroup: (ids: string[], checked: boolean) => void;
   onToggle: (key: string) => void;
   onApply: () => void;
   onCollapse: () => void;
@@ -53,7 +59,7 @@ export function DiffPanel({
             type="button"
             className="db-btn db-btn--primary"
             onClick={onApply}
-            disabled={applying || selected.size === 0}
+            disabled={applying || busy || dirty || selected.size === 0}
           >
             {applying
               ? t("dashboard.pricing.applying")
@@ -106,6 +112,22 @@ export function DiffPanel({
         </div>
       )}
 
+      {dirty && <p className="db-diff__hint">{t("dashboard.pricing.saveBeforeApply")}</p>}
+      <div className="db-diff__actions">
+        {(["new_models", "changed"] as const).map(group => {
+          const ids = diff[group].map(item => item.model_id);
+          if (!ids.length) return null;
+          const checked = ids.every(id => selected.has(id));
+          return (
+            <label key={group} className="db-diff__actions">
+              <input type="checkbox" checked={checked} disabled={applying}
+                ref={node => { if (node) node.indeterminate = !checked && ids.some(id => selected.has(id)); }}
+                onChange={event => onSelectGroup(ids, event.target.checked)} />
+              {t(group === "new_models" ? "dashboard.pricing.selectNew" : "dashboard.pricing.selectChanged")} ({ids.length})
+            </label>
+          );
+        })}
+      </div>
       <div className="db-diff__list">
         {/* 新增模型（参考有、用户未配置） */}
         {diff.new_models.map((item) => {
@@ -114,6 +136,7 @@ export function DiffPanel({
             <label key={`new-${key}`} className="db-diff__item">
               <input
                 type="checkbox"
+                disabled={applying}
                 checked={selected.has(key)}
                 onChange={() => onToggle(key)}
                 className="db-diff__check"
@@ -150,6 +173,7 @@ export function DiffPanel({
             <label key={`chg-${key}`} className="db-diff__item">
               <input
                 type="checkbox"
+                disabled={applying}
                 checked={selected.has(key)}
                 onChange={() => onToggle(key)}
                 className="db-diff__check"

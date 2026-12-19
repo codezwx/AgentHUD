@@ -25,6 +25,7 @@
  */
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -50,7 +51,7 @@ import {
   savePricing,
   syncModelsdevPricing,
 } from "../api";
-import { canonicalModelId, lookupPrice } from "../modelName";
+import { canonicalModelId } from "../modelName";
 import { AlertBanner } from "../layout";
 import { useI18n } from "../i18n";
 import { Card, PageTitleWithDesc, Skeleton } from "./primitives";
@@ -60,7 +61,9 @@ import { DiffPanel } from "./pricing/DiffPanel";
 import { PriceTable } from "./pricing/PriceTable";
 import {
   PRICE_FIELDS,
-  ZERO_PRICE,
+  draftModelId,
+  filterPriceRows,
+  mergePriceDrafts,
   buildPriceRows,
   parseDraft,
   type PriceRow,
@@ -182,11 +185,17 @@ export function PricingPage() {
   const [diffSource, setDiffSource] = useState<"builtin" | "modelsdev">(
     "builtin"
   );
-  // diffSource 的 ref 镜像（与 draftRef 同模式）：晚到的异步结果落地前校验当前来源
-  const diffSourceRef = useRef<"builtin" | "modelsdev">("builtin");
-  useLayoutEffect(() => {
-    diffSourceRef.current = diffSource;
-  }, [diffSource]);
+  // 首屏与手动检查共享在途读取；仅最后一次选择的参考源可更新界面。
+  const diffRequest = useRef(0);
+  const builtinRead = useRef<Promise<PricingDiff> | null>(null);
+  const readBuiltin = useCallback(() => {
+    if (builtinRead.current) return builtinRead.current;
+    const pending = checkPricingUpdates().finally(() => {
+      if (builtinRead.current === pending) builtinRead.current = null;
+    });
+    builtinRead.current = pending;
+    return pending;
+  }, []);
   const [syncing, setSyncing] = useState(false);
   const [modelsdevMeta, setModelsdevMeta] = useState<{
     fetchedAt: number;
@@ -198,6 +207,12 @@ export function PricingPage() {
   // 后台价格同步发现其他设备更新时置位；有未保存草稿则只提示、不覆盖
   const [remoteUpdate, setRemoteUpdate] = useState(false);
   const dirtyRef = useRef(false);
+  const remoteRead = useRef(0);
+  const writing = useRef(false);
+  useLayoutEffect(() => {
+    writing.current = saving || applying;
+    if (writing.current) remoteRead.current++;
+  }, [saving, applying]);
 
   // 读取价格配置（首载与错误态重试共用）：失败时保留错误态，重试期间
   // pricingLoading=true 让重试按钮进入加载态
@@ -240,25 +255,21 @@ export function PricingPage() {
 
   // 把某个来源的 diff 结果写入共享状态（更新差异数 + 默认勾选全部新增项，
   // 变动项默认不勾以保护用户自定义）
-  const applyDiffState = (next: PricingDiff) => {
+  const applyDiffState = useCallback((next: PricingDiff) => {
     setDiff(next);
     setUpdateCount(next.new_models.length + next.changed.length);
     setSelected(new Set(next.new_models.map((item) => item.model_id)));
-  };
+  }, []);
 
   // 进入价格设置时静默检查一次差异，有差异则在按钮显示红点（纯本地对比，秒回不联网）。
   // 差异判定只看 USD 原始价（人民币按汇率折算展示，不参与判定）。
   useEffect(() => {
-    checkPricingUpdates()
-      .then((result) => {
-        // 内置检查内部含 codex 导入冷启动、可能晚到数秒：期间用户若已切到
-        // models.dev 来源，丢弃这份过期结果，避免来源标注与数据错位
-        if (diffSourceRef.current !== "builtin") return;
-        applyDiffState(result);
-      })
-      .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const request = ++diffRequest.current;
+    void readBuiltin().then(result => {
+      if (request === diffRequest.current) applyDiffState(result);
+    }).catch(() => {});
+    return () => { diffRequest.current++; };
+  }, [readBuiltin, applyDiffState]);
 
   // 切换某条差异的勾选状态
   const toggleSelect = (key: string) => {
@@ -272,7 +283,8 @@ export function PricingPage() {
 
   // 应用勾选的价格更新：把勾选项的美元价合并进 pricing 并保存，绝不自动覆盖未勾选项
   const handleApplyUpdates = async () => {
-    if (!diff) return;
+    if (!diff || dirtyRef.current || saving || applying || syncing) return;
+    diffRequest.current++;
     setApplying(true);
     setError(null);
     try {
@@ -289,6 +301,7 @@ export function PricingPage() {
         return;
       }
       const updated = await applyPricingUpdates(items);
+      builtinRead.current = null;
       setPricing(updated);
       setSavedJson(JSON.stringify(updated));
       setDraft({});
@@ -323,25 +336,29 @@ export function PricingPage() {
 
   // 对比并展示差异（纯本地对比内置参考表，无网络请求）
   const runDiff = async () => {
+    const request = ++diffRequest.current;
     setError(null);
     try {
-      const result = await checkPricingUpdates();
+      const result = await readBuiltin();
+      if (request !== diffRequest.current) return;
       setDiffSource("builtin");
       setModelsdevMeta(null);
       applyDiffState(result);
       setDiffPanel(true);
     } catch (e) {
-      setError(String(e));
+      if (request === diffRequest.current) setError(String(e));
     }
   };
 
   // 从 models.dev 在线同步官方厂商价格（网络失败自动降级本地缓存）。
   // 结果与内置表来源互斥：直接覆盖当前 diff 状态
   const runModelsdevSync = async () => {
+    const request = ++diffRequest.current;
     setError(null);
     setSyncing(true);
     try {
       const result = await syncModelsdevPricing();
+      if (request !== diffRequest.current) return;
       setDiffSource("modelsdev");
       setModelsdevMeta({
         fetchedAt: result.fetched_at,
@@ -383,27 +400,7 @@ export function PricingPage() {
     (modelId: string, key: keyof ModelPrice) => {
       const raw = draftRef.current[`${modelId}|${key}`];
       if (raw === undefined) return; // 没编辑过，跳过
-      const num = parseDraft(raw);
-      setPricing((prev) => {
-        if (!prev) return prev;
-        const cur = prev.usd ?? {};
-        // 表单按归一名去重只显示一行；写入时把同归一键（大小写/隐藏字符变体）
-        // 的残留条目合并掉，避免残留条目被兜底查找优先命中，让编辑看起来不生效。
-        // 合并域用 canonicalModelId（与表单行分组同域）
-        const target = canonicalModelId(modelId);
-        const next: Record<string, ModelPrice> = {};
-        for (const [k, v] of Object.entries(cur)) {
-          if (k !== modelId && canonicalModelId(k) === target) continue;
-          next[k] = v;
-        }
-        next[modelId] = {
-          // 与窄窗同基底：优先沿用该行现值，其次沿用兜底命中的既有三元组
-          // （展示 id 与价格表键名不一致时，避免把未编辑的字段清零）
-          ...(cur[modelId] ?? lookupPrice(cur, modelId) ?? ZERO_PRICE),
-          [key]: num,
-        };
-        return { ...prev, usd: next };
-      });
+      setPricing(prev => prev && mergePriceDrafts(prev, { [`${modelId}|${key}`]: raw }));
     },
     []
   );
@@ -411,33 +408,7 @@ export function PricingPage() {
   const handleSave = async () => {
     if (!pricing) return;
     // 保存前把所有未 commit 的草稿落盘（只存美元价）
-    const merged = { ...pricing };
-    const cur = { ...(merged.usd ?? {}) };
-    for (const [draftKey, raw] of Object.entries(draft)) {
-      const [modelId, key] = draftKey.split("|") as [string, keyof ModelPrice];
-      cur[modelId] = {
-        // 与 commitDraft 同基底：优先沿用兜底命中的既有三元组，避免丢其他字段
-        ...(cur[modelId] ?? lookupPrice(cur, modelId) ?? ZERO_PRICE),
-        [key]: parseDraft(raw),
-      };
-    }
-    // 与 commitDraft 同域（canonicalModelId）：只合并本次被编辑展示键的
-    // 大小写/隐藏字符残留写法；两者都未编辑的条目保持原样，不做静默折叠
-    const edited = new Set(Object.keys(draft).map((dk) => dk.split("|")[0]));
-    const consolidated: Record<string, ModelPrice> = {};
-    for (const [k, v] of Object.entries(cur)) {
-      const target = canonicalModelId(k);
-      const kept = Object.keys(consolidated).find(
-        (c) => canonicalModelId(c) === target
-      );
-      if (kept === undefined) {
-        consolidated[k] = v;
-      } else if (edited.has(k) && !edited.has(kept)) {
-        consolidated[k] = v;
-        delete consolidated[kept];
-      }
-    }
-    merged.usd = consolidated;
+    const merged = mergePriceDrafts(pricing, draft);
 
     setSaving(true);
     setError(null);
@@ -479,12 +450,13 @@ export function PricingPage() {
     const nextDraft: Record<string, string> = {};
     for (const [draftKey, v] of Object.entries(prevDraft)) {
       // 草稿键前缀按归一匹配：同模型任何写法的残留草稿都不会再被 handleSave 写回
-      if (canonicalModelId(draftKey.split("|")[0]) === target) continue;
+      if (canonicalModelId(draftModelId(draftKey)) === target) continue;
       nextDraft[draftKey] = v;
     }
     setDraft(nextDraft);
     setPricing(next);
     setError(null);
+    setSaving(true);
     try {
       await savePricing(next);
       // 即时落盘动作也是「已保存」状态：快照一并推进，避免误报未保存
@@ -493,6 +465,8 @@ export function PricingPage() {
       setPricing(prev);
       setDraft(prevDraft);
       setError(String(e));
+    } finally {
+      setSaving(false);
     }
   }, []);
 
@@ -509,12 +483,15 @@ export function PricingPage() {
     };
     setPricing(next);
     setError(null);
+    setSaving(true);
     try {
       await savePricing(next);
       setSavedJson(JSON.stringify(next));
     } catch (e) {
       setPricing(prev);
       setError(String(e));
+    } finally {
+      setSaving(false);
     }
   }, []);
 
@@ -531,16 +508,8 @@ export function PricingPage() {
     () => (pricing ? buildPriceRows(pricing, models) : []),
     [pricing, models]
   );
-  // 搜索过滤：模型 id 与展示名都可命中（大小写不敏感）
-  const visibleRows = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
-    if (!keyword) return rows;
-    return rows.filter(
-      (row) =>
-        row.id.toLowerCase().includes(keyword) ||
-        row.displayName.toLowerCase().includes(keyword)
-    );
-  }, [rows, query]);
+  const search = useDeferredValue(query);
+  const visibleRows = useMemo(() => filterPriceRows(rows, search), [rows, search]);
 
   // dirty 派生（必须位于下方 if (!pricing) 早退之前）：草稿非空，或内存配置与
   // 已落盘快照不一致（行内编辑/新增模型都改内存等「保存」统一落盘）。
@@ -565,13 +534,19 @@ export function PricingPage() {
     listen<{ concurrent?: boolean; local?: boolean }>("zbar://pricing-updated", (event) => {
       // 本窗刚保存的本地事件：state 已是最新，无需重读/提示
       if (event.payload?.local) return;
+      const request = ++remoteRead.current;
       const concurrent = event.payload?.concurrent === true;
-      if (dirtyRef.current) {
+      if (dirtyRef.current || writing.current) {
         setRemoteUpdate(true);
         return;
       }
       Promise.all([fetchPricing(), loadFxRate().catch(() => null)])
         .then(([next, rate]) => {
+          if (cancelled || request !== remoteRead.current) return;
+          if (dirtyRef.current || writing.current) {
+            setRemoteUpdate(true);
+            return;
+          }
           setPricing(next);
           setSavedJson(JSON.stringify(next));
           // 同模型被其他设备同时修改时服务端已按最后写入合并，这里保留
@@ -628,7 +603,7 @@ export function PricingPage() {
     setDraft((prev) => {
       const next: Record<string, string> = {};
       for (const [draftKey, v] of Object.entries(prev)) {
-        if (canonicalModelId(draftKey.split("|")[0]) === target) continue;
+        if (canonicalModelId(draftModelId(draftKey)) === target) continue;
         next[draftKey] = v;
       }
       return next;
@@ -707,6 +682,7 @@ export function PricingPage() {
                 label: t("dashboard.pricing.checkUpdates"),
                 icon: <CheckUpdatesIcon />,
                 onSelect: runDiff,
+                disabled: applying || syncing,
               },
               {
                 key: "sync-modelsdev",
@@ -715,7 +691,7 @@ export function PricingPage() {
                   : t("dashboard.pricing.syncModelsdev"),
                 icon: <ModelsdevSyncIcon />,
                 onSelect: runModelsdevSync,
-                disabled: syncing,
+                disabled: syncing || applying,
               },
             ]}
             badge={
@@ -729,7 +705,7 @@ export function PricingPage() {
             type="button"
             className={`db-btn db-btn--primary ${dirty ? "db-btn--dirty" : ""}`}
             onClick={handleSave}
-            disabled={saving}
+            disabled={saving || applying}
           >
             {saving
               ? t("common.saving")
@@ -836,6 +812,16 @@ export function PricingPage() {
           selected={selected}
           fxRate={fxRate}
           applying={applying}
+          busy={saving || syncing}
+          dirty={dirty}
+          onSelectGroup={(ids, checked) => setSelected(previous => {
+            const next = new Set(previous);
+            for (const id of ids) {
+              if (checked) next.add(id);
+              else next.delete(id);
+            }
+            return next;
+          })}
           onToggle={toggleSelect}
           onApply={handleApplyUpdates}
           onCollapse={() => setDiffPanel(false)}
@@ -857,6 +843,8 @@ export function PricingPage() {
         }
       >
         <PriceTable
+          key={search}
+          disabled={saving || applying}
           rows={visibleRows}
           total={rows.length}
           currency={currency}
@@ -905,6 +893,7 @@ export function PricingPage() {
           <button
             type="button"
             className="db-btn db-btn--primary db-addmodel__submit"
+            disabled={saving || applying}
             onClick={handleAddModel}
           >
             {t("dashboard.pricing.add")}
@@ -937,6 +926,7 @@ export function PricingPage() {
                   <button
                     type="button"
                     className="db-linkbtn"
+                    disabled={saving || applying}
                     onClick={() => handleRestore(hidden)}
                   >
                     {t("dashboard.pricing.restore")}

@@ -84,6 +84,16 @@ export function priceLookupCandidates(raw: string): string[] {
   return out;
 }
 
+/** 批量查价时只扫描一次价格表。归一键冲突仍取首项，精确键仍优先。 */
+export function indexPrices(usd: Record<string, ModelPrice>) {
+  const index = new Map<string, ModelPrice>();
+  for (const [id, price] of Object.entries(usd)) {
+    const key = priceLookupKey(id);
+    if (!index.has(key)) index.set(key, price);
+  }
+  return index;
+}
+
 /** 价格表条目查找：按 priceLookupCandidates 的顺序，每条候选先精确命中、
  *  其次按 priceLookupKey 兜底（大小写/点号/不可见字符差异）。
  *  供 hasPositivePrice / merge.ts modelCost / 主窗口 PricingPage 表格显示
@@ -91,12 +101,18 @@ export function priceLookupCandidates(raw: string): string[] {
  *  价格编辑」三处读到同一份价格。 */
 export function lookupPrice(
   usd: Record<string, ModelPrice>,
-  modelId: string
+  modelId: string,
+  index?: ReadonlyMap<string, ModelPrice>
 ): ModelPrice | undefined {
   for (const cand of priceLookupCandidates(modelId)) {
-    const exact = usd[cand];
+    const exact = Object.prototype.hasOwnProperty.call(usd, cand) ? usd[cand] : undefined;
     if (exact) return exact;
     const target = priceLookupKey(cand);
+    if (index) {
+      const match = index.get(target);
+      if (match) return match;
+      continue;
+    }
     for (const [k, v] of Object.entries(usd)) {
       if (priceLookupKey(k) === target) return v;
     }
