@@ -354,6 +354,48 @@ export function summarizePreviews(items: UploadPrepItem[]) {
   return { ready, issues, counts };
 }
 
+// 明细行在本轮内不可变。仅在首次文本查询时建立小写索引，行释放后缓存随之释放。
+const detailText = new WeakMap<object, string>();
+
+export function batchDetailPage<T>(rows: T[], requested: number) {
+  const size = 50;
+  const total = Math.max(1, Math.ceil(rows.length / size));
+  const page = Math.min(total, Math.max(1, requested));
+  return { page, total, items: rows.slice((page - 1) * size, page * size) };
+}
+
+type BatchOutcome = { status: "failed" | "skipped" | "success"; retryable: boolean };
+
+/** 重试替换原结果时扣回原计数，取消时未重试的失败记录保持不变。 */
+export function createBatchProgress<T extends BatchOutcome>(initial: (T | null)[]) {
+  const results = initial.slice();
+  const counts = { success: 0, skipped: 0, failed: 0, retryableFailed: 0 };
+  function count(item: T | null, delta: number) {
+    if (!item) return;
+    counts[item.status] += delta;
+    if (item.status === "failed" && item.retryable) counts.retryableFailed += delta;
+  }
+  for (const item of results) count(item, 1);
+  return {
+    results,
+    snapshot: () => ({ ...counts }),
+    record(index: number, item: T) {
+      count(results[index], -1);
+      results[index] = item;
+      count(item, 1);
+    },
+  };
+}
+
+export function orderedBatchResults<T extends BatchOutcome>(results: (T | null)[]) {
+  type Row = { item: T; idx: number; category: BatchOutcome["status"] };
+  const groups: Record<BatchOutcome["status"], Row[]> = { failed: [], skipped: [], success: [] };
+  results.forEach((item, idx) => {
+    if (item) groups[item.status].push({ item, idx, category: item.status });
+  });
+  return groups.failed.concat(groups.skipped, groups.success);
+}
+
 export function filterBatchDetails<T extends { category: string; search: string }>(
   rows: T[], category: string, query: string,
 ) {
@@ -361,7 +403,12 @@ export function filterBatchDetails<T extends { category: string; search: string 
   if (!terms.length && !category) return rows;
   return rows.filter(row => {
     if (category && row.category !== category) return false;
-    const text = row.search.toLowerCase();
+    if (!terms.length) return true;
+    let text = detailText.get(row);
+    if (text === undefined) {
+      text = row.search.toLowerCase();
+      detailText.set(row, text);
+    }
     return terms.every(term => text.includes(term));
   });
 }

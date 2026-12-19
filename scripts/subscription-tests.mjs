@@ -47,7 +47,8 @@ try {
     assert.equal(config.usd["model|x"].input, 2);
   }
   {
-    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews, filterBatchDetails } =
+    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
+      filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -125,6 +126,34 @@ try {
     assert.deepEqual(filterBatchDetails(rows, "remote", "  CODEX  失败 "), [rows[0]]);
     assert.deepEqual(filterBatchDetails(rows, "local", "查询"), []);
     assert.equal(filterBatchDetails(rows, "", " "), rows);
+
+    let builds = 0;
+    const large = Array.from({ length: 10001 }, (_, i) => ({
+      category: i % 2 ? "local" : "remote",
+      get search() { builds++; return "Helper " + i; },
+    }));
+    const remote = filterBatchDetails(large, "remote", "");
+    assert.equal(builds, 0);
+    assert.equal(batchDetailPage(large, 1).items.length, 50);
+    assert.deepEqual(batchDetailPage(large, 999), { page: 201, total: 201, items: [large[10000]] });
+    assert.deepEqual(batchDetailPage([], 7), { page: 1, total: 1, items: [] });
+    assert.equal(batchDetailPage(remote, 2).items[0], large[100]);
+    assert.deepEqual(filterBatchDetails(large, "remote", "HELPER 10000"), [large[10000]]);
+    assert.equal(filterBatchDetails(large, "remote", "helper").length, 5001);
+    assert.equal(builds, 5001);
+
+    const failure = { status: "failed", retryable: true };
+    const initial = [failure, null, failure, { ...failure, retryable: false }, null];
+    const progressRun = createBatchProgress(initial);
+    const startStats = progressRun.snapshot();
+    progressRun.record(0, { status: "success", retryable: false });
+    progressRun.record(1, { status: "skipped", retryable: false });
+    progressRun.record(4, failure);
+    assert.equal(initial[0], failure);
+    assert.equal(startStats.retryableFailed, 2);
+    assert.equal(startStats.success, 0);
+    assert.deepEqual(progressRun.snapshot(), { failed: 3, retryableFailed: 2, skipped: 1, success: 1 });
+    assert.deepEqual(orderedBatchResults(progressRun.results).map(r => r.idx), [2, 3, 4, 1, 0]);
 
     const controller = new AbortController();
     const pending = [], cancelled = [], updates = [];

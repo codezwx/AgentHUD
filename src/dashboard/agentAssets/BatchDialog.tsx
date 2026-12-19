@@ -12,7 +12,7 @@
  *   - 成功 / 跳过 / 失败计数 + 按「失败 → 跳过 → 成功」排序的逐项明细（含 backup_dir 与 warnings）
  *     + 仅重试失败项（排除预检失败与内容已修改项）
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { AlertBanner } from "../../layout";
 import {
@@ -39,6 +39,9 @@ import {
   prepareUploadPreviews,
   summarizePreviews,
   filterBatchDetails,
+  batchDetailPage,
+  createBatchProgress,
+  orderedBatchResults,
   selectClass,
   type UploadPrepItem,
   inputClass,
@@ -98,12 +101,6 @@ function revisionFingerprint(asset: RemoteAsset) {
   };
 }
 
-const STATUS_SORT_RANK: Record<ItemStatus, number> = {
-  failed: 0,
-  skipped: 1,
-  success: 2,
-};
-
 /** 只筛选展示明细，执行和重试保持完整队列。 */
 function BatchDetails<T extends { category: string; search: string }>({
   rows, labels, children,
@@ -115,12 +112,18 @@ function BatchDetails<T extends { category: string; search: string }>({
   const { t } = useI18n();
   const [category, setCategory] = useState("");
   const [query, setQuery] = useState("");
-  const visible = useMemo(() => filterBatchDetails(rows, category, query), [rows, category, query]);
+  const [requested, setRequested] = useState(1);
+  const deferredQuery = useDeferredValue(query);
+  const visible = useMemo(
+    () => filterBatchDetails(rows, category, deferredQuery), [rows, category, deferredQuery]
+  );
+  const { page, total, items } = useMemo(() => batchDetailPage(visible, requested), [visible, requested]);
+  const content = useMemo(() => items.map(children), [items, children]);
   const hint = t("dashboard.agentAssets.batch.searchDetails");
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <select className={selectClass} value={category} onChange={e => setCategory(e.target.value)}
+        <select className={selectClass} value={category} onChange={e => { setCategory(e.target.value); setRequested(1); }}
           aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
           <option value="">{t("dashboard.agentAssets.batch.allDetails")}</option>
           {Object.entries(labels).map(([key, label]) => (
@@ -128,16 +131,30 @@ function BatchDetails<T extends { category: string; search: string }>({
           ))}
         </select>
         <input type="search" className={inputClass + " min-w-0 flex-1"} value={query}
-          placeholder={hint} aria-label={hint} onChange={e => setQuery(e.target.value)} />
+          placeholder={hint} aria-label={hint} onChange={e => { setQuery(e.target.value); setRequested(1); }} />
         <span className="num text-[11px]" style={dimText} aria-live="polite">
           {visible.length} / {rows.length}
         </span>
       </div>
-      <div className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
-        {visible.length ? visible.map(children) : (
+      <div key={JSON.stringify([page, category, deferredQuery])} aria-busy={query !== deferredQuery}
+        className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
+        {visible.length ? content : (
           <p className="p-2 text-[12px]" style={dimText}>{t("dashboard.agentAssets.batch.noDetails")}</p>
         )}
       </div>
+      {total > 1 && (
+        <div className="flex items-center justify-end gap-2 text-[11px]">
+          <button type="button" className="db-btn" disabled={page === 1 || query !== deferredQuery}
+            onClick={() => setRequested(page - 1)}>
+            {t("dashboard.agentAssets.remote.pagePrev")}
+          </button>
+          <span className="num" aria-live="polite">{t("dashboard.agentAssets.remote.pageInfo", { page, total })}</span>
+          <button type="button" className="db-btn" disabled={page === total || query !== deferredQuery}
+            onClick={() => setRequested(page + 1)}>
+            {t("dashboard.agentAssets.remote.pageNext")}
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -215,6 +232,7 @@ export function BatchDialog({
     name: string;
   }>({ current: 0, total: 0, name: "" });
   const [cancelling, setCancelling] = useState(false);
+  const [stats, setStats] = useState(() => createBatchProgress([]).snapshot());
   const [results, setResults] = useState<(BatchItemResult | null)[]>([]);
   const cancelRef = useRef(false);
   const mountedRef = useRef(true);
@@ -405,14 +423,13 @@ export function BatchDialog({
       cancelRef.current = false;
       setCancelling(false);
       setPhase("running");
-      const nextResults = [...baseResults];
-      // 正在执行时只显示计数。按时间合并快照，避免每一项都复制并排序完整列表。
-      setResults(baseResults);
+      const { results: nextResults, record, snapshot } = createBatchProgress(baseResults);
+      setStats(snapshot());
       let lastPublish = performance.now();
       const publishProgress = () => {
         if (!mountedRef.current || performance.now() - lastPublish < 100) return;
         lastPublish = performance.now();
-        setResults([...nextResults]);
+        setStats(snapshot());
       };
       const trimmedDest = destDir.trim();
       const trimmedRoot =
@@ -435,7 +452,7 @@ export function BatchDialog({
             if (nextResults[remIdx] != null) continue;
             if (currentSnap.mode === "upload") {
               const a = uploadItems[remIdx].asset;
-              nextResults[remIdx] = {
+              record(remIdx, {
                 key: `${a.tool}:${a.kind}:${a.scope}:${a.native_id}`,
                 tool: a.tool,
                 displayName: a.display_name,
@@ -445,10 +462,10 @@ export function BatchDialog({
                 warnings: [],
                 backupDir: null,
                 retryable: false,
-              };
+              });
             } else {
               const a = remoteItems[remIdx];
-              nextResults[remIdx] = {
+              record(remIdx, {
                 key: a.asset_id,
                 tool: a.tool,
                 displayName: a.display_name,
@@ -458,7 +475,7 @@ export function BatchDialog({
                 warnings: [],
                 backupDir: null,
                 retryable: false,
-              };
+              });
             }
           }
           publishProgress();
@@ -478,7 +495,7 @@ export function BatchDialog({
           }
           // 防御：预检无基线项绝不执行上传
           if (!prep.baseline || prep.planError) {
-            nextResults[idx] = {
+            record(idx, {
               key: itemKey,
               tool: asset.tool,
               displayName: asset.display_name,
@@ -490,7 +507,7 @@ export function BatchDialog({
               warnings: [],
               backupDir: null,
               retryable: false,
-            };
+            });
             publishProgress();
             continue;
           }
@@ -501,7 +518,7 @@ export function BatchDialog({
           try {
             const matches = await findRemoteMatches(asset);
             if (matches.length >= 2) {
-              nextResults[idx] = {
+              record(idx, {
                 key: itemKey,
                 tool: asset.tool,
                 displayName: asset.display_name,
@@ -513,7 +530,7 @@ export function BatchDialog({
                 warnings: [],
                 backupDir: null,
                 retryable: false,
-              };
+              });
               publishProgress();
               continue;
             }
@@ -542,7 +559,7 @@ export function BatchDialog({
                 : t("dashboard.agentAssets.batch.uploadedDetail", {
                     version: res.revision.version,
                   });
-            nextResults[idx] = {
+            record(idx, {
               key: itemKey,
               tool: asset.tool,
               displayName: asset.display_name,
@@ -552,12 +569,12 @@ export function BatchDialog({
               warnings: [],
               backupDir: null,
               retryable: false,
-            };
+            });
           } catch (e) {
             const err = toAssetError(e);
             if (err.code === "VERSION_CONFLICT") {
               const current = numberDetail(err, "current_version");
-              nextResults[idx] = {
+              record(idx, {
                 key: itemKey,
                 tool: asset.tool,
                 displayName: asset.display_name,
@@ -569,9 +586,9 @@ export function BatchDialog({
                 warnings: [],
                 backupDir: null,
                 retryable: true,
-              };
+              });
             } else {
-              nextResults[idx] = {
+              record(idx, {
                 key: itemKey,
                 tool: asset.tool,
                 displayName: asset.display_name,
@@ -583,7 +600,7 @@ export function BatchDialog({
                 warnings: [],
                 backupDir: null,
                 retryable: err.code !== "CONTENT_CHANGED",
-              };
+              });
             }
           }
         } else if (currentSnap.mode === "download") {
@@ -606,7 +623,7 @@ export function BatchDialog({
             );
             if (res.written.length > 0) downloadHadWritten = true;
             if (res.written.length === 0 && res.skipped.length > 0) {
-              nextResults[idx] = {
+              record(idx, {
                 key: asset.asset_id,
                 tool: asset.tool,
                 displayName: asset.display_name,
@@ -618,9 +635,9 @@ export function BatchDialog({
                 warnings: res.warnings,
                 backupDir: res.backup_dir,
                 retryable: false,
-              };
+              });
             } else {
-              nextResults[idx] = {
+              record(idx, {
                 key: asset.asset_id,
                 tool: asset.tool,
                 displayName: asset.display_name,
@@ -641,10 +658,10 @@ export function BatchDialog({
                 warnings: res.warnings,
                 backupDir: res.backup_dir,
                 retryable: false,
-              };
+              });
             }
           } catch (e) {
-            nextResults[idx] = {
+            record(idx, {
               key: asset.asset_id,
               tool: asset.tool,
               displayName: asset.display_name,
@@ -654,7 +671,7 @@ export function BatchDialog({
               warnings: [],
               backupDir: null,
               retryable: true,
-            };
+            });
           }
         } else {
           // install
@@ -667,7 +684,7 @@ export function BatchDialog({
             });
           }
           if (installBlockedByFormat(asset)) {
-            nextResults[idx] = {
+            record(idx, {
               key: asset.asset_id,
               tool: asset.tool,
               displayName: asset.display_name,
@@ -677,13 +694,13 @@ export function BatchDialog({
               warnings: [],
               backupDir: null,
               retryable: false,
-            };
+            });
           } else if (
             !installableScopes(currentSnap.capabilities, asset).includes(
               targetScope
             )
           ) {
-            nextResults[idx] = {
+            record(idx, {
               key: asset.asset_id,
               tool: asset.tool,
               displayName: asset.display_name,
@@ -695,7 +712,7 @@ export function BatchDialog({
               warnings: [],
               backupDir: null,
               retryable: false,
-            };
+            });
           } else {
             try {
               const res = await installRemoteAsset(
@@ -707,7 +724,7 @@ export function BatchDialog({
                 revisionFingerprint(asset)
               );
               if (res.installed_paths.length === 0 && res.skipped.length > 0) {
-                nextResults[idx] = {
+                record(idx, {
                   key: asset.asset_id,
                   tool: asset.tool,
                   displayName: asset.display_name,
@@ -722,9 +739,9 @@ export function BatchDialog({
                   warnings: res.warnings,
                   backupDir: res.backup_dir,
                   retryable: false,
-                };
+                });
               } else {
-                nextResults[idx] = {
+                record(idx, {
                   key: asset.asset_id,
                   tool: asset.tool,
                   displayName: asset.display_name,
@@ -745,10 +762,10 @@ export function BatchDialog({
                   warnings: res.warnings,
                   backupDir: res.backup_dir,
                   retryable: false,
-                };
+                });
               }
             } catch (e) {
-              nextResults[idx] = {
+              record(idx, {
                 key: asset.asset_id,
                 tool: asset.tool,
                 displayName: asset.display_name,
@@ -758,7 +775,7 @@ export function BatchDialog({
                 warnings: [],
                 backupDir: null,
                 retryable: true,
-              };
+              });
             }
           }
         }
@@ -774,6 +791,7 @@ export function BatchDialog({
       }
       if (mountedRef.current) {
         setCancelling(false);
+        setStats(snapshot());
         setResults(nextResults);
         setPhase("result");
       }
@@ -873,41 +891,16 @@ export function BatchDialog({
     void executeBatch(failedIndices, results);
   }, [executeBatch, results]);
 
-  // 统计结果与按「失败 → 跳过 → 成功」排序的展示列表
-  const stats = useMemo(() => {
-    let success = 0;
-    let skipped = 0;
-    let failed = 0;
-    let retryableFailed = 0;
-    for (const r of results) {
-      if (!r) continue;
-      if (r.status === "success") success += 1;
-      else if (r.status === "skipped") skipped += 1;
-      else {
-        failed += 1;
-        if (r.retryable) retryableFailed += 1;
-      }
-    }
-    return { success, skipped, failed, retryableFailed };
-  }, [results]);
-
+  // 仅在结果页分组，组内保持原始执行顺序。搜索时才拼接可能很长的警告文本。
   const sortedResults = useMemo(() => {
     if (phase !== "result") return [];
-    return results
-      .map((item, idx) => (item ? { item, idx } : null))
-      .filter((entry): entry is { item: BatchItemResult; idx: number } =>
-        Boolean(entry)
-      )
-      .map(({ item, idx }) => ({
-        item, idx, category: item.status,
-        search: [item.displayName, item.nativeId, item.tool, toolDisplayName(item.tool),
-          item.detail, item.backupDir, ...item.warnings].join(" "),
-      }))
-      .sort(
-        (a, b) =>
-          STATUS_SORT_RANK[a.item.status] - STATUS_SORT_RANK[b.item.status] ||
-          a.idx - b.idx
-      );
+    return orderedBatchResults(results).map(({ item, idx, category }) => ({
+      item, idx, category,
+      get search() {
+        return [item.displayName, item.nativeId, item.tool, toolDisplayName(item.tool),
+          item.detail, item.backupDir, ...item.warnings].join(" ");
+      },
+    }));
   }, [phase, results]);
 
   const title =
