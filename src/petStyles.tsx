@@ -12,7 +12,7 @@
  * 选择器（内建卡无删除按钮；自定义卡带删除按钮与格式角标，不加载全量
  * 图集）。
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type MessageKey } from "./i18n";
 import { deleteCustomPet, importPet, listCustomPets } from "./api";
 import { PET_SIZE_LEVEL_PCT, type CustomPetEntry } from "./types";
@@ -90,9 +90,11 @@ export interface CustomPetsController {
   pets: CustomPetEntry[];
   /** 导入进行中（拖放处理期间禁用重入） */
   importing: boolean;
+  removing: boolean;
+  loadError: string | null;
   /** 最近一次导入/删除失败的中文错误（null = 无） */
   error: string | null;
-  /** 重新拉取清单（导入/删除成功后内部已自动刷新，一般无需手调） */
+  /** 首次读取失败后单独重试 */
   refresh: () => Promise<void>;
   /** 拖放导入入口：null = 成功；字符串 = 中文错误信息（供宿主面板在
    *  宠物卡未渲染时经全局反馈通道兜底展示，P2-3） */
@@ -101,83 +103,168 @@ export interface CustomPetsController {
   removeById: (id: string, name: string) => Promise<void>;
 }
 
-/**
- * 宠物清单的共享状态与操作（皮肤页宠物卡持一份实例，导入/删除后
- * 刷新清单并经 onChanged 回调让宿主面板重拉宠物配置——删除正在使用
- * 的宠物时 Rust 侧会把选中回退默认形象（内置智谱娘），面板需要重新
- * 读取才能同步高亮）。
- */
-export function useCustomPets(onChanged?: () => void): CustomPetsController {
+// 配置写入、删除选中形象和导入操作串行。切回页面时先等上一页的写入结束。
+let changes = Promise.resolve();
+export function changePet<T>(run: () => Promise<T>) {
+  const result = changes.then(run);
+  changes = result.then(() => {}, () => {});
+  return result;
+}
+export const pendingPetChanges = () => changes;
+
+export function useCustomPets(enabled: boolean, onRemoved: (id: string) => Promise<void>): CustomPetsController {
   const { t } = useI18n();
   const [pets, setPets] = useState<CustomPetEntry[]>([]);
   const [importing, setImporting] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // onChanged 回调身份不稳定（面板每次渲染新建），经 ref 转发避免
-  // importFromPath/removeById 频繁重建
-  const changedRef = useRef(onChanged);
-  changedRef.current = onChanged;
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const locked = useRef(false);
+  const revision = useRef(0);
+  const loaded = useRef(false);
+  const changedRef = useRef(onRemoved);
+  changedRef.current = onRemoved;
 
   const refresh = useCallback(async () => {
+    const id = ++revision.current;
+    setLoadError(null);
     try {
-      setPets(await listCustomPets());
-    } catch {
-      /* 清单读取失败静默：选择器仍显示内置形象占位，不阻塞面板 */
+      await pendingPetChanges();
+      if (id !== revision.current || !enabled) return;
+      const items = await listCustomPets();
+      if (id !== revision.current) return;
+      loaded.current = true;
+      setPets(items);
+    } catch (e) {
+      if (id === revision.current) setLoadError(String(e));
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (enabled) void refresh();
+    else {
+      loaded.current = false;
+      setPets([]);
+      setLoadError(null);
+    }
+    return () => { revision.current++; };
+  }, [enabled, refresh]);
 
   const importFromPath = useCallback(
     async (path: string): Promise<string | null> => {
-      if (importing) return t("theme.petImporting"); // 处理中防重入
+      if (locked.current) return t("theme.petImporting");
+      locked.current = true;
       setImporting(true);
       setError(null);
       try {
-        await importPet(path);
-        await refresh();
-        changedRef.current?.();
+        const id = revision.current;
+        const pet = await changePet(() => importPet(path));
+        if (id !== revision.current) return null;
+        if (loaded.current) {
+          setPets((items) => [...items.filter((item) => item.id !== pet.id), pet]
+            .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        } else if (enabled) {
+          await refresh();
+        }
         return null;
       } catch (e) {
         const msg = t("theme.petImportFail", { msg: String(e) });
         setError(msg);
         return msg;
       } finally {
+        locked.current = false;
         setImporting(false);
       }
     },
-    [importing, refresh, t]
+    [enabled, refresh, t]
   );
 
   const removeById = useCallback(
     async (id: string, name: string) => {
-      if (!window.confirm(t("theme.petDeleteConfirm", { name }))) return;
+      if (locked.current || !window.confirm(t("theme.petDeleteConfirm", { name }))) return;
+      locked.current = true;
+      setRemoving(true);
       setError(null);
       try {
-        await deleteCustomPet(id);
-        await refresh();
-        changedRef.current?.();
+        await changePet(() => deleteCustomPet(id));
+        setPets((items) => items.filter((item) => item.id !== id));
       } catch (e) {
+        // 后端可能已回退选中项，随后清理目录失败。
         setError(t("theme.petDeleteFail", { msg: String(e) }));
+        await refresh();
+      } finally {
+        await changedRef.current(id);
+        locked.current = false;
+        setRemoving(false);
       }
     },
-    [t]
+    [refresh, t]
   );
 
-  return { pets, importing, error, refresh, importFromPath, removeById };
+  return useMemo(() => ({
+    pets, importing, removing, error, loadError, refresh, importFromPath, removeById,
+  }), [pets, importing, removing, error, loadError, refresh, importFromPath, removeById]);
 }
 
-/** 形象缩略图（Rust 生成的 idle 行首帧，64×70 内等比 PNG）与名称 */
-function PetThumb({ entry }: { entry: CustomPetEntry }) {
+function createPetPreviews() {
+  // 一个选择器共用一个观察器。增删形象时只绑定变动的节点。
+  const sources = new Map<HTMLImageElement, string>();
+  const near = new Set<HTMLImageElement>();
+  let observer: IntersectionObserver | null = null;
+  const sync = (image: HTMLImageElement) => {
+    const src = sources.get(image);
+    if (!document.hidden && near.has(image) && src) {
+      if (image.getAttribute("src") !== src) image.src = src;
+    } else image.removeAttribute("src");
+  };
+  const visibility = () => near.forEach(sync);
+  return (image: HTMLImageElement, src: string) => {
+    if (!observer) {
+      observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          const target = entry.target as HTMLImageElement;
+          if (!sources.has(target)) continue;
+          if (entry.isIntersecting) near.add(target);
+          else near.delete(target);
+          sync(target);
+        }
+      }, { root: image.closest(".overflow-y-auto, .db-main"), rootMargin: "240px 0px" });
+      document.addEventListener("visibilitychange", visibility);
+    }
+    sources.set(image, src);
+    observer.observe(image);
+    return () => {
+      observer?.unobserve(image);
+      sources.delete(image);
+      near.delete(image);
+      image.removeAttribute("src");
+      if (!sources.size) {
+        document.removeEventListener("visibilitychange", visibility);
+        observer?.disconnect();
+        observer = null;
+      }
+    };
+  };
+}
+
+const PetThumb = memo(function PetThumb({ entry, previews }: {
+  entry: CustomPetEntry;
+  previews: ReturnType<typeof createPetPreviews>;
+}) {
+  const bind = useCallback((image: HTMLImageElement | null) => {
+    if (image) return previews(image, entry.thumb);
+  }, [entry.thumb, previews]);
   return (
     <>
       {entry.thumb ? (
         <img
-          src={entry.thumb}
+          loading="lazy"
+          decoding="async"
+          ref={bind}
+          data-pet-id={entry.id}
           alt=""
           style={{ imageRendering: "pixelated" }}
-          className="max-w-[64px] max-h-[70px]"
+          className="w-16 h-[70px] object-contain"
           draggable={false}
         />
       ) : (
@@ -189,7 +276,7 @@ function PetThumb({ entry }: { entry: CustomPetEntry }) {
       </span>
     </>
   );
-}
+});
 
 /**
  * 宠物形象选择器（内建 + 自定义分组 + 导入区），皮肤页宠物卡使用：
@@ -201,7 +288,7 @@ function PetThumb({ entry }: { entry: CustomPetEntry }) {
  *   SkinStandalonePanel）路由到 controller.importFromPath；png/webp
  *   在该页全量路由宠物导入，见 PET_IMPORT_IMAGE_RE）。
  */
-export function PetStyleSection({
+export const PetStyleSection = memo(function PetStyleSection({
   value,
   disabled,
   onSelect,
@@ -217,6 +304,13 @@ export function PetStyleSection({
   controller: CustomPetsController;
 }) {
   const { t } = useI18n();
+  const [previews] = useState(createPetPreviews);
+  if (controller.loadError) return (
+    <div role="alert" className="text-[10px] text-red-600">
+      {controller.loadError}{" "}
+      <button type="button" className="db-btn" onClick={controller.refresh}>{t("common.retry")}</button>
+    </div>
+  );
   const builtins = controller.pets.filter((p) => p.builtin);
   const customs = controller.pets.filter((p) => !p.builtin);
   return (
@@ -239,7 +333,7 @@ export function PetStyleSection({
                     : "border-slate-900/10 bg-slate-900/4 hover:border-slate-900/25"
                 }`}
               >
-                <PetThumb entry={pet} />
+                <PetThumb entry={pet} previews={previews} />
               </button>
             );
           })}
@@ -275,7 +369,7 @@ export function PetStyleSection({
                   disabled={disabled}
                   className="flex flex-col items-center gap-1 disabled:opacity-40 w-full"
                 >
-                  <PetThumb entry={pet} />
+                  <PetThumb entry={pet} previews={previews} />
                 </button>
                 <button
                   onClick={() => void controller.removeById(pet.id, pet.name)}
@@ -313,4 +407,4 @@ export function PetStyleSection({
       </div>
     </div>
   );
-}
+});

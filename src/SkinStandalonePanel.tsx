@@ -12,7 +12,7 @@
  * png/webp，见 petStyles 的 PET_IMPORT_*_RE）；壁纸导入语义留在需注入
  * 子页（ThemePanel）。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   getPetConfig,
@@ -36,6 +36,9 @@ import {
   PetSizeLevelPicker,
   PetStyleSection,
   useCustomPets,
+  changePet,
+  customStyleValue,
+  pendingPetChanges,
 } from "./petStyles";
 import type { PetConfig, PetMode, SessionHudConfig } from "./types";
 
@@ -69,18 +72,32 @@ export function SkinStandalonePanel() {
   // 最新宠物配置镜像（拖放兜底等一次性闭包读不到最新 state）
   const petCfgRef = useRef<PetConfig | null>(null);
 
-  // 自定义宠物：清单/拖放导入/删除共享控制器；导入或删除后重拉宠物
-  // 配置（删除正在使用的宠物时 Rust 侧会把选中回退内建默认形象并热
-  // 生效，面板需要重新读取才能同步高亮）
-  const refreshPetCfgQuiet = () => {
-    getPetConfig()
-      .then((c) => {
-        petCfgRef.current = c;
-        setPetCfg(c);
-      })
-      .catch(() => {});
-  };
-  const customPets = useCustomPets(refreshPetCfgQuiet);
+  const [petReadError, setPetReadError] = useState<string | null>(null);
+  const persisted = useRef<PetConfig | null>(null);
+  const petRevision = useRef(0);
+  const active = useRef(false);
+  const readPet = useCallback(async () => {
+    const id = ++petRevision.current;
+    setPetReadError(null);
+    try {
+      await pendingPetChanges();
+      if (!active.current || id !== petRevision.current) return;
+      const config = await getPetConfig();
+      if (!active.current || id !== petRevision.current) return;
+      persisted.current = config;
+      petCfgRef.current = config;
+      setPetCfg(config);
+    } catch (e) {
+      if (!active.current || id !== petRevision.current) return;
+      petCfgRef.current = null;
+      setPetCfg(null);
+      setPetReadError(String(e));
+    }
+  }, []);
+
+  const customPets = useCustomPets(!!petCfg?.enabled, async (id) => {
+    if (active.current && petCfgRef.current?.style === customStyleValue(id)) await readPet();
+  });
 
   // ===== 会话悬浮窗（session-hud.json/SessionHudConfig 唯一真相源：
   // 总开关 + 活跃窗口档位 + 显示项，改完 setSessionHudConfig 即时生效；
@@ -124,18 +141,11 @@ export function SkinStandalonePanel() {
     };
   }, []);
 
-  // 宠物配置加载（挂载即拉取；失败不阻塞页面其余功能，宠物卡停在本地
-  // 面板不渲染——悬浮窗形态不依赖皮肤安装，未安装皮肤也可设置，选内
-  // 置版（注入）形态时装完皮肤即出现）
   useEffect(() => {
-    getPetConfig()
-      .then((c) => {
-        petCfgRef.current = c;
-        setPetCfg(c);
-      })
-      .catch((e) => setError(t("theme.petLoadFail", { msg: String(e) })));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    active.current = true;
+    void readPet();
+    return () => { active.current = false; };
+  }, [readPet]);
 
   // 会话悬浮窗配置加载（挂载即拉取；失败不阻塞页面其余功能，卡片停在
   // 本地面板不渲染——该功能不依赖皮肤安装）
@@ -171,24 +181,44 @@ export function SkinStandalonePanel() {
    *   安装皮肤）；悬浮窗即时建/关窗；
    * - 形象/尺寸变化：内置版热切换重建画布，悬浮窗同步尺寸热推参数。
    */
-  const applyPet = async (next: PetConfig) => {
+  const applyPet = useCallback(async (patch: Partial<Omit<PetConfig, "pos">>) => {
+    const current = petCfgRef.current;
+    if (!current) return;
+    const next = { ...current, ...patch };
+    if (current.enabled === next.enabled && current.mode === next.mode &&
+        current.style === next.style && current.size === next.size) return;
+    const id = ++petRevision.current;
     petCfgRef.current = next;
     setPetCfg(next);
+    setError(null);
     try {
-      const back = await setPetConfig(next);
+      const back = await changePet(async () => {
+        // 上一次保存期间的连续点击只提交最后一份快照。离开页面仍完成最后一次写入。
+        if (id !== petRevision.current) return null;
+        // 独立宠物窗口可能已经拖动，不覆盖它单独保存的位置。
+        const saved = persisted.current;
+        const pos = !saved || saved.mode === "floating" || next.mode === "floating"
+          ? (await getPetConfig()).pos : saved.pos;
+        if (id !== petRevision.current) return null;
+        try {
+          const result = await setPetConfig({ ...next, pos });
+          persisted.current = result;
+          return result;
+        } catch (error) {
+          persisted.current = null;
+          throw error;
+        }
+      });
+      if (!active.current || !back || id !== petRevision.current) return;
       petCfgRef.current = back;
       setPetCfg(back);
     } catch (e) {
+      if (!active.current || id !== petRevision.current) return;
       setError(t("theme.petApplyFail", { msg: String(e) }));
-      try {
-        const back = await getPetConfig();
-        petCfgRef.current = back;
-        setPetCfg(back);
-      } catch {
-        /* 回读失败保持当前态（下次切换再对齐） */
-      }
+      await readPet();
     }
-  };
+  }, [readPet, t]);
+  const selectStyle = useCallback((style: string) => void applyPet({ style }), [applyPet]);
 
   /**
    * 应用会话悬浮窗配置（session-hud.json 唯一真相源，set_session_hud_
@@ -241,7 +271,7 @@ export function SkinStandalonePanel() {
       const err = await customPets.importFromPath(path);
       // P2-3：宠物卡未渲染（配置读取失败）时导入结果无展示位，经
       // 全局反馈通道兜底（成功走 flash、失败走 error 条）
-      if (petCfgRef.current === null) {
+      if (active.current && !petCfgRef.current?.enabled) {
         if (err === null) showFlash(t("theme.petImportDone"));
         else setError(err);
       }
@@ -392,6 +422,12 @@ export function SkinStandalonePanel() {
             也能设置，选内置版时装完皮肤即出现）；改完经 set_pet_config
             即时生效——内置版参数经 variables.css 热重载约 1 秒生效、
             悬浮窗即时建/关窗 */}
+        {petReadError !== null && (
+          <AlertBanner>
+            {t("theme.petLoadFail", { msg: petReadError })}{" "}
+            <button className="db-btn" type="button" onClick={readPet}>{t("common.retry")}</button>
+          </AlertBanner>
+        )}
         {petCfg && (
           <SettingsCard
             title={t("theme.petTitle")}
@@ -402,7 +438,7 @@ export function SkinStandalonePanel() {
               </span>
             }
           >
-            <div className="flex flex-col gap-2.5">
+            <fieldset disabled={customPets.removing || customPets.importing} className="flex min-w-0 flex-col gap-2.5">
               {/* 宠物总开关：关 = 全关（内置版移除 DOM、悬浮窗关窗停
                   轮询）；开 = 按下方形态选择生效 */}
               <label className="flex items-center justify-between gap-2 cursor-pointer">
@@ -418,7 +454,7 @@ export function SkinStandalonePanel() {
                   type="checkbox"
                   checked={petCfg.enabled}
                   onChange={(e) =>
-                    void applyPet({ ...petCfg, enabled: e.target.checked })
+                    void applyPet({ enabled: e.target.checked })
                   }
                   className="accent-sky-500 h-3 w-3 shrink-0"
                 />
@@ -427,11 +463,8 @@ export function SkinStandalonePanel() {
               {/* 形态选择 + 形象 + 尺寸：总开关关闭时降透明度并阻断
                   交互（保留设置值，重新开启即恢复）。本页无安装流程，
                   不需要原皮肤页"安装/卸载进行中禁用"的联动 */}
-              <div
-                className={`flex flex-col gap-2.5 pt-2 border-t border-slate-900/6 ${
-                  petCfg.enabled ? "" : "opacity-40 pointer-events-none"
-                }`}
-              >
+              <fieldset disabled={!petCfg.enabled}
+                className="flex min-w-0 flex-col gap-2.5 pt-2 border-t border-slate-900/6 disabled:opacity-40">
                 {/* 形态二选一（默认内置版）：内置版渲染在 ZCode 对话页
                     （需已安装皮肤、随 variables.css 热重载，可拖拽移位）；
                     悬浮窗为独立透明置顶窗（不依赖皮肤） */}
@@ -449,7 +482,7 @@ export function SkinStandalonePanel() {
                       <PillButton
                         key={mode}
                         active={petCfg.mode === mode}
-                        onClick={() => void applyPet({ ...petCfg, mode })}
+                        onClick={() => void applyPet({ mode })}
                       >
                         {t(key)}
                       </PillButton>
@@ -460,11 +493,13 @@ export function SkinStandalonePanel() {
                   {t("theme.petModeHint")}
                 </p>
 
-                <PetStyleSection
-                  value={petCfg.style}
-                  onSelect={(id) => void applyPet({ ...petCfg, style: id })}
-                  controller={customPets}
-                />
+                {petCfg.enabled && (
+                  <PetStyleSection
+                    value={petCfg.style}
+                    onSelect={selectStyle}
+                    controller={customPets}
+                  />
+                )}
 
                 {/* 尺寸档位（屏高比例 1~5）：离散点击即时保存（set_pet_
                     config 本身即时生效，无需防抖），px 换算在 Rust 侧
@@ -472,18 +507,18 @@ export function SkinStandalonePanel() {
                 <PetSizeLevelPicker
                   labelKey="theme.paramPetSize"
                   value={petCfg.size}
-                  onSelect={(level) => void applyPet({ ...petCfg, size: level })}
+                  onSelect={(level) => void applyPet({ size: level })}
                 />
                 <p className="text-[9px] text-slate-500 leading-relaxed">
                   {t("theme.paramPetSizeHint")}
                 </p>
-              </div>
+              </fieldset>
 
               {/* 状态图例：宠物工作状态的含义说明 */}
               <p className="text-[9px] text-slate-500 leading-relaxed break-words">
                 {t("theme.petLegend")}
               </p>
-            </div>
+            </fieldset>
           </SettingsCard>
         )}
 

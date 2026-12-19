@@ -4,6 +4,7 @@ import { emit } from "@tauri-apps/api/event";
 
 let accountFixture = null;
 let themeFixture = null;
+let petFixture = null;
 const dashboard = TEST_SURFACE === "dashboard";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ranges = [];
@@ -108,6 +109,7 @@ let proxyReads = 0, shortcutReads = 0;
 const fxWrites = [];
 mockWindows(dashboard ? "main-window" : "panel");
 mockIPC(async (cmd, args) => {
+  if (petFixture && (cmd.includes("pet") || cmd === "get_session_hud_config")) return petFixture(cmd, args);
   if (themeFixture && (cmd.includes("agent_theme") || cmd.includes("agent_wallpaper"))) {
     return themeFixture(cmd, args);
   }
@@ -331,6 +333,109 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("plugin:window|") || cmd.startsWith("set_")) return false;
   throw Error("No fixture for " + cmd);
 }, { shouldMockEvents: true });
+
+async function checkPetPanel() {
+  const { SkinStandalonePanel } = await import("../src/SkinStandalonePanel");
+  const { I18nProvider } = await import("../src/i18n");
+  const { createElement: h } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const { IntersectionObserver, confirm } = window;
+  const targets = new Set();
+  let notify, scans = 0, reads = 0, writing = false, overlap = false;
+  const writes = [];
+  let config = { enabled: false, mode: "injected", size: 3, style: "custom:p0", pos: null };
+  const pet = i => ({ id: "p" + i, name: "Pet " + i, builtin: i === 0,
+    thumb: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" });
+  petFixture = async (cmd, args) => {
+    if (cmd === "get_session_hud_config") return null;
+    if (cmd === "get_pet_config") {
+      if (++reads === 1) throw Error("read failed");
+      return config;
+    }
+    if (cmd === "set_pet_config") {
+      if (writing) overlap = true;
+      writing = true;
+      writes.push(args.config.size);
+      await pause(120);
+      writing = false;
+      return config = args.config;
+    }
+    if (cmd === "list_custom_pets") {
+      if (++scans === 1) throw Error("scan failed");
+      return Array.from({ length: 120 }, (_, i) => pet(i));
+    }
+    if (cmd === "import_pet") return pet(120);
+    if (cmd === "delete_custom_pet") {
+      if (config.style === "custom:" + args.id) config = { ...config, style: "custom:p0" };
+      return;
+    }
+    throw Error(cmd);
+  };
+  try {
+    window.confirm = () => true;
+    window.IntersectionObserver = class {
+      constructor(cb) { notify = cb; }
+      observe(el) { targets.add(el); }
+      unobserve(el) { targets.delete(el); }
+      disconnect() { targets.clear(); }
+    };
+    root.render(h(I18nProvider, null, h(SkinStandalonePanel)));
+    await pause(150);
+    host.querySelector(".db-btn").click();
+    await pause(150);
+    assert(reads === 2 && !scans, "Disabled pet scanned assets");
+    host.querySelector("input").click();
+    await pause(300);
+    host.querySelector(".db-btn").click();
+    await pause(200);
+    assert(scans === 2 && targets.size === 120 && !host.querySelector("img[src]"), "Pet list retry failed");
+    visible = true;
+    notify([...targets].slice(0, 6).map(target => ({ target, isIntersecting: true })));
+    assert(host.querySelectorAll("img[src]").length === 6, "Offscreen pet previews loaded");
+    visible = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert(!host.querySelector("img[src]"), "Hidden pet previews retained sources");
+    const observerCallback = notify;
+    const sizes = [...host.querySelectorAll(".p-pillgroup")].at(-1).querySelectorAll("button");
+    sizes[2].click();
+    sizes[0].click();
+    await pause(30);
+    sizes[1].click();
+    sizes[4].click();
+    await pause(350);
+    assert(!overlap && writes.join() === "3,1,5" && config.size === 5, "Pet changes not coalesced");
+    await emit("tauri://drag-drop", { paths: ["fixture.zip"], position: { x: 0, y: 0 } });
+    await pause(180);
+    const imported = host.querySelector('[data-pet-id="p120"]');
+    assert(imported && scans === 2 && reads === 2, "Pet import rescanned assets");
+    imported.closest("button").click();
+    await pause(180);
+    imported.closest("button").nextElementSibling.click();
+    await pause(180);
+    assert(notify === observerCallback && targets.size === 120, "Pet changes rebuilt previews");
+    assert(!imported.isConnected && reads === 3 && scans === 2 && config.style === "custom:p0", "Pet fallback failed");
+    config = { ...config, pos: [110, 220] };
+    const modes = host.querySelector(".p-pillgroup").querySelectorAll("button");
+    modes[1].click();
+    await pause(200);
+    config = { ...config, pos: [330, 440] };
+    modes[0].click();
+    await pause(30);
+    sizes[1].click();
+    await pause(350);
+    assert(config.pos.join() === "330,440" && config.size === 2, "Pet position reset during mode change");
+  } finally {
+    root.unmount();
+    host.remove();
+    visible = false;
+    window.confirm = confirm;
+    window.IntersectionObserver = IntersectionObserver;
+    petFixture = null;
+  }
+  assert(!targets.size, "Pet observer leaked");
+}
 
 async function checkThemePanel() {
   const { ThemePanel } = await import("../src/ThemePanel");
@@ -3748,6 +3853,7 @@ async function run() {
   if (dashboard) {
     await checkWallpaperPreviews();
     await checkThemePanel();
+    await checkPetPanel();
   }
   if (dashboard) await import("../src/dashboard-main");
   else await import("../src/main");
