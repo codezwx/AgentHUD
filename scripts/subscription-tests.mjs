@@ -402,6 +402,31 @@ try {
     assert.equal(decision.byAsset.get(installList[1]).action, "skip");
     assert.equal(decision.byAsset.get(installList[6]).action, "invalid");
     assert.equal(decision.rows.length, reviewAssets.length);
+    const selectedSources = new Map([[groupOf(0), installList[0]], [groupOf(2), installList[3]]]);
+    const omitted = new Set([installList[0], installList[4], installList[5], installList[6]]);
+    const remaining = resolveInstallChoices(targetsChecked, selectedSources, omitted);
+    const partialReview = buildInstallReview(reviewAssets, targetsChecked, remaining, true);
+    assert.equal(remaining.existing, 0);
+    assert.equal(remaining.allowed.size, 1);
+    assert.deepEqual(partialReview.pending, [groupOf(0)]);
+    assert.deepEqual(partialReview.counts, { create: 1, replace: 0, skip: 8, invalid: 1 });
+    assert.deepEqual(partialReview.executionIndices, [1, 2, 3, 7, 8, 9]);
+    assert.equal(partialReview.excludedCount, 4);
+    assert.deepEqual(filterBatchDetails(partialReview.rows, "excluded", "").map(r => r.asset),
+      [...omitted]);
+    assert.equal(filterBatchDetails(partialReview.rows, "write", "").length, 1);
+    assert.equal(filterBatchDetails(partialReview.rows, "selected", "").length, 1);
+    const noneLeft = resolveInstallChoices(targetsChecked, selectedSources, new Set(installList));
+    const emptyReview = buildInstallReview(installList, targetsChecked, noneLeft, false);
+    assert.equal(noneLeft.allowed.size, 0);
+    assert.equal(emptyReview.groupCount, 0);
+    assert.deepEqual(emptyReview.executionIndices, []);
+    assert.equal(emptyReview.excludedCount, installList.length);
+    const restoredReview = buildInstallReview(installList, targetsChecked, noPicks, false);
+    assert.equal(restoredReview.excludedCount, 0);
+    assert.equal(restoredReview.byAsset.get(installList[5]).action, "skip");
+    assert.equal(restoredReview.byAsset.get(installList[0]).selected, false);
+    assert.equal(restoredReview.executionIndices.length, installList.length);
     const retriedIds = [], retryProgress = [];
     const rechecked = await checkInstallTargets(installList, "user", "", () => false,
       done => retryProgress.push(done), cachedManifests, fetchManifest, async m => {

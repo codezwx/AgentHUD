@@ -334,12 +334,13 @@ export async function checkInstallTargets(
 export function resolveInstallChoices(
   checks: NonNullable<Awaited<ReturnType<typeof checkInstallTargets>>>,
   choices: ReadonlyMap<number, RemoteAsset>,
+  excluded: ReadonlySet<RemoteAsset> = new Set(),
 ) {
   const allowed = new Set<RemoteAsset>();
   let existing = 0;
   let chosen = 0;
   for (const row of checks.rows) {
-    if (!row.preview) continue;
+    if (!row.preview || excluded.has(row.asset)) continue;
     if (row.group != null) {
       if (choices.get(row.group) !== row.asset) continue;
       chosen++;
@@ -347,7 +348,7 @@ export function resolveInstallChoices(
     allowed.add(row.asset);
     if (row.preview.exists) existing++;
   }
-  return { allowed, existing, chosen };
+  return { allowed, existing, chosen, excluded };
 }
 
 /** 按执行顺序核对所有项，包括当前作用域不支持的资源。筛选只改变展示。 */
@@ -361,33 +362,38 @@ export function buildInstallReview(
   const groups = new Set<number>();
   const resolved = new Set<number>();
   for (const row of checks.rows) {
-    if (row.group == null) continue;
+    if (row.group == null || selection.excluded.has(row.asset)) continue;
     groups.add(row.group);
     if (selection.allowed.has(row.asset)) resolved.add(row.group);
   }
   const pending = [...groups].filter(id => !resolved.has(id));
-  const rows = assets.map(asset => {
+  const executionIndices: number[] = [];
+  const rows = assets.map((asset, index) => {
     const source = checks.byAsset.get(asset);
+    const excluded = selection.excluded.has(asset);
+    if (!excluded) executionIndices.push(index);
     const group = source?.group;
     const selected = selection.allowed.has(asset);
-    const action: keyof typeof counts = !source ? "skip" : !source.preview ? "invalid"
+    const action: keyof typeof counts = excluded || !source ? "skip" : !source.preview ? "invalid"
       : !selected ? "skip" : !source.preview.exists ? "create" : overwrite ? "replace" : "skip";
     counts[action]++;
     const category = new Set<string>([action, source?.category ?? "scope"]);
+    if (excluded) category.add("excluded");
     if (action === "create" || action === "replace") category.add("write");
     if (group != null) {
-      if (!resolved.has(group)) category.add("pending");
+      if (!excluded && !resolved.has(group)) category.add("pending");
       if (selected) category.add("selected");
       if (source?.preview?.exists) category.add("existing");
     }
     return {
-      asset, group, selected, action, source, category: [...category],
+      asset, group, selected, action, source, excluded, category: [...category],
       get search() {
         return source?.search ?? [asset.tool, asset.native_id, asset.display_name, asset.asset_id].join(" ");
       },
     };
   });
-  return { rows, counts, pending, groupCount: groups.size,
+  return { rows, counts, pending, groupCount: groups.size, executionIndices,
+    excludedCount: rows.length - executionIndices.length,
     byAsset: new Map(rows.map(row => [row.asset, row])) };
 }
 

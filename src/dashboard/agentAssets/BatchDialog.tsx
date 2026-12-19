@@ -112,7 +112,9 @@ function revisionFingerprint(asset: RemoteAsset) {
   };
 }
 
-function InstallReview({ review, onChoose }: {
+function InstallReview({ review, onChoose, onExclude, onRestoreAll }: {
+  onExclude: (asset: RemoteAsset) => void;
+  onRestoreAll: () => void;
   review: ReturnType<typeof buildInstallReview>;
   onChoose: (group: number, asset: RemoteAsset) => void;
 }) {
@@ -129,7 +131,7 @@ function InstallReview({ review, onChoose }: {
   };
   return (
     <>
-      {groupCount > 0 && (
+      {(groupCount > 0 || focus != null) && (
         <>
           <p className="text-amber-600" aria-live="polite">
             {t("dashboard.agentAssets.targets.chooseHint", {
@@ -155,24 +157,38 @@ function InstallReview({ review, onChoose }: {
       <p className="font-semibold" aria-live="polite">
         {t("dashboard.agentAssets.review.summary", counts)}
       </p>
+      {review.excludedCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>{t("dashboard.agentAssets.review.excludedCount", { n: review.excludedCount })}</span>
+          <button type="button" className="db-linkbtn" onClick={onRestoreAll}>
+            {t("dashboard.agentAssets.review.restoreAll")}
+          </button>
+        </div>
+      )}
       <DetailList key={focus ?? "all"} rows={rows} searchHint={t("dashboard.agentAssets.targets.search")}
         labels={{
-          ...(focus == null && groupCount > 0 ? {
+          ...(focus == null && review.rows.some(row => row.group != null) ? {
             pending: t("dashboard.agentAssets.review.pending"),
             selected: t("dashboard.agentAssets.review.selected"),
             conflict: t("dashboard.agentAssets.targets.conflict"),
           } : {}),
+          excluded: t("dashboard.agentAssets.review.excluded"),
           write: t("dashboard.agentAssets.review.write"),
           ...actions,
           existing: t("dashboard.agentAssets.targets.existing"),
           scope: t("dashboard.agentAssets.review.scope"),
         }}>
-        {({ asset, group, source, selected, action }) => (
+        {({ asset, group, source, selected, action, excluded }) => (
           <div key={asset.asset_id} className="break-all border-b p-2 last:border-b-0">
             <strong>{toolDisplayName(asset.tool)} · {asset.display_name} · {asset.native_id}</strong>
             <span className={action === "create" ? "ml-2" : "ml-2 text-amber-600"}>
-              {actions[action]}
+              {excluded ? t("dashboard.agentAssets.review.excluded") : actions[action]}
             </span>
+            {(source || excluded) && (
+              <button type="button" className="db-linkbtn ml-2" onClick={() => onExclude(asset)}>
+                {excluded ? t("dashboard.agentAssets.review.restore") : t("dashboard.agentAssets.review.exclude")}
+              </button>
+            )}
             {!source && <span> · {t("dashboard.agentAssets.review.scope")}</span>}
             {source?.preview?.exists && <span> · {t("dashboard.agentAssets.targets.existing")}</span>}
             {group != null && (
@@ -183,7 +199,7 @@ function InstallReview({ review, onChoose }: {
                       {t("dashboard.agentAssets.review.focus", { n: group })}
                     </button>
                   )}
-                  <button type="button" className="db-btn db-btn--sm" aria-pressed={selected}
+                  <button type="button" className="db-btn db-btn--sm" disabled={excluded} aria-pressed={selected}
                     onClick={() => onChoose(group, asset)}>
                     {selected ? t("dashboard.agentAssets.targets.chosen") : t("dashboard.agentAssets.targets.choose")}
                   </button>
@@ -490,16 +506,20 @@ export function BatchDialog({
   );
   const hasSensitive = sensitive.assets > 0;
 
+  const [excludedAssets, setExcludedAssets] = useState<Set<RemoteAsset>>(() => new Set());
+  const queuedItems = useMemo(() => snap.mode === "install" && excludedAssets.size
+    ? remoteItems.filter(asset => !excludedAssets.has(asset)) : remoteItems,
+    [snap.mode, remoteItems, excludedAssets]);
   const involvedToolsText = useMemo(() => {
     const tools =
       snap.mode === "upload"
         ? readyUploadItems.map((i) => i.asset.tool)
-        : remoteItems.map((i) => i.tool);
+        : queuedItems.map((i) => i.tool);
     const unique = Array.from(new Set(tools)).map(toolDisplayName);
     return unique.length > 0
       ? unique.join(t("dashboard.agentAssets.batch.listSeparator"))
       : "—";
-  }, [readyUploadItems, remoteItems, snap.mode, t]);
+  }, [readyUploadItems, queuedItems, snap.mode, t]);
 
   const scopeSummaryText = useMemo(() => {
     if (snap.mode === "upload") {
@@ -546,7 +566,8 @@ export function BatchDialog({
   const eligible = useMemo(() => snap.mode === "install" ? remoteItems.filter(a =>
     installableScopes(snap.capabilities, a).includes(targetScope)
   ) : [], [remoteItems, snap.capabilities, snap.mode, targetScope]);
-  const scopeSkipCount = remoteItems.length - eligible.length;
+  const scopeSkipCount = useMemo(() => queuedItems.length -
+    eligible.filter(asset => !excludedAssets.has(asset)).length, [queuedItems, eligible, excludedAssets]);
   const installRequest = useMemo(() =>
     eligible.length && (targetScope === "user" || isAbsolutePath(installProjectRoot))
       ? { eligible, targetScope, installProjectRoot, installRound } : null,
@@ -571,7 +592,8 @@ export function BatchDialog({
     return () => { stale = true; clearTimeout(timer); };
   }, [installRequest]);
   const installSelection = useMemo(() => installChecks && installResult
-    ? resolveInstallChoices(installChecks, installResult.choices) : null, [installChecks, installResult]);
+    ? resolveInstallChoices(installChecks, installResult.choices, excludedAssets) : null,
+    [installChecks, installResult, excludedAssets]);
   const installCount = installSelection?.allowed.size ?? 0;
   const installReview = useMemo(() => installChecks && installSelection
     ? buildInstallReview(remoteItems, installChecks, installSelection, overwrite) : null,
@@ -579,7 +601,25 @@ export function BatchDialog({
   const checkTotal = installRound.previous
     ? installRound.previous.checks.filter(check => !check.preview).length : eligible.length;
 
+  function toggleExclusion(asset: RemoteAsset) {
+    setOverwrite(false);
+    setExcludedAssets(previous => {
+      const next = new Set(previous);
+      if (!next.delete(asset)) next.add(asset);
+      return next;
+    });
+    // 排除已选来源后不自动改选，也不在恢复时复活旧选择。
+    setInstallResult(current => {
+      const group = current?.checks.byAsset.get(asset)?.group;
+      if (!current || group == null || current.choices.get(group) !== asset) return current;
+      const choices = new Map(current.choices);
+      choices.delete(group);
+      return { ...current, choices };
+    });
+  }
+
   function chooseSource(group: number, asset: RemoteAsset) {
+    if (excludedAssets.has(asset)) return;
     setOverwrite(false);
     setInstallResult(current => {
       if (!current || current.request !== installRequest) return current;
@@ -592,11 +632,13 @@ export function BatchDialog({
 
   const hasUnverifiedInstallTool = useMemo(() => {
     if (snap.mode !== "install") return false;
-    return remoteItems.some((a) => toolUnverified(snap.capabilities, a));
-  }, [remoteItems, snap.capabilities, snap.mode]);
+    return queuedItems.some((a) => toolUnverified(snap.capabilities, a));
+  }, [queuedItems, snap.capabilities, snap.mode]);
 
   const actionableCount =
     snap.mode === "upload" ? readyUploadItems.length : remoteItems.length;
+
+  const queuedCount = snap.mode === "install" ? queuedItems.length : actionableCount;
 
   // ===== 阶段 2 串行执行引擎 =====
   const executeBatch = useCallback(
@@ -1054,6 +1096,19 @@ export function BatchDialog({
       return;
     }
 
+    if (snap.mode === "install" && installReview) {
+      // 排除项保留在原序号，取消、失败重试均不将它们放回执行队列。
+      const base = installReview.rows.map<BatchItemResult | null>(({ asset, excluded }) =>
+        excluded ? {
+          key: asset.asset_id, tool: asset.tool, displayName: asset.display_name,
+          nativeId: asset.native_id, status: "skipped", retryable: false, warnings: [],
+          detail: t("dashboard.agentAssets.review.excluded"),
+        } : null
+      );
+      void executeBatch(installReview.executionIndices, base);
+      return;
+    }
+
     const allIndices = Array.from({ length: remoteItems.length }, (_, i) => i);
     const emptyBase = Array.from(
       { length: remoteItems.length },
@@ -1063,6 +1118,7 @@ export function BatchDialog({
   }, [
     actionableCount,
     installCount,
+    installReview,
     targets,
     destinations,
     destDir,
@@ -1296,7 +1352,7 @@ export function BatchDialog({
                 <div className="flex flex-wrap gap-x-4 gap-y-1">
                   <span style={{ color: "var(--db-text)" }}>
                     {t("dashboard.agentAssets.batch.summaryCount", {
-                      n: actionableCount,
+                      n: queuedCount,
                     })}
                   </span>
                   <span style={dimText}>
@@ -1403,10 +1459,10 @@ export function BatchDialog({
                 manualRows.length ? null : <p className="db-empty">{t("dashboard.agentAssets.batch.noEligibleItems")}</p>
               ) : (
                 <>
-                  {actionableCount > LARGE_BATCH_THRESHOLD && (
+                  {queuedCount > LARGE_BATCH_THRESHOLD && (
                     <AlertBanner type="warning">
                       {t("dashboard.agentAssets.batch.largeCountWarning", {
-                        count: actionableCount,
+                        count: queuedCount,
                         n: LARGE_BATCH_THRESHOLD,
                       })}
                     </AlertBanner>
@@ -1669,7 +1725,13 @@ export function BatchDialog({
                             )}
                           </p>
                           {installReview && (
-                            <InstallReview review={installReview} onChoose={chooseSource} />
+                            <InstallReview review={installReview} onChoose={chooseSource}
+                              onExclude={toggleExclusion}
+                              onRestoreAll={() => {
+                                setOverwrite(false);
+                                setExcludedAssets(new Set());
+                              }}
+                            />
                           )}
                           {!!installSelection?.existing && (
                             <label className="flex items-center gap-2 text-amber-600">
