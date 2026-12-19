@@ -3,7 +3,11 @@
  */
 import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
-import { batchDetailPage, dimText, filterBatchDetails, inputClass, selectClass, useEscape } from "./shared";
+import type { PlannedFile } from "../../api";
+import {
+  assetFileRows, batchDetailPage, dimText, filterBatchDetails, formatBytes,
+  inputClass, selectClass, useEscape, type DetailRow,
+} from "./shared";
 
 export function Modal({
   title,
@@ -81,14 +85,15 @@ export function Modal({
 }
 
 /** 只筛选展示明细，执行和重试保持完整队列。 */
-export function DetailList<T extends { category: string; search: string }>({
-  rows, labels, children, searchHint, allLabel,
+export function DetailList<T extends DetailRow>({
+  rows, labels, children, searchHint, allLabel, wrap,
 }: {
   rows: T[];
   labels?: Record<string, string>;
   searchHint?: string;
   allLabel?: string;
   children: (row: T) => ReactNode;
+  wrap?: (content: ReactNode) => ReactNode;
 }) {
   const { t } = useI18n();
   const [category, setCategory] = useState("");
@@ -121,7 +126,7 @@ export function DetailList<T extends { category: string; search: string }>({
       </div>
       <div key={JSON.stringify([page, category, deferredQuery])} aria-busy={query !== deferredQuery}
         className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
-        {visible.length ? content : (
+        {visible.length ? (wrap ? wrap(content) : content) : (
           <p className="p-2 text-[12px]" style={dimText}>{t("dashboard.agentAssets.batch.noDetails")}</p>
         )}
       </div>
@@ -139,5 +144,61 @@ export function DetailList<T extends { category: string; search: string }>({
         </div>
       )}
     </>
+  );
+}
+
+/** 预览、检查和远端清单共用。计划尚未读取文件，不展示大小列。 */
+export function AssetFileList({ files, entryPath }: {
+  files: (PlannedFile & { size?: number })[];
+  entryPath: string;
+}) {
+  const { t } = useI18n();
+  const { rows, counts } = useMemo(() => assetFileRows(files, entryPath), [files, entryPath]);
+  const sized = files[0]?.size != null;
+  const labels = {
+    entry: t("dashboard.agentAssets.plan.entry") + " (" + counts.entry + ")",
+    text: t("dashboard.agentAssets.plan.textFiles") + " (" + counts.text + ")",
+    binary: t("dashboard.agentAssets.local.binary") + " (" + counts.binary + ")",
+    executable: t("dashboard.agentAssets.local.executable") + " (" + counts.executable + ")",
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <DetailList
+        rows={rows}
+        labels={labels}
+        allLabel={t("dashboard.agentAssets.plan.allFiles")}
+        searchHint={t("dashboard.agentAssets.plan.searchPath")}
+        wrap={content => (
+          <table className="db-table">
+            <thead>
+              <tr>
+                <th>{t("dashboard.agentAssets.plan.colPath")}</th>
+                {sized && <th className="db-table__num">{t("dashboard.agentAssets.plan.fileSize")}</th>}
+                <th>{t("dashboard.agentAssets.plan.colFlags")}</th>
+              </tr>
+            </thead>
+            <tbody>{content}</tbody>
+          </table>
+        )}
+      >
+        {({ file, entry }) => (
+          <tr key={file.path}>
+            <td className="num db-mono break-all">{file.path}</td>
+            {sized && (
+              <td className="db-table__num num">
+                {file.binary || file.size == null ? "—" : formatBytes(file.size)}
+              </td>
+            )}
+            <td>
+              <span className="flex flex-wrap gap-1">
+                {entry && <span className="db-tag db-tag--new">{t("dashboard.agentAssets.plan.entry")}</span>}
+                {file.executable && <span className="db-tag db-tag--manual">{t("dashboard.agentAssets.local.executable")}</span>}
+                {file.binary && <span className="db-tag db-tag--unpriced">{t("dashboard.agentAssets.local.binary")}</span>}
+              </span>
+            </td>
+          </tr>
+        )}
+      </DetailList>
+    </div>
   );
 }

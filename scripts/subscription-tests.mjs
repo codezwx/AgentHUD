@@ -49,7 +49,7 @@ try {
   {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
-      singleSensitiveDetails, needsSensitiveConfirmation } =
+      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -154,7 +154,7 @@ try {
     assert.equal(needsSensitiveConfirmation(plan, false), true);
     assert.equal(needsSensitiveConfirmation(plan, true), false);
     assert.equal(needsSensitiveConfirmation({ sensitive_fields: [] }, false), false);
-    const [{ DetailList }, { I18nProvider }] = await Promise.all([
+    const [{ DetailList, AssetFileList }, { I18nProvider }] = await Promise.all([
       server.ssrLoadModule("/src/dashboard/agentAssets/Modal.tsx"),
       server.ssrLoadModule("/src/i18n/index.tsx"),
     ]);
@@ -163,6 +163,28 @@ try {
         row => createElement("span", { key: row.index, "data-hint": row.index }, row.hint.file))));
     assert.equal((markup.match(/data-hint=/g) ?? []).length, 50);
     assert.ok(!markup.includes("keys.env"));
+
+    const fileSamples = Array.from({ length: 10001 }, (_, i) => ({
+      path: "scripts/工具-" + i + (i === 0 ? ".exe" : ".md"),
+      size: i, binary: i === 0, executable: i < 2,
+    }));
+    const entryPath = fileSamples[1].path;
+    const listing = assetFileRows(fileSamples, entryPath);
+    assert.deepEqual(listing.counts, { entry: 1, text: 10000, binary: 1, executable: 2 });
+    assert.equal(filterBatchDetails(listing.rows, "entry", "")[0].file, fileSamples[1]);
+    assert.equal(filterBatchDetails(listing.rows, "binary", "SCRIPTS\\工具-0")[0].file, fileSamples[0]);
+    assert.equal(filterBatchDetails(listing.rows, "executable", ".md").length, 1);
+    assert.equal(filterBatchDetails(listing.rows, "text", "scripts/工具-0").length, 0);
+    assert.equal(batchDetailPage(listing.rows, 201).items[0].file, fileSamples[10000]);
+    const renderFiles = files => renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(AssetFileList, { files, entryPath })));
+    const fileTable = renderFiles(fileSamples);
+    assert.equal((fileTable.match(/<tr>/g) ?? []).length, 51);
+    assert.equal((fileTable.match(/<th[ >]/g) ?? []).length, 3);
+    assert.ok(!fileTable.includes("工具-50.md"));
+    assert.equal((renderFiles([{ path: entryPath, binary: false, executable: false }])
+      .match(/<th[ >]/g) ?? []).length, 2);
+    assert.ok(!renderFiles([]).includes("<table"));
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

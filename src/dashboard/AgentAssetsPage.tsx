@@ -71,7 +71,7 @@ import type {
   ServerAssetStatus,
 } from "../api";
 import type { BatchMode } from "./agentAssets/BatchDialog";
-import { DetailList, Modal } from "./agentAssets/Modal";
+import { AssetFileList, DetailList, Modal } from "./agentAssets/Modal";
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
@@ -2478,31 +2478,6 @@ function agentImportExtensions(toolId: string): string[] {
   return ["md"];
 }
 
-/** 文件标记徽标（可执行 / 二进制）。 */
-function FileFlags({
-  executable,
-  binary,
-}: {
-  executable: boolean;
-  binary: boolean;
-}) {
-  const { t } = useI18n();
-  return (
-    <span className="flex flex-wrap gap-1">
-      {executable && (
-        <span className="db-tag db-tag--manual">
-          {t("dashboard.agentAssets.local.executable")}
-        </span>
-      )}
-      {binary && (
-        <span className="db-tag db-tag--unpriced">
-          {t("dashboard.agentAssets.local.binary")}
-        </span>
-      )}
-    </span>
-  );
-}
-
 // ===== 服务端状态条（紧凑一行，完整信息通过详情展开或 title 可见） =====
 
 function ServerStatusCard({
@@ -2800,35 +2775,7 @@ function InspectorContent({
         <div className="mb-1 text-[11px] font-semibold" style={{ color: "var(--db-text)" }}>
           {t("dashboard.agentAssets.local.files", { n: report.files.length })}
         </div>
-        <div className="db-table-wrap">
-          <table className="db-table">
-            <thead>
-              <tr>
-                <th>{t("dashboard.agentAssets.plan.colPath")}</th>
-                <th className="db-table__num">
-                  {t("dashboard.agentAssets.plan.fileSize")}
-                </th>
-                <th>{t("dashboard.agentAssets.plan.colFlags")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {report.files.map((file) => (
-                <tr key={file.path}>
-                  <td className="num db-mono break-all">{file.path}</td>
-                  <td className="db-table__num num">
-                    {file.binary ? "—" : formatBytes(file.size)}
-                  </td>
-                  <td>
-                    <FileFlags
-                      executable={file.executable}
-                      binary={file.binary}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <AssetFileList files={report.files} entryPath={report.asset.entry_path} />
       </div>
 
       {/* frontmatter 原文 / 提示词正文预览（只读；二进制入口不展示内容） */}
@@ -3225,29 +3172,7 @@ function PlanDetails({
         <div className="mb-1 text-[11px] font-semibold" style={{ color: "var(--db-text)" }}>
           {t("dashboard.agentAssets.plan.files", { n: plan.files.length })}
         </div>
-        <div className="db-table-wrap max-h-60 overflow-y-auto">
-          <table className="db-table">
-            <thead>
-              <tr>
-                <th>{t("dashboard.agentAssets.plan.colPath")}</th>
-                <th>{t("dashboard.agentAssets.plan.colFlags")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {plan.files.map((file) => (
-                <tr key={file.path}>
-                  <td className="num db-mono break-all">{file.path}</td>
-                  <td>
-                    <FileFlags
-                      executable={file.executable}
-                      binary={file.binary}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <AssetFileList files={plan.files} entryPath={plan.entry_path} />
       </div>
     </div>
   );
@@ -3624,35 +3549,7 @@ function BundleDetails({ bundle }: { bundle: RemoteAssetPreview }) {
             n: bundle.manifest.files.length,
           })}
         </div>
-        <div className="db-table-wrap max-h-60 overflow-y-auto">
-          <table className="db-table">
-            <thead>
-              <tr>
-                <th>{t("dashboard.agentAssets.plan.colPath")}</th>
-                <th className="db-table__num">
-                  {t("dashboard.agentAssets.plan.fileSize")}
-                </th>
-                <th>{t("dashboard.agentAssets.plan.colFlags")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {bundle.manifest.files.map((file) => (
-                <tr key={file.path}>
-                  <td className="num db-mono break-all">{file.path}</td>
-                  <td className="db-table__num num">
-                    {file.binary ? "—" : formatBytes(file.size)}
-                  </td>
-                  <td>
-                    <FileFlags
-                      executable={file.executable}
-                      binary={file.binary}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <AssetFileList files={bundle.manifest.files} entryPath={bundle.manifest.entry_path} />
       </div>
     </div>
   );

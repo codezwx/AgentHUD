@@ -11,6 +11,7 @@ import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch } from "..
 import type {
   AssetErrorInfo,
   ExportPlan,
+  PlannedFile,
   SensitiveFieldHint,
   UploadBaseline,
   AssetKind,
@@ -439,13 +440,37 @@ export function orderedBatchResults<T extends BatchOutcome>(results: (T | null)[
   return groups.failed.concat(groups.skipped, groups.success);
 }
 
-export function filterBatchDetails<T extends { category: string; search: string }>(
+export type DetailRow = { category: string | string[]; search: string };
+
+export function assetFileRows<T extends PlannedFile>(files: T[], entryPath: string) {
+  const counts = { entry: 0, text: 0, binary: 0, executable: 0 };
+  const rows = files.map(file => {
+    const category: (keyof typeof counts)[] = [file.binary ? "binary" : "text"];
+    const entry = file.path === entryPath;
+    if (entry) category.push("entry");
+    if (file.executable) category.push("executable");
+    for (const key of category) counts[key]++;
+    return {
+      file, entry, category,
+      get search() {
+        // 同时支持粘贴 Windows 路径和清单中的相对路径。
+        const path = file.path.replace(/\\/g, "/");
+        return path + " " + path.replace(/\//g, "\\");
+      },
+    };
+  });
+  return { counts, rows };
+}
+
+export function filterBatchDetails<T extends DetailRow>(
   rows: T[], category: string, query: string,
 ) {
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length && !category) return rows;
   return rows.filter(row => {
-    if (category && row.category !== category) return false;
+    if (category && (typeof row.category === "string"
+      ? row.category !== category
+      : !row.category.includes(category))) return false;
     if (!terms.length) return true;
     let text = detailText.get(row);
     if (text === undefined) {
