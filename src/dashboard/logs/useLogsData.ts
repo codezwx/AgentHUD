@@ -2,8 +2,7 @@
  * 请求日志页取数 hook：分页明细 + 全范围汇总 + 模型筛选项。
  *
  * 设计要点（对齐 useOverviewData 的既有做法，但刻意更轻）：
- *  - 筛选 / 页码变化即重新请求；**不做模块级缓存**——翻页场景缓存命中率低，
- *    又会让「刷新按钮」与「筛选切换」的语义变复杂；
+ *  - 主窗口翻页短时复用同筛选的相邻页，刷新即失效；紧凑视图逐页读取。
  *  - summary（指标卡）随明细同一次请求返回：同一 WHERE 下的全范围聚合，
  *    因此永远与当前筛选条件一致（翻页时数值不变，只是重新下发）；
  *  - 请求序号守卫（reqIdRef）：并发触发时只有最新一次请求的结果落 state，
@@ -54,6 +53,10 @@ import type {
 import type { CustomRangeValue } from "../CustomRangeMenu";
 import { LOG_PAGE_SIZE, rangeWindow, type LogsRange } from "./model";
 
+const PAGES_PER_BLOCK = 5;
+const BLOCK_TTL_MS = 15_000;
+const FILTER_DELAY_MS = 100;
+
 export interface LogsQuery {
   range: LogsRange;
   /** 自定义区间（非空 = 自定义模式，优先于 range；[fromMs, toMs) 本地自然日
@@ -80,6 +83,8 @@ export interface LogsQuery {
   page: number;
   /** 紧凑日志视图没有模型下拉，无需查询模型清单。 */
   includeModels?: boolean;
+  /** 主窗口合并短时间内的筛选操作，并按组读取相邻页。 */
+  batchPages?: boolean;
 }
 
 type FetchRows = (...args: Parameters<typeof getRequestLogs>) => Promise<
@@ -132,6 +137,7 @@ export function useLogsData({
   ready,
   page,
   includeModels = true,
+  batchPages = false,
 }: LogsQuery, fetchRows: FetchRows = getRequestLogs): LogsDataState {
   const [rows, setRows] = useState<RequestLogRow[]>([]);
   const [rowsPage, setRowsPage] = useState(1);
@@ -154,6 +160,11 @@ export function useLogsData({
   const [modelsNonce, setModelsNonce] = useState(0);
   // 明细 / 清单各自的请求序号（互不干扰：清单慢于明细时不该丢弃清单结果）
   const rowsReqRef = useRef(0);
+  const block = useRef<{
+    key: string; index: number; at: number; result: Awaited<ReturnType<FetchRows>>;
+  } | null>(null);
+  const lastFilter = useRef("");
+  const lastModels = useRef("");
   const modelsReqRef = useRef(0);
   /** 明细请求是否在途（不叠加请求守卫）：发射前置位，只有「仍是最新请求」
    *  的成功 / 失败回调复位——被更新的请求取代时不复位，由最新请求收尾；
@@ -172,7 +183,10 @@ export function useLogsData({
   useEffect(() => {
     const silent = silentRef.current;
     silentRef.current = false;
-    if (!ready) return;
+    if (!ready) {
+      block.current = null;
+      return;
+    }
     const reqId = ++rowsReqRef.current;
     const isCurrent = () => reqId === rowsReqRef.current;
     rowsInFlightRef.current = true;
@@ -192,16 +206,37 @@ export function useLogsData({
     ]);
     // 静默刷新保持现有画面：不置 loading（按钮不转圈、表格不压暗）
     if (!silent) setLoading(true);
-    fetchRows(fromMs, toMs, page - 1, LOG_PAGE_SIZE, {
-      agent: source ? (source as RequestLogSource) : undefined,
-      model: model || undefined,
-      scope,
-      device: device || undefined,
-    })
-      .then((result) => {
+    // 首屏和自动刷新只取 20 行，主动翻页才拉取一组相邻页。
+    const filter = JSON.stringify([range, fromMs, custom?.toMs, source, model, scope, device]);
+    const delay = batchPages && !!lastFilter.current && lastFilter.current !== filter && !silent;
+    lastFilter.current = filter;
+    const index = Math.floor((page - 1) / PAGES_PER_BLOCK);
+    const cached = block.current;
+    const now = Date.now();
+    const hit = batchPages && cached && cached.key === filter && cached.index === index &&
+      now >= cached.at && now - cached.at < BLOCK_TTL_MS ? cached : null;
+    if (!hit) block.current = null;
+    const grouped = batchPages && !silent && page > 1;
+    const read = () => {
+      const response = hit ? Promise.resolve(hit.result) : fetchRows(
+        fromMs, toMs, grouped ? index : page - 1,
+        grouped ? LOG_PAGE_SIZE * PAGES_PER_BLOCK : LOG_PAGE_SIZE,
+        {
+          agent: source ? (source as RequestLogSource) : undefined,
+          model: model || undefined,
+          scope,
+          device: device || undefined,
+        }
+      );
+      return response.then((result) => {
         if (!isCurrent()) return;
         rowsInFlightRef.current = false;
-        setRows(result.rows);
+        const at = hit?.at ?? Date.now();
+        if (!hit && grouped && !result.failed_sources?.length) {
+          block.current = { key: filter, index, at, result };
+        }
+        const start = ((page - 1) % PAGES_PER_BLOCK) * LOG_PAGE_SIZE;
+        setRows(hit || grouped ? result.rows.slice(start, start + LOG_PAGE_SIZE) : result.rows);
         setRowsViewKey(key);
         setRowsDevice(device || scope);
         setRowsPage(page);
@@ -209,7 +244,7 @@ export function useLogsData({
         setSummary(result.summary ?? null);
         setFailedSources(result.failed_sources ?? []);
         setError(null);
-        setLastUpdatedAt(Date.now());
+        setLastUpdatedAt(at);
         setLoading(false);
       })
       .catch((e) => {
@@ -229,11 +264,15 @@ export function useLogsData({
         setFailedSources([]);
         setError(shortError(e));
       });
+    };
+    const timer = delay ? window.setTimeout(read, FILTER_DELAY_MS) : undefined;
+    if (!delay) void read();
     return () => {
+      window.clearTimeout(timer);
       rowsReqRef.current++;
       rowsInFlightRef.current = false;
     };
-  }, [custom, range, source, model, scope, device, ready, page, nonce, fetchRows]);
+  }, [custom, range, source, model, scope, device, ready, page, nonce, fetchRows, batchPages]);
 
   // 模型清单：只随来源 / 范围 / 数据范围（与手动刷新）重取；成功才发布（失败
   // 保持 null，页面不做失效校正，下拉退化为「全部模型」而不是给出错误清单）。
@@ -246,7 +285,9 @@ export function useLogsData({
     const reqId = ++modelsReqRef.current;
     const isCurrent = () => reqId === modelsReqRef.current;
     const { fromMs, toMs } = custom ?? rangeWindow(range, Date.now());
-    getRequestLogModels(fromMs, toMs, {
+    const delay = batchPages && !!lastModels.current && lastModels.current !== modelsKey;
+    lastModels.current = modelsKey;
+    const read = () => getRequestLogModels(fromMs, toMs, {
       agent: source ? (source as RequestLogSource) : undefined,
       scope,
     })
@@ -256,13 +297,19 @@ export function useLogsData({
       .catch(() => {
         /* 静默：清单失败不影响明细展示 */
       });
-    return () => { modelsReqRef.current++; };
-  }, [range, source, scope, ready, modelsKey, modelsNonce, includeModels]);
+    const timer = delay ? window.setTimeout(read, FILTER_DELAY_MS) : undefined;
+    if (!delay) void read();
+    return () => {
+      window.clearTimeout(timer);
+      modelsReqRef.current++;
+    };
+  }, [range, source, scope, ready, modelsKey, modelsNonce, includeModels, batchPages]);
 
   const reload = useCallback((options?: { silent?: boolean; rowsOnly?: boolean }) => {
     // 静默轮不叠加：上一笔明细还在途中时直接跳过本轮（定时器下一秒再试；
     // 手动刷新不受该守卫限制，永远照发）。守卫在成功 / 失败回调里都会复位
     if (options?.silent === true && rowsInFlightRef.current) return;
+    block.current = null;
     silentRef.current = options?.silent === true;
     setNonce((n) => n + 1);
     // rowsOnly：清单不陪跑（「实时」档每秒一轮，清单很少变，每秒重取纯浪费）

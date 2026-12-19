@@ -4617,6 +4617,15 @@ fn normalize_paging(page: i64, page_size: i64) -> (i64, i64) {
     (page, page_size)
 }
 
+// 导出只读一次有界前缀，避免每翻一页重复刷新来源、统计和合并之前的行。
+fn log_window(page: i64, page_size: i64, export: bool) -> (i64, i64) {
+    if export {
+        (0, MAX_FETCH_ROWS)
+    } else {
+        normalize_paging(page, page_size)
+    }
+}
+
 /// 逐源取数并合并：返回（各来源全范围聚合、归并前的全部明细、失败来源名）。
 /// 单源失败只记 eprintln! 并计入 failed_sources，其余来源照常合并
 ///（可测接缝：fetch 由调用方注入，测试用假 fetch 构造失败源）。
@@ -4719,7 +4728,7 @@ fn sort_merged_rows(merged: &mut [RequestLogRow]) {
 /// - `device`：具体远端设备筛选（None / 空串 / 纯空白 = 不按设备筛；非空时
 ///   优先于 scope 的本机一路——跳过本机拉取、远端只查该设备）；
 /// - 单源最多 (page+1)×page_size 行（上限 MAX_FETCH_ROWS）。
-pub fn collect_request_logs(
+fn collect_request_logs(
     agent: Option<String>,
     model: Option<String>,
     from_ms: i64,
@@ -4728,9 +4737,10 @@ pub fn collect_request_logs(
     page_size: i64,
     scope: Option<String>,
     device: Option<String>,
+    export: bool,
 ) -> Result<RequestLogsPage, String> {
     let sources = select_sources(agent.as_deref())?;
-    let (page, page_size) = normalize_paging(page, page_size);
+    let (page, page_size) = log_window(page, page_size, export);
     let model = match model.as_deref() {
         Some(m) if !m.is_empty() => Some(m),
         _ => None,
@@ -4930,9 +4940,12 @@ pub async fn get_request_logs(
     page_size: i64,
     scope: Option<String>,
     device: Option<String>,
+    export: Option<bool>,
 ) -> Result<RequestLogsPage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        collect_request_logs(agent, model, from_ms, to_ms, page, page_size, scope, device)
+        collect_request_logs(
+            agent, model, from_ms, to_ms, page, page_size, scope, device, export.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("请求日志任务失败: {e}"))?
@@ -5317,6 +5330,8 @@ mod tests {
 
     #[test]
     fn normalize_paging_clamps() {
+        assert_eq!(log_window(9, 5000, false), (9, 100));
+        assert_eq!(log_window(9, i64::MAX, true), (0, 5000));
         assert_eq!(normalize_paging(0, 20), (0, 20));
         assert_eq!(normalize_paging(-3, 20), (0, 20));
         assert_eq!(normalize_paging(2, 0), (2, 20));

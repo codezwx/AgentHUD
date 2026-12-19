@@ -840,6 +840,7 @@ export async function getRequestLogs(
     model?: string;
     scope?: RequestLogScope;
     device?: string;
+    export?: boolean;
   } = {}
 ): Promise<RequestLogsPage> {
   return invoke<RequestLogsPage>("get_request_logs", {
@@ -851,6 +852,7 @@ export async function getRequestLogs(
     pageSize,
     scope: options.scope ?? null,
     device: options.device ?? null,
+    ...(options.export ? { export: true } : {}),
   });
 }
 

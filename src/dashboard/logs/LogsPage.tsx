@@ -50,7 +50,7 @@
  *    弱提示，不清空表格、不打断。
  */
 import { visibleInterval } from "../../visibleInterval";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n, type MessageKey } from "../../i18n";
 import { EmptyState } from "../../layout";
 import { DropdownMenu, type DropdownOption } from "../../DropdownMenu";
@@ -89,8 +89,7 @@ import type {
 } from "../../types";
 import { getRequestLogs, saveReport } from "../../api";
 import { encodeLogExport, EXPORT_MAX_ROWS, stampText } from "./logExport";
-import { LogTable, LogTableSkeleton } from "./LogTable";
-import { RequestDetailDrawer } from "./RequestDetailDrawer";
+import { LogTable as LogsTableView, LogTableSkeleton } from "./LogTable";
 import { useLogsData } from "./useLogsData";
 import {
   cachedLogsDeviceList,
@@ -151,6 +150,12 @@ function saveLogsDevice(value: string): void {
 /** 恢复可见补刷的最小间隔（毫秒）：距上次成功取数不足该值时不补刷——
  *  刚刷过的数据没必要因一次窗口切换再取一轮 */
 const VISIBLE_RELOAD_GAP_MS = 5_000;
+
+const LogTable = memo(LogsTableView);
+const RequestDetailDrawer = lazy(() => import("./RequestDetailDrawer").then(module => ({
+  default: module.RequestDetailDrawer,
+})));
+const NO_DEVICES: DeviceInfo[] = [];
 
 /** 间隔偏好持久化键（与热力图模式 zbar-heat-mode 同款：只记用户选择，不参与
  *  取数语义；重启后停留在上次选的档位，不被重置回默认） */
@@ -477,7 +482,7 @@ function LogsPageContent({
   const deviceListStatus: LogsDeviceListStatus = syncEnabled
     ? (currentDeviceListState?.status ?? "idle")
     : "idle";
-  const devices = currentDeviceListState?.list ?? [];
+  const devices = currentDeviceListState?.list ?? NO_DEVICES;
   const deviceScope = resolveLogsDeviceScope(
     syncConfig,
     device,
@@ -581,6 +586,7 @@ function LogsPageContent({
     scope,
     device: selectedDevice ?? "",
     ready: dataReady,
+    batchPages: true,
     page,
   });
 
@@ -664,9 +670,7 @@ function LogsPageContent({
   /**
    * 导出当前筛选条件下的全量明细（CSV / JSON）。
    *
-   * 页面表格只持有当前页（最多 20 行），所以这里按 100 条一页往后翻，直到
-   * 取满上限或没有更多；口径（来源 / 模型 / 设备 / 时间范围 / scope）与表格
-   * 完全一致，导出的就是"眼前这份筛选"的全量。
+   * 使用当前筛选一次获取最多 5000 条，旧后端自动回退分页。
    * 写盘复用 save_report：落到 ~/.agenthud/reports/ 并打开所在目录。
    */
   async function handleExport(format: "csv" | "json") {
@@ -695,6 +699,7 @@ function LogsPageContent({
           filters: { source: source || null, model: model || null, scope, device: selectedDevice ?? null },
         },
         (page, size) => getRequestLogs(fromMs, toMs, page, size, {
+          export: page === 0,
           agent: source ? (source as RequestLogSource) : undefined,
           model: model || undefined,
           scope,
@@ -852,6 +857,9 @@ function LogsPageContent({
     ],
     [t]
   );
+
+  const detailModels = useMemo(() => models?.map(item => item.model_id) ?? [], [models]);
+  const closeDetail = useCallback(() => setActive(null), []);
 
   // 模型下拉：全部 + 清单（带条数）；选中项若尚未进清单（清单还在取 / 该模型
   // 在当前条件下无请求），先补进选项，保证触发器不显示空串
@@ -1261,14 +1269,15 @@ function LogsPageContent({
       )}
 
       {active && (
-        <RequestDetailDrawer
-          row={active}
-          currency={currency}
-          deviceLabel={deviceLabel}
-          /* 当前范围里出现过的模型（按请求数降序）：等价花费的默认对比集 */
-          modelIds={models?.map((item) => item.model_id) ?? []}
-          onClose={() => setActive(null)}
-        />
+        <Suspense fallback={null}>
+          <RequestDetailDrawer
+            row={active}
+            currency={currency}
+            deviceLabel={deviceLabel}
+            modelIds={detailModels}
+            onClose={closeDetail}
+          />
+        </Suspense>
       )}
     </div>
   );

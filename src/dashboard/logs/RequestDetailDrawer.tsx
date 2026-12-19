@@ -174,7 +174,10 @@ export function RequestDetailDrawer({
 
   // 没存过选择时跟随候选默认值（用户手动改过之后就不再覆盖）
   useEffect(() => {
-    if (!selectionTouched.current) setCompareIds(candidates);
+    if (!selectionTouched.current) {
+      setCompareIds(previous => previous.length === candidates.length &&
+        previous.every((id, index) => id === candidates[index]) ? previous : candidates);
+    }
   }, [candidates]);
 
   // 参考价表：选择器候选 + 在线表抓取时间，抽屉打开时取一次

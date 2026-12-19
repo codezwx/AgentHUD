@@ -842,10 +842,10 @@ try {
       let calls = 0;
       const { content, truncated } = await encodeLogExport(format, metadata, async (page, size) => {
         assert.equal(page, calls++);
-        assert.equal(size, 100);
+        assert.equal(size, 5000);
         return { total, rows: rows.slice(page * size, (page + 1) * size) };
       }, () => true);
-      assert.equal(calls, Math.max(1, Math.ceil(Math.min(total, 5000) / 100)));
+      assert.equal(calls, 1);
       assert.equal(truncated, total > 5000);
       if (format === "json") {
         const { exported_at } = JSON.parse(content);
@@ -863,6 +863,15 @@ try {
     return { rows: [], total: 0 };
   }, () => valid), null);
 
+  const legacy = await encodeLogExport("json", metadata, async (page, size) => {
+    assert.equal(size, page ? 100 : 5000);
+    return { total: 201, rows: Array.from({ length: page === 2 ? 1 : 100 }, (_, i) => page * 100 + i) };
+  }, () => true);
+  assert.deepEqual(JSON.parse(legacy.content).rows, Array.from({ length: 201 }, (_, i) => i));
+  let checks = 0;
+  assert.equal(await encodeLogExport("json", metadata, async () => ({
+    total: 501, rows: Array.from({ length: 501 }, () => ({})),
+  }), () => ++checks < 3), null);
   const logsPage = source("src/dashboard/logs/LogsPage.tsx");
   assert.match(logsPage, /requestRemoteDevices\(/);
   assert.match(logsPage, /subscribeSyncConfigCache\(/);

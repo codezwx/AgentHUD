@@ -1,9 +1,8 @@
 import type { RequestLogRow, RequestLogsPage } from "../../types";
 
-/** 导出单次上限（100 条/页 × 50 页）：防误点导出整天数据时长时间占用 IPC */
+/** 与 Rust MAX_FETCH_ROWS 一致。旧客户端忽略 export 参数，仍按 100 行翻页。 */
 export const EXPORT_MAX_ROWS = 5_000;
-/** 导出分页大小（后端单页上限就是 100） */
-const EXPORT_PAGE_SIZE = 100;
+const LEGACY_PAGE_SIZE = 100;
 
 /** 本地时间 "YYYY-MM-DD HH:mm:ss"（CSV 的可读时间列） */
 export function stampText(ms: number): string {
@@ -90,7 +89,7 @@ function buildCsv(rows: RequestLogRow[], first: boolean): string {
   return (first ? "\ufeff" : "") + lines.join("\r\n") + "\r\n";
 }
 
-/** 只保留已编码的分页文本，换设备或筛选时丢弃整个导出。 */
+/** 从同一批查询结果分段编码，切换筛选或身份后不再继续。 */
 export async function encodeLogExport(
   format: "csv" | "json",
   metadata: { from_ms: number; to_ms: number; filters: Record<string, string | null> },
@@ -102,19 +101,27 @@ export async function encodeLogExport(
   let total = 0;
   for (let page = 0; count < EXPORT_MAX_ROWS; page++) {
     if (!isCurrent()) return null;
-    const result = await fetchPage(page, EXPORT_PAGE_SIZE);
+    const result = await fetchPage(page, page === 0 ? EXPORT_MAX_ROWS : LEGACY_PAGE_SIZE);
     if (!isCurrent()) return null;
     total = result.total;
-    const rows = result.rows.slice(0, EXPORT_MAX_ROWS - count);
-    if (format === "csv") {
-      if (page === 0 || rows.length) chunks.push(buildCsv(rows, page === 0));
-    } else if (rows.length) {
-      if (count) chunks.push(",\n");
-      chunks.push(rows.map(row => "    " + JSON.stringify(row, null, 2).replace(/\n/g, "\n    ")).join(",\n"));
+    const length = Math.min(result.rows.length, EXPORT_MAX_ROWS - count);
+    for (let offset = 0; offset < length; offset += 500) {
+      if (offset) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (!isCurrent()) return null;
+      }
+      const rows = result.rows.slice(offset, Math.min(offset + 500, length));
+      if (format === "csv") {
+        chunks.push(buildCsv(rows, count === 0));
+      } else {
+        if (count) chunks.push(",\n");
+        chunks.push(rows.map(row => "    " + JSON.stringify(row, null, 2).replace(/\n/g, "\n    ")).join(",\n"));
+      }
+      count += rows.length;
     }
-    count += rows.length;
-    if (rows.length < EXPORT_PAGE_SIZE || count >= total) break;
+    if (length !== LEGACY_PAGE_SIZE || count >= total) break;
   }
+  if (!count && format === "csv") chunks.push(buildCsv([], true));
   const truncated = total > count && count === EXPORT_MAX_ROWS;
   if (format === "csv") return { content: chunks.join(""), truncated };
 
