@@ -120,9 +120,10 @@ export async function getCurrencySetting(): Promise<CurrencySetting> {
 /** 设置币种来源（follow / cny / usd）：后端落盘 + 广播 zbar://currency-changed
  *  （面板与各主窗口页跟随）+ 刷新菜单栏标题。返回落定后的设置。 */
 export async function setCurrencyMode(
-  mode: CurrencyMode
+  mode: CurrencyMode,
+  languageCurrency: Currency
 ): Promise<CurrencySetting> {
-  return invoke<CurrencySetting>("set_currency_mode", { mode });
+  return invoke<CurrencySetting>("set_currency_mode", { mode, languageCurrency });
 }
 
 // ===== 应用级设置（Rust 侧 ~/.agenthud/app-settings.json）=====

@@ -97,12 +97,14 @@ export function CurrencyPrefProvider({ children }: { children: ReactNode }) {
   modeRef.current = mode;
   const setMode = useCallback((next: CurrencyMode) => {
     const prev = modeRef.current;
+    if (prev === next) return;
+    modeRef.current = next;
     setModeState(next);
-    setCurrencyMode(next).catch(() => {
+    setCurrencyMode(next, currencyOf(locale)).catch(() => {
       // 落盘失败（磁盘/IPC 异常）回滚，界面与配置保持一致
       if (modeRef.current === next) setModeState(prev);
     });
-  }, []);
+  }, [locale]);
 
   const currency: Currency = mode === "follow" ? currencyOf(locale) : mode;
 

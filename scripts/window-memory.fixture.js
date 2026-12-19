@@ -21,6 +21,9 @@ const cliPeriods = {};
 let updateChecks = 0;
 let sourceProbes = 0;
 let dashboardPresenceBatches = 0;
+let currencyWrites = 0;
+const currencyModes = [];
+let singleProbes = 0;
 let forecastReads = 0;
 let suspended = false;
 let cursorPeriod = null;
@@ -115,6 +118,12 @@ mockIPC(async (cmd, args) => {
   if (themeFixture && (cmd.includes("agent_theme") || cmd.includes("agent_wallpaper"))) {
     return themeFixture(cmd, args);
   }
+  if (cmd === "set_currency_mode") {
+    currencyModes.push(args);
+    return { mode: args.mode, currency: args.mode === "follow" ? args.languageCurrency : args.mode };
+  }
+  if (cmd === "set_currency") { currencyWrites++; return; }
+  if (cmd === "has_provider_credentials") singleProbes++;
   if (cmd === "dashboard_presence") {
     dashboardPresenceBatches++;
     return Object.fromEntries(args.providers.map(provider => [provider,
@@ -4029,7 +4038,8 @@ async function run() {
   await pause(2600);
   const shell = document.querySelector(dashboard ? ".db-main" : ".panel-shell");
   assert(shell && !shell.textContent.trim() && !ranges.length, "Hidden window loaded content");
-  if (dashboard) assert(dashboardPresenceBatches === 1, "Startup presence must use one batch");
+  assert(dashboardPresenceBatches === 1 && !singleProbes, "Startup presence must use one batch");
+  assert(!currencyWrites, "Startup wrote unchanged or manual currency");
   if (dashboard) assert(sourceProbes === 0, "Hidden dashboard probed remote sources");
   show(true);
   if (dashboard) {
@@ -4038,6 +4048,17 @@ async function run() {
     await pause(150);
     assert(shell.querySelector(".db-set-page") && !ranges.length, "Cold navigation delayed or loaded overview");
     assert(sourceProbes === 1, "First show should probe remote sources once");
+    const currency = [...shell.querySelectorAll(".db-set-seg")].find(el =>
+      el.querySelectorAll('[role="radio"]').length === 3 && /USD|美元|\$/.test(el.textContent));
+    assert(currency, "Currency settings missing");
+    const buttons = currency.querySelectorAll("button");
+    buttons[0].click();
+    buttons[2].click();
+    await pause(60);
+    buttons[0].click();
+    await pause(60);
+    assert(currencyModes.length === 2 && currencyModes[1].mode === "follow" &&
+      ["usd", "cny"].includes(currencyModes[1].languageCurrency), "Currency follow not synchronized");
     shell.querySelector(".db-set-group[tabindex]")?.focus();
     await pause(600);
     const proxy = shell.querySelector('input[placeholder="http://127.0.0.1:7890"]');

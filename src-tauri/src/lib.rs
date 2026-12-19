@@ -327,19 +327,17 @@ fn currency_lock() -> &'static std::sync::Mutex<()> {
 
 /// set_currency：保存货币偏好。前端切换货币时同步给后端，面板 / 主窗口的
 /// 花费口径据此刷新（菜单栏已不显示文字，不再刷新标题）。
-/// 今日用量刷新含 SQLite 查询（开启同步后还有 HTTP 请求），必须卸载到阻塞
-/// 线程池，否则同步 command 在主线程执行会阻塞 UI。
+/// 生效币种变化时仅唤醒后台采集线程，不在主线程查询用量。
 #[tauri::command]
-fn set_currency(currency: String, app: AppHandle) -> Result<(), String> {
+fn set_currency(currency: String) -> Result<(), String> {
     // 持 CURRENCY_LOCK 罩住「读→改→写」临界区，与 set_currency_mode 串行化；
     // 临界区仅覆盖落盘（毫秒级文件 IO），锁随函数返回释放
     let _guard = currency_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    pricing::save_currency(&currency)?;
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        refresh_today_usage(&app);
-    });
+    if pricing::save_currency(&currency)? {
+        request_today_refresh();
+    }
     Ok(())
 }
 
@@ -358,24 +356,27 @@ fn get_currency_setting() -> Result<pricing::CurrencySetting, String> {
 
 /// set_currency_mode：设置币种来源（follow / cny / usd，主窗口设置页入口）。
 /// 落盘后广播币种变化事件（面板 + 主窗口各窗同步），并立即刷新一次今日
-/// 用量（生效币种可能已切换，灵动岛上的花费不必等 30s 周期）。刷新含
-/// SQLite 查询，卸载到阻塞线程池（与 set_currency 同款模式）。
+/// 用量（生效币种可能已切换，灵动岛上的花费不必等 30s 周期）。刷新与定时采集共用后台线程。
 #[tauri::command]
-fn set_currency_mode(mode: String, app: AppHandle) -> Result<pricing::CurrencySetting, String> {
+fn set_currency_mode(
+    mode: String,
+    language_currency: Option<String>,
+    app: AppHandle,
+) -> Result<pricing::CurrencySetting, String> {
     // 持 CURRENCY_LOCK：与 set_currency 的「读→改→写」串行化（同上），
     // 防止手动 mode 写入被语言跟随链的旧快照交错覆盖
     let _guard = currency_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let setting = pricing::save_currency_mode(&mode)?;
+    let (setting, changed) = pricing::save_currency_mode(&mode, language_currency.as_deref())?;
     let payload = serde_json::json!({
         "mode": setting.mode,
         "currency": setting.currency,
     });
     let _ = app.emit(CURRENCY_CHANGED_EVENT, payload);
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        refresh_today_usage(&app);
-    });
+    if changed {
+        request_today_refresh();
+    }
     Ok(setting)
 }
 
@@ -3291,12 +3292,34 @@ pub(crate) fn refresh_global_shortcuts(app: &AppHandle) {
     }
 }
 
-/// 后台线程：每 30 秒刷新一次今日用量（写快照 + 推灵动岛）。
-/// 菜单栏已改成纯图标，这个线程不再改任何托盘文字。
+// 同一后台线程处理定时和币种变更。采集期间至多保留一次补刷，不积压数据库和 HTTP 任务。
+static TODAY_REFRESH: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+
+fn request_today_refresh() {
+    if let Some(tx) = TODAY_REFRESH.get() {
+        // 失效进行中的旧币种结果，避免完成后短暂发布过时花费。
+        today_usage::begin_collection();
+        let _ = tx.try_send(());
+    }
+}
+
 fn spawn_today_usage_updater(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        refresh_today_usage(&app);
-        std::thread::sleep(std::time::Duration::from_secs(30));
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    use std::time::Duration;
+    let (tx, rx) = sync_channel(1);
+    if TODAY_REFRESH.set(tx).is_err() {
+        return;
+    }
+    std::thread::spawn(move || {
+        // 首次读库让出窗口初始化时间，币种发生变化可提前唤醒。
+        let mut delay = Duration::from_millis(750);
+        loop {
+            if matches!(rx.recv_timeout(delay), Err(RecvTimeoutError::Disconnected)) {
+                return;
+            }
+            refresh_today_usage(&app);
+            delay = Duration::from_secs(30);
+        }
     });
 }
 
@@ -3986,7 +4009,6 @@ pub fn run() {
             if let Err(e) = main_window::prebuild_main_window(app.handle()) {
                 eprintln!("[zbar-main-window] 预建主窗口失败: {e}");
             }
-            spawn_today_usage_updater(app.handle().clone());
             // 额度重置提醒后台线程：每 30s 读一次内存登记表，不额外发请求
             quota_reminder::spawn();
             // 截图覆盖窗口预热：启动 2.5s（避开启动高峰：托盘/主窗/岛都在
@@ -4027,6 +4049,7 @@ pub fn run() {
             // 凭证体系（~/.zbar/credentials/cursor.json）。幂等：已迁移/无旧值
             // 时无操作；原文件保留不删。失败仅记日志不阻断启动（下次启动重试）。
             cursor::migrate_legacy_cookie();
+            spawn_today_usage_updater(app.handle().clone());
 
             // 应用全局快捷键配置（启动时若已启用则注册）
             let sc = shortcut::load_shortcut();

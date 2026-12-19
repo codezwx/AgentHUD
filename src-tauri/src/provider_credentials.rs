@@ -928,15 +928,41 @@ fn presence_batch(
     values
 }
 
+type PresenceResult = Result<std::collections::BTreeMap<String, bool>, String>;
+type PresenceFlight = tokio::sync::OnceCell<PresenceResult>;
+
+// 主窗与面板启动时只合并正在执行的同一批探测。完成后不缓存，凭证变更仍实时读取。
+fn join_presence(providers: &[String]) -> std::sync::Arc<PresenceFlight> {
+    use std::sync::{Arc, Weak};
+    static PENDING: Mutex<Option<(Vec<String>, Weak<PresenceFlight>)>> = Mutex::new(None);
+    let mut slot = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((keys, weak)) = slot.as_ref() {
+        if keys == providers {
+            if let Some(flight) = weak.upgrade().filter(|flight| flight.get().is_none()) {
+                return flight;
+            }
+        }
+    }
+    let flight = Arc::new(PresenceFlight::new());
+    *slot = Some((providers.to_vec(), Arc::downgrade(&flight)));
+    flight
+}
+
 #[tauri::command]
 pub async fn dashboard_presence(
     providers: Vec<String>,
 ) -> Result<std::collections::BTreeMap<String, bool>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        presence_batch(providers, has_credentials, crate::dsh::has_dsh_platform_grant)
-    })
-    .await
-    .map_err(|e| format!("读取来源状态失败: {e}"))
+    let mut providers = providers;
+    providers.sort_unstable();
+    providers.dedup();
+    let flight = join_presence(&providers);
+    flight.get_or_init(|| async move {
+        tauri::async_runtime::spawn_blocking(move || {
+            presence_batch(providers, has_credentials, crate::dsh::has_dsh_platform_grant)
+        })
+        .await
+        .map_err(|e| format!("读取来源状态失败: {e}"))
+    }).await.clone()
 }
 
 // ============================================================
@@ -946,6 +972,17 @@ pub async fn dashboard_presence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_presence_only_shares_pending_identical_probes() {
+        let providers = ["grok".to_owned()];
+        let first = join_presence(&providers);
+        assert!(std::sync::Arc::ptr_eq(&first, &join_presence(&providers)));
+        first.set(Ok(Default::default())).unwrap();
+        let next = join_presence(&providers);
+        assert!(!std::sync::Arc::ptr_eq(&first, &next));
+        assert!(!std::sync::Arc::ptr_eq(&next, &join_presence(&["kimi".into()])));
+    }
 
     #[test]
     fn dashboard_presence_deduplicates_and_isolates_errors() {

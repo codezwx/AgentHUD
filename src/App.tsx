@@ -7,6 +7,7 @@ import { DataProvider } from "./DataCache";
 import { ResizeHandles } from "./ResizeHandles";
 import { PanelOverlayContext } from "./panelOverlay";
 import {
+  dashboardPresence,
   fetchPricing,
   getCurrencySetting,
   hasDshPlatformGrant,
@@ -76,8 +77,9 @@ export default function App() {
   // 主窗口「设置」页可手动指定全局币种（currency.json 的 mode）：
   // 显式指定时本窗花费口径跟随手动值，语言切换不再覆盖（见下方两个 effect）。
   const langCurrency: Currency = locale === "en" ? "usd" : "cny";
-  const [currencyMode, setCurrencyMode] = useState<CurrencyMode>("follow");
-  const [currency, setCurrency] = useState<Currency>(langCurrency);
+  const [currencyMode, setCurrencyMode] = useState<CurrencyMode | null>(null);
+  const currency: Currency = !currencyMode || currencyMode === "follow" ? langCurrency : currencyMode;
+  const savedCurrency = useRef<Currency | null>(null);
   const [pricing, setPricing] = useState<PricingConfig>({
     usd: {},
   });
@@ -93,11 +95,6 @@ export default function App() {
   // visibility 监听在挂载时注册一次，用 ref 读取最新 presence 决定是否补探。
   const credentialPresenceRef = useRef(credentialPresence);
   credentialPresenceRef.current = credentialPresence;
-  // 恢复来源各自的探测请求版本：启动/凭证事件/可见性探测可能并发，
-  // 只允许各自最新一次请求的结果落状态，避免旧结果覆盖较新的凭证状态。
-  // 其他 provider 维持原有逻辑。
-  const presenceProbeSeqRef = useRef(new Map<string, number>());
-
   // 外观双向同步（补面板侧跟随）：主题/语言切换后 applyTheme / setLocale 都会
   // 广播 zbar://appearance-changed——面板此前只发不收，在主窗口里切主题/语言后
   // 本窗要重启才生效。这里补上「跟随者」分支：收到广播重读 localStorage，
@@ -159,39 +156,56 @@ export default function App() {
   //    claude/cursor「其他账号」区）；凭证增删改事件后重查该 provider
   //    （事件源：CredentialsCard 的添加/编辑/删除操作）。
   useEffect(() => {
-    const probe = (providers: readonly string[], fromEvent = false) => {
-      for (const p of providers) {
-        const tracked = RESUME_PRESENCE_PROVIDERS.includes(p);
-        const seq = tracked
-          ? (presenceProbeSeqRef.current.get(p) ?? 0) + 1
-          : 0;
-        if (tracked) presenceProbeSeqRef.current.set(p, seq);
-        // deepseek 是混合型 provider：有手动 API Key 走开放平台余额接口，
-        // 没有 Key 时后端回退到 DSH 本地登录条目（grant）。两条路任一存在
-        // 都应置 presence=true，才能触发 120s 额度轮询把本地余额拉出来。
-        // 两路 Promise 并行，任一为真即视为有；全部失败才按「无」处理。
-        const presence$: Promise<boolean> =
-          p === "deepseek"
+    let alive = true;
+    const versions = new Map<string, number>();
+    const pending = new Set<string>();
+    const probe = (providers: readonly string[], fromEvent = false, startup = false) => {
+      if (!providers.length) return;
+      const requests = providers.map(provider => {
+        const version = (versions.get(provider) ?? 0) + 1;
+        versions.set(provider, version);
+        pending.add(provider);
+        return { provider, version };
+      });
+      const apply = (batch: typeof requests, values: Record<string, boolean>) => {
+        if (!alive) return;
+        const fresh = batch.filter(({ provider, version }) => {
+          if (versions.get(provider) !== version) return false;
+          pending.delete(provider);
+          return typeof values[provider] === "boolean";
+        });
+        if (!fresh.length) return;
+        setPresence(prev => {
+          const changed = fresh.filter(({ provider }) => prev.credentialPresence[provider] !== values[provider]);
+          if (!changed.length) return prev;
+          const presence = { ...prev.credentialPresence };
+          const events = { ...prev.eventPresence };
+          for (const { provider } of changed) {
+            presence[provider] = values[provider];
+            events[provider] = fromEvent;
+          }
+          return { credentialPresence: presence, eventPresence: events };
+        });
+      };
+      const single = () => {
+        for (const request of requests) {
+          const { provider, version } = request;
+          if (!alive || versions.get(provider) !== version) continue;
+          const result = provider === "deepseek"
             ? Promise.all([
-                hasProviderCredentials(p).catch(() => false),
+                hasProviderCredentials(provider).catch(() => false),
                 hasDshPlatformGrant().catch(() => false),
-              ]).then(([hasKey, hasGrant]) => hasKey || hasGrant)
-            : hasProviderCredentials(p);
-        presence$
-          .then((has) => {
-            if (tracked && presenceProbeSeqRef.current.get(p) !== seq) return;
-            // Keep the cause with this specific transition, even across batched renders.
-            setPresence(prev => prev.credentialPresence[p] === has ? prev : {
-              credentialPresence: { ...prev.credentialPresence, [p]: has },
-              eventPresence: { ...prev.eventPresence, [p]: fromEvent },
-            });
-          })
-          .catch(() => {
-            // 探测失败视为无凭证（tab 不显示），不阻断启动
-          });
-      }
+              ]).then(([key, grant]) => key || grant)
+            : hasProviderCredentials(provider);
+          result.then(has => apply([request], { [provider]: has }), () => apply([request], {}));
+        }
+      };
+      if (!startup) return single();
+      dashboardPresence(providers).then(values => apply(requests, values)).catch(single);
     };
-    probe(PRESENCE_PROVIDERS);
+    const initial = window.setTimeout(() => {
+      if (alive) probe(PRESENCE_PROVIDERS.filter(p => !versions.has(p)), false, true);
+    }, 0);
     const onCredentialsChanged = (e: Event) => {
       const provider = (e as CustomEvent<{ provider: string }>).detail
         ?.provider;
@@ -209,13 +223,15 @@ export default function App() {
     const onVisibility = () => {
       if (document.visibilityState !== "visible") return;
       const missing = RESUME_PRESENCE_PROVIDERS.filter(
-        (provider) => !credentialPresenceRef.current[provider]
+        (provider) => !credentialPresenceRef.current[provider] && !pending.has(provider)
       );
       if (missing.length > 0) probe(missing);
     };
     window.addEventListener(CREDENTIALS_CHANGED_EVENT, onCredentialsChanged);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      alive = false;
+      window.clearTimeout(initial);
       window.removeEventListener(
         CREDENTIALS_CHANGED_EVENT,
         onCredentialsChanged
@@ -315,77 +331,40 @@ export default function App() {
     };
   }, []);
 
-  // 语言对应币种生效（follow 模式）：启动时把后端偏好对齐到语言（覆盖历史
-  // 遗留的手动值，保证菜单栏标题与界面一致），语言切换时立即跟随并持久化。
-  // 手动指定模式（mode ≠ follow）下**不覆盖**——面板语言链只更新
-  // currency.json 的快照字段（save_currency 保留 mode），本窗展示跟随手动值。
-  // 本地 zbar-currency 键已无任何读取方（窄窗价格页移除后废弃），不再写入
-  const currencyModeRef = useRef(currencyMode);
-  currencyModeRef.current = currencyMode;
-  const langCurrencyRef = useRef(langCurrency);
-  langCurrencyRef.current = langCurrency;
+  // 先取得偏好再对齐语言，避免启动时覆盖手动币种或触发重复采集。
   useEffect(() => {
-    if (currencyModeRef.current !== "follow") return;
-    setCurrency(langCurrency);
-    saveCurrency(langCurrency).catch(() => {});
-  }, [langCurrency]);
+    if (currencyMode !== "follow" || savedCurrency.current === langCurrency) return;
+    savedCurrency.current = langCurrency;
+    saveCurrency(langCurrency).catch(() => {
+      if (savedCurrency.current === langCurrency) savedCurrency.current = null;
+    });
+  }, [currencyMode, langCurrency]);
 
-  // 币种来源初始化与跨窗跟随：启动读一次设置（手动指定则本窗口径跟随），
-  // 并监听 zbar://currency-changed（主窗口设置页改币种后 Rust 广播）——
-  // 主窗口改了，面板跟着变，无需重启。读取/监听失败静默：保持 follow
-  // （= 升级前行为）
   useEffect(() => {
     let cancelled = false;
-    // 时序守卫：启动读取是异步的，其响应可能在 currency-changed 事件之后
-    // 才返回（读到的是事件前的旧值）；事件已到达后晚到的旧响应直接丢弃，
-    // 避免旧值覆盖事件带来的新值（显示短暂回退）
     let eventSeen = false;
-    getCurrencySetting()
-      .then((setting) => {
-        if (cancelled || eventSeen) return;
-        setCurrencyMode(setting.mode);
-        if (setting.mode !== "follow") setCurrency(setting.currency);
-      })
-      .catch(() => {});
-    let dispose: (() => void) | undefined;
-    listen<{ mode?: string; currency?: string }>(
+    const apply = (setting: { mode?: string; currency?: string }) => {
+      if (cancelled) return;
+      savedCurrency.current = setting.currency === "cny" || setting.currency === "usd"
+        ? setting.currency : null;
+      setCurrencyMode(setting.mode === "cny" || setting.mode === "usd" ? setting.mode : "follow");
+    };
+    const subscription = listen<{ mode?: string; currency?: string }>(
       "zbar://currency-changed",
-      (event) => {
+      event => {
         eventSeen = true;
-        const mode: CurrencyMode =
-          event.payload?.mode === "cny" || event.payload?.mode === "usd"
-            ? event.payload.mode
-            : "follow";
-        setCurrencyMode(mode);
-        if (mode === "follow") {
-          // 回到跟随语言：快照字段立即对齐语言推导值（Rust 侧切回 follow
-          // 保留旧快照，若停在手动值，菜单栏标题币种会与语言不一致，
-          // 直到下次语言切换才纠正；这里主动回写，set_currency 会顺带
-          // 刷新菜单栏标题）
-          setCurrency(langCurrencyRef.current);
-          saveCurrency(langCurrencyRef.current).catch(() => {});
-        } else if (
-          event.payload?.currency === "cny" ||
-          event.payload?.currency === "usd"
-        ) {
-          setCurrency(event.payload.currency);
-        }
+        apply(event.payload ?? {});
       }
-    )
-      .then((unlisten) => {
-        if (cancelled) unlisten();
-        else dispose = unlisten;
-      })
-      .catch(() => {
-        /* 静默：只失去跨窗实时性 */
-      });
+    ).catch(() => undefined);
+    void subscription.then(async () => {
+      if (cancelled || eventSeen) return;
+      const setting = await getCurrencySetting().catch(() => null);
+      if (!eventSeen && setting) apply(setting);
+    });
     return () => {
       cancelled = true;
-      dispose?.();
+      void subscription.then(stop => stop?.());
     };
-    // langCurrency 不进依赖：事件回包缺币种值时的回退取「当下语言」推导值，
-    // 语言切换由上方 follow effect 覆盖，这里用 ref 防监听反复重挂
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

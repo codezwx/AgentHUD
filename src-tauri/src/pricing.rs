@@ -1507,6 +1507,33 @@ mod tests {
         assert_eq!(effective_currency(&after), "usd", "手动指定仍是生效币种");
     }
 
+    #[test]
+    fn currency_writes_only_refresh_changed_display() {
+        let p = TempCurrencyPref::new("no-op");
+        let (_, refresh) = update_currency_at(&p.0, |_| {}).unwrap();
+        assert!(!refresh && !p.0.exists());
+        let (_, refresh) = update_currency_at(&p.0, |pref| pref.currency = "usd".into()).unwrap();
+        assert!(refresh);
+        let (setting, refresh) = update_currency_at(&p.0, |pref| pref.mode = Some("usd".into())).unwrap();
+        assert!(!refresh);
+        assert_eq!(setting.mode, "usd");
+        let (setting, refresh) = update_currency_at(&p.0, |pref| pref.currency = "cny".into()).unwrap();
+        assert_eq!(setting.currency, "usd");
+        assert!(!refresh);
+        assert_eq!(load_currency_pref_at(&p.0).unwrap().currency, "cny");
+        let (setting, refresh) = update_currency_at(&p.0, |pref| {
+            apply_currency_mode(pref, "follow", Some("cny"));
+        }).unwrap();
+        assert!(refresh);
+        assert_eq!(setting.mode, "follow");
+        assert_eq!(setting.currency, "cny");
+        let (_, refresh) = update_currency_at(&p.0, |pref| {
+            apply_currency_mode(pref, "follow", Some("usd"));
+        }).unwrap();
+        assert!(refresh);
+        assert_eq!(load_currency_pref_at(&p.0).unwrap().currency, "usd");
+    }
+
     /// save_currency_mode（设置页入口）：手动指定同步快照字段；改回
     /// follow 保留快照（展示沿用最近的语言推导值）。
     #[test]
@@ -1664,56 +1691,57 @@ pub fn load_currency() -> String {
 /// 消费方；如需「语言实际推导的币种」应按界面语言推导，勿以本字段为准
 /// （手动 cny/usd 模式下两者天然一致，不受此影响）。
 pub fn load_currency_setting() -> CurrencySetting {
-    let mode = currency_pref_path()
-        .ok()
-        .and_then(|p| load_currency_pref_at(&p))
-        .map(|p| setting_mode(p.mode.as_deref()))
-        .unwrap_or_else(|| "follow".to_string());
+    let pref = currency_pref_path().ok().and_then(|path| load_currency_pref_at(&path))
+        .unwrap_or(CurrencyPref { currency: default_currency(), mode: None });
     CurrencySetting {
-        currency: if mode == "follow" {
-            load_currency()
-        } else {
-            mode.clone()
-        },
-        mode,
+        mode: setting_mode(pref.mode.as_deref()),
+        currency: effective_currency(&pref),
     }
+}
+
+/// 只在偏好变化时写盘，另行标记是否需要重新折算今日花费。
+fn update_currency_at(
+    path: &Path,
+    update: impl FnOnce(&mut CurrencyPref),
+) -> Result<(CurrencySetting, bool), String> {
+    let mut pref = load_currency_pref_at(path)
+        .unwrap_or(CurrencyPref { currency: default_currency(), mode: None });
+    let old = pref.clone();
+    update(&mut pref);
+    if old.currency != pref.currency || old.mode != pref.mode {
+        save_currency_pref_at(path, &pref)?;
+    }
+    let currency = effective_currency(&pref);
+    let changed = effective_currency(&old) != currency;
+    Ok((CurrencySetting { mode: setting_mode(pref.mode.as_deref()), currency }, changed))
 }
 
 /// 保存货币偏好（面板语言跟随链调用）：只更新生效币种快照字段，
 /// **读-改-写保留 mode**——用户手动指定的币种不因语言切换被推翻；
 /// mode 为 follow 时写出的文件与升级前逐字节同构（仅 currency 字段）。
-pub fn save_currency(currency: &str) -> Result<(), String> {
-    let path = currency_pref_path()?;
-    let mut pref = load_currency_pref_at(&path).unwrap_or(CurrencyPref {
-        currency: default_currency(),
-        mode: None,
-    });
-    pref.currency = currency.to_string();
-    save_currency_pref_at(&path, &pref)
+pub fn save_currency(currency: &str) -> Result<bool, String> {
+    update_currency_at(&currency_pref_path()?, |pref| pref.currency = currency.to_owned())
+        .map(|(_, changed)| changed)
 }
 
 /// 保存币种来源标记（主窗口设置页调用）：
 /// - "cny"/"usd"：手动指定，快照字段同步为该值（文件自洽，load_currency
 ///   的两条路径结论一致）；
-/// - 其余（"follow"）：回到跟随语言，快照字段保留（面板语言链会在下次
-///   语言切换/启动时刷新它；期间 load_currency 按旧快照展示，与升级前
-///   行为一致）。
-/// 返回落定后的完整设置。
-pub fn save_currency_mode(mode: &str) -> Result<CurrencySetting, String> {
-    let path = currency_pref_path()?;
-    let mut pref = load_currency_pref_at(&path).unwrap_or(CurrencyPref {
-        currency: default_currency(),
-        mode: None,
-    });
+/// - follow：同次写入当前语言对应的币种，面板关闭时也能立即生效。
+fn apply_currency_mode(pref: &mut CurrencyPref, mode: &str, language_currency: Option<&str>) {
     let manual = normalize_mode(Some(mode));
     pref.mode = manual.map(str::to_string);
-    if let Some(m) = manual {
-        pref.currency = m.to_string();
+    if let Some(currency) = manual.or_else(|| normalize_mode(language_currency)) {
+        pref.currency = currency.to_owned();
     }
-    save_currency_pref_at(&path, &pref)?;
-    Ok(CurrencySetting {
-        mode: setting_mode(pref.mode.as_deref()),
-        currency: effective_currency(&pref),
+}
+
+pub fn save_currency_mode(
+    mode: &str,
+    language_currency: Option<&str>,
+) -> Result<(CurrencySetting, bool), String> {
+    update_currency_at(&currency_pref_path()?, |pref| {
+        apply_currency_mode(pref, mode, language_currency);
     })
 }
 
