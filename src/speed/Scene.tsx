@@ -91,6 +91,7 @@ export function Scene({
       </span>
     </>
   );
+  if (mode === "city") return <City s={s} rows={rows} stats={stats} record={record} zh={zh} reduced={reduced} />;
   if (mode === "crew")
     return <Crew s={s} rows={rows} packs={packs} zh={zh} reduced={reduced} stats={stats} />;
   if (mode === "monitor") return <Monitor s={s} rows={rows} series={series} zh={zh} stats={stats} />;
@@ -170,7 +171,6 @@ export function Scene({
           }
         />
       )}
-      {mode === "city" && <City s={s} />}
       {mode !== "office" && <footer {...drag}>{stats}</footer>}
     </main>
   );

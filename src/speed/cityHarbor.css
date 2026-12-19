@@ -1,0 +1,707 @@
+.live-scene.live-city header {
+  padding: 10px 13px;
+  height: 68px;
+  background: linear-gradient(#030c25f5, #050f33a6 52%, transparent);
+}
+.live-city header section {
+  gap: 7px;
+}
+.live-city header section svg {
+  width: 31px;
+}
+.live-scene.live-city header b {
+  font-size: 21px;
+}
+[data-locale="en"] .live-scene.live-city header b {
+  font-size: 18px;
+  letter-spacing: 0;
+}
+.live-scene.live-city header section small {
+  font-size: 10px;
+}
+.live-scene.live-city header div {
+  font-size: 31px;
+}
+.live-city .city-tools {
+  gap: 4px;
+  white-space: nowrap;
+}
+.live-city[data-scenic="false"] .city-tools {
+  left: 52%;
+}
+.live-city .city-tools button {
+  padding: 0 8px;
+  height: 31px;
+  font-size: 13px;
+  gap: 4px;
+}
+.live-city .city-tools [data-time] {
+  order: -2;
+}
+.live-city .city-tools [data-sky] {
+  order: -1;
+}
+.live-city .city-tools svg {
+  width: 16px;
+  height: 16px;
+}
+.city-tools button[data-time="auto"] svg {
+  color: #79ffdd;
+}
+
+.live-city .city-tools .city-guide-toggle {
+  background: #245876ad;
+  border-color: #9ef1ff88;
+}
+.sky-plates,
+.sky-plates img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.new-sky {
+  opacity: 0;
+}
+.new-sky[data-loaded="true"] {
+  opacity: 1;
+  animation: harbor-light 0.9s ease-out;
+}
+@keyframes harbor-light {
+  from {
+    opacity: 0;
+  }
+}
+.city-sprite {
+  display: block;
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.city-sprite img {
+  position: absolute;
+  display: block;
+  max-width: none;
+  user-select: none;
+}
+.orbit-view .city-port {
+  width: var(--site);
+  bottom: auto;
+  right: auto;
+  transform: translate(-50%, -100%);
+  filter: drop-shadow(0 2px 5px #000a);
+}
+.city-port > .tower {
+  filter: brightness(0.93) saturate(1.1);
+  transition: filter 0.45s;
+}
+[data-period="day"] .city-port > .tower {
+  filter: brightness(1.13);
+}
+[data-period="dusk"] .city-port > .tower {
+  filter: sepia(0.25) saturate(1.3);
+}
+[data-weather="rain"] .city-port > .tower {
+  filter: brightness(0.85);
+}
+.city-port[data-selected="true"] > .tower {
+  filter: drop-shadow(0 0 5px var(--paint)) brightness(1.07);
+}
+.pier {
+  position: absolute;
+  top: 99%;
+  left: -4%;
+  width: 108%;
+  height: 6%;
+  background: linear-gradient(#fff, var(--paint) 20%, #273351 22% 55%, var(--paint) 56% 63%, #11223c 64%);
+  clip-path: polygon(4% 0, 96% 0, 100% 50%, 95% 100%, 5% 100%, 0 50%);
+}
+.port-mirror {
+  position: absolute;
+  top: 103%;
+  left: 0;
+  width: 100%;
+  opacity: 0.52;
+  mask-image: linear-gradient(black, transparent 84%);
+  filter: blur(1px);
+}
+.port-mirror .city-sprite {
+  transform-origin: center;
+  transform: scaleY(-1);
+}
+.port-mirror:after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(175deg, #effaff44, transparent 2px, #171a4855 4px);
+}
+.roof-beacon {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  opacity: var(--light);
+  background: radial-gradient(ellipse 36% 26% at 50% 56%, var(--paint), transparent);
+  mix-blend-mode: screen;
+}
+.orbit-view .city-flight {
+  width: 7.7%;
+  left: -12%;
+  top: 26.6%;
+  right: auto;
+  bottom: auto;
+  animation: orbit-transit 20s linear infinite -2s;
+}
+.city-flight .flight-body {
+  filter: drop-shadow(0 2px 2px #10152aaf);
+}
+.flight-body i {
+  position: absolute;
+  right: 93%;
+  width: 65%;
+  height: 8%;
+  top: 54%;
+  background: linear-gradient(90deg, transparent, var(--paint), white);
+  border-radius: 50%;
+  box-shadow: 0 0 7px #ffffff64;
+}
+.city-flight[data-lane="1"] {
+  animation-delay: -7s;
+}
+.city-flight[data-lane="2"] {
+  animation-delay: -12s;
+}
+.city-flight[data-lane="3"] {
+  animation-delay: -17s;
+}
+.orbit-view .main-flight {
+  width: 15%;
+  left: -18%;
+  top: 12.6%;
+  animation: sky-cruise 16s linear -4.5s infinite;
+}
+.main-flight .flight-body {
+  filter: drop-shadow(0 3px 4px #080921ce) drop-shadow(0 0 4px var(--paint));
+}
+.main-flight i {
+  height: 5%;
+  box-shadow: 0 0 6px var(--paint);
+}
+@keyframes orbit-transit {
+  0% {
+    transform: translate(0, 15%) rotate(-2deg);
+  }
+  50% {
+    transform: translate(807%, 4%) rotate(1deg);
+  }
+  100% {
+    transform: translate(1614%, 22%) rotate(3deg);
+  }
+}
+@keyframes sky-cruise {
+  0% {
+    transform: translate(0, 50%) rotate(-10deg) scale(0.7);
+  }
+  20% {
+    transform: translate(223%, 0) rotate(-3deg) scale(0.94);
+  }
+  42% {
+    transform: translate(343%, 1%) rotate(1deg);
+  }
+  60% {
+    transform: translate(430%, 0) rotate(1deg) scale(0.97);
+  }
+  80% {
+    transform: translate(541%, 4%) rotate(-3deg);
+  }
+  100% {
+    transform: translate(840%, -18%) rotate(-8deg) scale(0.8);
+  }
+}
+.live-city .city-lamp {
+  position: absolute;
+  width: 19.6%;
+  height: 35%;
+  transform: translate(-50%, -84%);
+  padding: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.city-lamp .monitor-face {
+  width: 31px;
+  height: 31px;
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  box-shadow:
+    0 0 0 2px #0d1733,
+    0 2px 8px #010415;
+  transition: transform 0.2s;
+}
+.city-lamp:hover .monitor-face,
+.city-lamp[aria-pressed="true"] .monitor-face {
+  transform: translateX(-50%) scale(1.23);
+  box-shadow:
+    0 0 0 2px white,
+    0 2px 12px var(--paint);
+}
+.city-call {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  background: linear-gradient(#1b3151, #07152c);
+  border: 1px solid var(--paint);
+  max-width: 100%;
+  padding: 5px 6px;
+  border-radius: 9px;
+  white-space: nowrap;
+  box-shadow: 0 3px 7px #04102e9c;
+  line-height: 1;
+}
+.city-call b {
+  font-size: 13px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.city-call strong {
+  font-size: 15px;
+  color: var(--paint);
+}
+.city-lamp[aria-pressed="true"] .city-call {
+  background: var(--paint);
+  color: #0a1431;
+  border-color: white;
+}
+.city-lamp[aria-pressed="true"] .city-call strong {
+  color: inherit;
+}
+.live-city .city-station {
+  padding-left: 190px;
+  gap: 11px;
+}
+.live-city .holo-screen {
+  position: absolute;
+  left: 12px;
+  bottom: 9px;
+  width: 164px;
+  height: 172px;
+
+  border: 2px solid var(--paint);
+  border-radius: 10px;
+  background: radial-gradient(
+    ellipse at 40% 45%,
+    color-mix(in srgb, var(--paint) 50%, #141d3a),
+    #071633ef 76%
+  );
+  box-shadow:
+    0 0 0 3px #091535,
+    0 0 18px color-mix(in srgb, var(--paint) 65%, transparent),
+    inset 0 0 12px var(--paint);
+  overflow: hidden;
+  transition: border-color 0.25s;
+}
+.live-city .holo-screen:hover {
+  border-color: white;
+}
+.holo-screen .monitor-art {
+  position: absolute;
+  inset: 0;
+  mask-image: none;
+  pointer-events: none;
+}
+.holo-screen .monitor-art .beacon {
+  inset: 8px auto auto -3px;
+  width: 173px;
+  height: 173px;
+}
+.holo-screen .monitor-art .beacon + .beacon {
+  top: 18px;
+  left: 6px;
+  width: 155px;
+  height: 155px;
+}
+.holo-screen .monitor-art .monitor-face {
+  width: 116px;
+  height: 116px;
+  left: 22px;
+  top: 21px;
+}
+.holo-screen .monitor-art .char-stage {
+  width: 317px;
+  height: 317px;
+  left: 50%;
+  top: 1px;
+  pointer-events: none;
+}
+.holo-screen :is(.char-stage__loading, .char-stage__notice) {
+  display: none;
+}
+.holo-screen .holo-scan,
+.holo-screen:after {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+.holo-screen:after {
+  content: "";
+  background: repeating-linear-gradient(transparent 0 3px, #b6e4ff14 3px 4px);
+}
+.holo-screen .holo-scan {
+  background: linear-gradient(transparent 30%, var(--paint) 49%, white 50%, transparent 52%);
+  opacity: 0.24;
+  animation: holo-sweep 6s infinite;
+}
+@keyframes holo-sweep {
+  0% {
+    transform: translateY(-60%);
+  }
+  45%,
+  100% {
+    transform: translateY(70%);
+  }
+}
+.holo-stripe {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: var(--paint);
+  text-shadow: 0 1px 3px #0e1633;
+  z-index: 2;
+}
+.holo-screen > strong {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 4;
+  padding: 15px 2px 5px;
+  font-size: 15px;
+  letter-spacing: 0.4px;
+  background: linear-gradient(transparent, #060b26ee 55%);
+  text-shadow: 0 0 6px var(--paint);
+}
+[data-locale="en"] .holo-screen > strong {
+  font-size: 13px;
+}
+.city-station .city-ship-name {
+  color: var(--paint);
+  margin-top: 6px;
+  font-size: 13px;
+}
+.live-city .city-id strong {
+  font-size: 20px;
+}
+.live-city .city-readout {
+  min-width: 113px;
+}
+.live-city .city-turn {
+  padding-left: 10px;
+}
+.live-city .city-empty {
+  margin-left: -161px;
+}
+.live-city .city-readout p {
+  font-size: 12px;
+}
+.live-city .city-id span {
+  font-size: 12px;
+}
+.live-city .city-id p {
+  font-size: 13px;
+}
+.live-city .city-id div {
+  gap: 5px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orbit-view .city-flight {
+    display: none;
+  }
+  .orbit-view .main-flight {
+    display: block;
+    left: 39%;
+    top: 15%;
+  }
+}
+
+.live-city .harbor-guide {
+  position: fixed;
+  margin: 0;
+  inset: 50% auto auto 50%;
+  max-width: none;
+  max-height: none;
+  width: 636px;
+  height: 548px;
+  overflow: hidden;
+  padding: 0;
+  background: #0d1832;
+  color: white;
+  border: 1px solid var(--paint);
+  border-radius: 21px;
+  transform: translate(-50%, -50%) scale(var(--hud-fit)) translateY(-19px);
+  box-shadow: inset 0 0 30px #060a20;
+  font: 600 16px var(--font-sans);
+  isolation: isolate;
+}
+.harbor-guide::backdrop {
+  background: #01091c96;
+}
+.harbor-guide .sky-plates {
+  height: 425px;
+  z-index: -2;
+}
+.harbor-guide:before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(#02091df0, #03092233 20%, #07133552 48%, #071329ef 73%, #06132a);
+}
+.guide-title,
+.guide-name {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 11px 18px;
+  height: 58px;
+}
+.guide-title strong {
+  font-size: 21px;
+}
+.guide-title small {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--paint);
+}
+.harbor-guide .guide-title button,
+.harbor-guide .guide-name button {
+  width: 36px;
+  height: 36px;
+  background: #071936bf;
+  font-size: 25px;
+  border-radius: 50%;
+  border: 1px solid #bdd9ff66;
+  line-height: 1;
+  display: grid;
+  place-content: center;
+  cursor: pointer;
+}
+.harbor-guide .guide-title button,
+.harbor-guide .guide-name button:last-child {
+  margin-left: auto;
+}
+.harbor-guide button:hover {
+  background: #5e78949c;
+}
+.guide-art {
+  position: relative;
+  height: 281px;
+  animation: harbor-light 0.35s ease-out;
+}
+.guide-portrait {
+  position: absolute;
+  height: 100%;
+  left: 31%;
+  width: 35%;
+  top: -3%;
+  display: flex;
+  justify-content: center;
+}
+.guide-portrait img {
+  height: 108%;
+  filter: drop-shadow(0 5px 4px #010718b8) drop-shadow(0 0 9px var(--paint));
+}
+.guide-building,
+.guide-craft {
+  position: absolute;
+  bottom: 0;
+  left: 12px;
+  width: 29%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  color: white;
+}
+.guide-building .city-sprite,
+.guide-craft .city-sprite {
+  filter: drop-shadow(0 4px 8px #010518da);
+}
+.guide-building b,
+.guide-craft b {
+  background: linear-gradient(#152b49f0, #081326);
+  border: 1px solid var(--paint);
+  padding: 5px 10px;
+  border-radius: 9px;
+  margin-top: 5px;
+  font-size: 15px;
+  z-index: 1;
+}
+.guide-building .city-sprite {
+  width: 89%;
+}
+.guide-craft {
+  left: auto;
+  right: 9px;
+  width: 34%;
+  bottom: 39px;
+}
+.guide-craft .city-sprite {
+  margin-bottom: 15px;
+  animation: air-hover 6s ease-in-out infinite;
+}
+@keyframes air-hover {
+  0%,
+  100% {
+    transform: translateY(2px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+.guide-name {
+  height: 60px;
+  justify-content: center;
+}
+.guide-name strong {
+  font-size: 23px;
+  color: var(--paint);
+  margin-left: auto;
+}
+.guide-name span {
+  font-size: 15px;
+  color: #deebff;
+}
+.guide-roster {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  padding: 8px 16px;
+}
+.harbor-guide .guide-roster button {
+  font-size: 14px;
+  padding: 9px 2px;
+  white-space: nowrap;
+  background: #8da7ef1c;
+  border-radius: 8px;
+  border: 1px solid #9bbff733;
+}
+.harbor-guide .guide-roster button[aria-pressed="true"] {
+  color: #07122a;
+  background: var(--paint);
+}
+.harbor-guide .guide-roster button:hover {
+  border-color: white;
+}
+
+.harbor-guide .guide-roster .ad-toggle {
+  color: var(--paint);
+  border-color: var(--paint);
+  background: #112446;
+}
+.guide-ad {
+  margin: 0 16px;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  border-radius: 13px;
+  border: 2px solid var(--paint);
+  box-shadow:
+    inset 0 0 24px #71abff4d,
+    0 0 15px color-mix(in srgb, var(--paint) 45%, transparent);
+  background: radial-gradient(
+    ellipse at 14% 50%,
+    color-mix(in srgb, var(--paint) 54%, #001035),
+    #081938d9 58%,
+    #070e2dd9
+  );
+}
+.guide-ad .monitor-art {
+  width: 51%;
+  height: 100%;
+  position: absolute;
+}
+.guide-ad .monitor-art .char-stage {
+  left: 49%;
+  top: 5px;
+  width: 525px;
+  height: 525px;
+  pointer-events: none;
+}
+.guide-ad .monitor-art .monitor-face {
+  left: 45px;
+  top: 40px;
+  width: 190px;
+  height: 190px;
+}
+.guide-ad .beacon {
+  width: 270px;
+  height: 270px;
+  left: 10px;
+}
+.guide-ad .beacon + .beacon {
+  left: 28px;
+  width: 230px;
+  height: 230px;
+}
+.guide-ad .char-stage__loading,
+.guide-ad .char-stage__notice {
+  display: none;
+}
+.guide-ad:after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 0;
+  z-index: 3;
+  background: repeating-linear-gradient(transparent 0 4px, #a3f9ff19 4px 5px);
+}
+.guide-ad > i {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  animation: holo-sweep 6s infinite;
+  opacity: 0.22;
+  background: linear-gradient(transparent 46%, var(--paint) 50%, transparent 51%);
+}
+.ad-copy {
+  position: absolute;
+  inset: 0 15px 0 48%;
+  padding-top: 22px;
+  display: flex;
+  gap: 8px;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.ad-copy small {
+  color: var(--paint);
+  font-size: 12px;
+  letter-spacing: 2px;
+}
+.ad-copy b {
+  font-size: 30px;
+  line-height: 1.1;
+  text-shadow: 0 0 14px var(--paint);
+}
+[data-locale="en"] .ad-copy b {
+  font-size: 23px;
+}
+.ad-copy span {
+  font-size: 15px;
+}
+.ad-copy .ship {
+  margin: auto;
+  width: 72%;
+  max-width: 208px;
+  filter: drop-shadow(0 0 8px var(--paint));
+  animation: air-hover 4s ease-in-out infinite;
+}

@@ -105,27 +105,6 @@
   height: 100%;
   transform: none;
 }
-.neon-city {
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  display: block;
-}
-.live-city {
-  background: #10142f;
-}
-.live-city .neon-city {
-  align-self: center;
-  background: linear-gradient(#0c1435 50%, #11152e 50%);
-}
-.city-cars {
-  animation: drive linear infinite;
-}
-@keyframes drive {
-  to {
-    transform: translateX(-280px);
-  }
-}
 
 .live-scene {
   grid-template-rows: 68px minmax(0, 1fr) 46px;
@@ -385,9 +364,4 @@
 .speed-hud.is-reduced .live-scene * {
   animation: none;
   transition: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .city-cars {
-    animation: none;
-  }
 }

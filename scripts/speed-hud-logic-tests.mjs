@@ -44,6 +44,8 @@ fs.writeFileSync(entry, [
   `export * as gestures from ${JSON.stringify(path.join(ROOT,"src/speed/rig/crewMotion.ts"))};`,
   `export * as crew from ${JSON.stringify(path.join(ROOT, "src/speed/crewModel.ts"))};`,
   `export * as arena from ${JSON.stringify(path.join(ROOT, "src/speed/arenaModel.ts"))};`,
+  `export * as city from ${JSON.stringify(path.join(ROOT, "src/speed/cityModel.ts"))};`,
+  `export * as harbor from ${JSON.stringify(path.join(ROOT, "src/speed/cityDesign.ts"))};`,
   `export * as monitor from ${JSON.stringify(path.join(ROOT, "src/speed/monitorModel.ts"))};`,
   `export * as race from ${JSON.stringify(path.join(ROOT, "src/speed/raceModel.ts"))};`,
   `export {teams,characterPaint} from ${JSON.stringify(path.join(ROOT,"src/speed/teams.ts"))};`,
@@ -348,6 +350,42 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
   eq(arena.leader([120,null],"ttft"),-1,"missing time does not win");
   eq(arena.leader([120],"tps"),-1,"no opponent has no lead");
   const cast=vendors.VENDORS.map(v=>({id:v.packId,vendor:v}));
+  const {city}=await import(pathToFileURL(outfile).href);
+  const {harbor}=await import(pathToFileURL(outfile).href);
+  for (const [hours,period] of [
+    [[0,4,19,23],"night"], [[5,7],"dawn"], [[8,16],"day"], [[17,18],"dusk"]
+  ]) for(const hour of hours) eq(harbor.localPeriod(hour),period,"local harbor time "+hour);
+  const frames=new Set();
+  for (const m of cast) {
+    const design=harbor.cityDesigns[m.id];
+    ok(design&&harbor.broadcasts[m.id].every(Boolean),"city design and localized hologram for "+m.id);
+    for(const [key,atlas,width,height] of [["tower","ports",1024,1536],["craft","fleet",1536,1024]]){
+      const frame=design[key], [x,y,r,b]=frame;
+      const asset=atlas+"-"+design.sheet+".webp";
+      ok(fs.existsSync(path.join(ROOT,"public/city",asset)),"atlas exists "+asset);
+      ok(x>=0&&r>x&&r<=width&&y>=0&&b>y&&b<=height,"within atlas "+m.id+" "+key);
+      const identity=asset+JSON.stringify(frame);
+      ok(!frames.has(identity),"unique sprite for "+m.id+" "+key);
+      frames.add(identity);
+    }
+  }
+  eq(frames.size,34,"17 unique ports and 17 aircraft");
+  const residents=cast.map((m,i)=>({...m,tps:i+1}));
+  const addresses=city.cityOrder([],residents);
+  eq(addresses.length,20,"four five-site districts for all 17 residents");
+  eq(new Set(addresses.filter(Boolean)).size,17,"every resident has one site");
+  eq(city.cityOrder(addresses,residents.slice().reverse()).join(),addresses.join(),"speed changes preserve sites");
+  const reducedCity=city.cityOrder(addresses,residents.slice(2));
+  eq(reducedCity.length,15,"close an empty district");
+  eq(reducedCity[4],addresses[4],"residents outside vacated sites stay put");
+  eq(reducedCity.slice().sort().join(),addresses.filter(Boolean).slice(2).sort().join(),"move all remaining residents");
+  eq(city.cityOrder(addresses,[]).length,0,"idle skyline has no false occupants");
+  const tasks=city.cityOrder([],[
+    {id:"idle",tps:0},{id:"codex-gpt",tps:0,taskActive:true},{id:"dsh-gpt",streams:1}
+  ]);
+  eq(tasks.filter(Boolean).join(),"codex-gpt,dsh-gpt","retain tool work and separate harnesses");
+  eq(city.flowRate(NaN),0,"invalid speed does not break animations");
+  ok(city.flowRate(500)>city.flowRate(90)&&city.flowRate(1e7)<1,"transport responds to throughput within bounds");
   const pair=arena.fillPair([],cast);
   eq(pair.length,2,"fill both arena slots");
   eq(arena.fillPair(pair,[...cast].reverse()),pair,"keep chosen slots on rerank");

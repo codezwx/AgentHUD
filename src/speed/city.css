@@ -1,0 +1,309 @@
+.live-scene.live-city {
+  display: block;
+  isolation: isolate;
+  background: #09152d;
+  border-color: #a3ceff68;
+}
+.orbit-view {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 100%;
+  aspect-ratio: 3/2;
+  transform: translateX(-50%);
+  overflow: hidden;
+  background: linear-gradient(#07112e, #443b83 48%, #3e75ae 61%, #132444);
+}
+.wallpaper .orbit-view,
+.live-city[data-scenic="true"] .orbit-view {
+  top: 50%;
+  transform: translate(-50%, -50%);
+  min-width: 100%;
+  width: auto;
+  height: 100%;
+}
+.wallpaper .orbit-view {
+  width: max(100vw, 150vh);
+  height: auto;
+}
+.wallpaper#root {
+  left: 0;
+  top: 0;
+}
+.orbit-view > *:not(button) {
+  position: absolute;
+  width: 100%;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.orbit-backdrop {
+  transition: filter 0.85s;
+}
+[data-weather="rain"] .orbit-backdrop {
+  filter: brightness(0.7) saturate(0.74) hue-rotate(-12deg);
+}
+[data-weather="snow"] .orbit-backdrop {
+  filter: saturate(0.65) brightness(1.12);
+}
+.orbit-view .city-rail {
+  top: 81.5%;
+  filter: drop-shadow(0 4px 3px #04062383);
+}
+.orbit-view .city-ferry {
+  top: 66%;
+  color: var(--paint, #8deaff);
+  transition: color 0.6s ease;
+}
+.city-ferry g {
+  animation: harbor-crossing 42s linear -12s infinite;
+}
+@keyframes harbor-crossing {
+  from {
+    transform: translateX(1540px);
+  }
+  to {
+    transform: translateX(-370px);
+  }
+}
+.city-express {
+  animation: harbor-express 10s linear infinite;
+  animation-delay: -2.6s;
+}
+@keyframes harbor-express {
+  from {
+    transform: translateX(-530px);
+  }
+  to {
+    transform: translateX(1780px);
+  }
+}
+.live-city header {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 54px;
+  align-items: flex-start;
+  padding: 12px 18px;
+  background: linear-gradient(#030e28ef, #030e2844 70%, transparent);
+}
+.live-city header section {
+  gap: 9px;
+  height: 40px;
+  text-shadow: 0 2px 5px #000;
+}
+.live-city header section svg {
+  color: #a2edff;
+  width: 36px;
+}
+.live-city header b {
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+.live-city header div {
+  line-height: 40px;
+  text-shadow: 0 1px 9px #092043;
+}
+.live-city header div small {
+  color: #b0ceef;
+}
+.live-city .city-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 3px;
+}
+.live-city[data-scenic="false"] .city-tools {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.live-city .city-tools button,
+.live-city .city-turn button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  height: 33px;
+  font-size: 14px;
+  padding: 0 12px;
+  background: #091a39a8;
+  border: 1px solid #acd4ff57;
+  border-radius: 18px;
+  color: #d6ecff;
+}
+.city-tools svg {
+  width: 18px;
+  height: 18px;
+}
+.live-city .city-tools .city-view {
+  width: 33px;
+  padding: 0;
+}
+.live-city .city-tools button:hover,
+.live-city .city-turn button:hover {
+  background: #3065aaab;
+  border-color: #92efff;
+  color: white;
+}
+.live-city[data-scenic="true"] header {
+  background: none;
+  justify-content: flex-end;
+}
+.live-city[data-scenic="true"] .city-tools {
+  opacity: 0.3;
+  transition: opacity 0.2s;
+}
+.live-city[data-scenic="true"]:is(:hover, :focus-within) .city-tools {
+  opacity: 1;
+}
+.city-station {
+  position: absolute;
+  bottom: 45px;
+  left: 0;
+  right: 0;
+  height: 110px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 17px 4px 147px;
+  background:
+    radial-gradient(
+      ellipse 220px 150px at 43px 100%,
+      color-mix(in srgb, var(--paint, #70caff) 31%, transparent),
+      transparent
+    ),
+    linear-gradient(#06142af5, #09172e);
+  border-top: 1px solid #a7dfff64;
+}
+.city-station:before {
+  content: "";
+  position: absolute;
+  inset: -25px 0 100%;
+  background: linear-gradient(transparent, #03142a92);
+  pointer-events: none;
+}
+.city-id {
+  min-width: 0;
+  flex: 1;
+}
+.city-id div {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+}
+.city-id strong,
+.city-id p {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.city-id strong,
+.city-empty b {
+  font-size: 22px;
+  font-weight: 750;
+}
+.city-id span {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 4px 7px;
+  font-size: 13px;
+  color: var(--paint);
+  background: color-mix(in srgb, var(--paint) 13%, transparent);
+  border-radius: 6px;
+}
+.city-id span:before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.city-station p {
+  color: #b1c5df;
+  margin: 7px 0 0;
+  font-size: 14px;
+}
+.city-readout {
+  position: relative;
+  min-width: 125px;
+  padding-bottom: 8px;
+}
+.city-readout b {
+  font-size: 24px;
+  color: var(--paint);
+}
+.city-readout small {
+  font-size: 14px;
+}
+.city-readout p {
+  font-size: 13px;
+  margin-top: 3px;
+  white-space: nowrap;
+}
+.city-readout i,
+.city-readout:before {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  border-radius: 3px;
+}
+.city-readout:before {
+  content: "";
+  width: 100%;
+  background: #fff2;
+}
+.city-readout i {
+  background: var(--paint);
+  transition: width 0.5s;
+}
+.city-turn {
+  text-align: center;
+  padding-left: 12px;
+  border-left: 1px solid #acdfff33;
+}
+.city-turn small {
+  font-size: 13px;
+  color: #aec7eb;
+}
+.city-turn div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 5px;
+  font-size: 14px;
+}
+.live-city .city-turn button {
+  width: 28px;
+  height: 29px;
+  font-size: 21px;
+  padding: 0;
+}
+.live-city footer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 45px;
+  background: #060e20;
+}
+.city-empty {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-left: -120px;
+}
+.city-empty svg {
+  width: 64px;
+  color: #8defff;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orbit-view *,
+  .live-city .holo-screen * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
