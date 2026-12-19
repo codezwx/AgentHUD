@@ -10,6 +10,7 @@
   旧库首次启动自动迁移（见 _migrate_usage_records），老数据无损。
 """
 
+from itertools import chain
 import json
 import math
 import secrets
@@ -1181,8 +1182,7 @@ def max_snapshot_ts_of(device_id):
 # 2 设备约 25 万行，上限取其约 2 倍余量，定位是防设备数/天数失控增长后
 # 单请求无界膨胀（而非卡当前数据量）；全局并发内存上界由 waitress 固定
 # 线程池兜底（16 线程 × 单请求峰值有限）。超限不静默截断（截断会让
-# 客户端周期解析算错），由 app.py 端点层先 COUNT 再查询，超上限直接
-# 400 提示收窄时间窗口。
+# 客户端周期解析算错），超上限直接返回 400 提示收窄时间窗口。
 SNAPSHOT_QUERY_MAX_ROWS = 500_000
 
 
@@ -1200,27 +1200,46 @@ def count_snapshots(from_ms, to_ms, device_ids):
         conn.close()
 
 
-def query_snapshots(from_ms, to_ms, device_ids):
-    """查询时间范围内的快照（带 device_id，按 ts 升序）。
-    device_ids 为空 = 全部设备；非空 = 仅这些设备。
-    account 为快照归属账号指纹；空串（旧客户端数据/旧客户端上传）返回 None，
-    与客户端 RemoteSnapshot.account 的 Option 语义对齐。
-    """
+class SnapshotLimitExceeded(ValueError):
+    pass
+
+
+def iter_snapshots(from_ms, to_ms, device_ids, *, agent=False, source=None, limit=None):
+    """按时间读取已排序的快照。上限按分组前的原始行数计算。"""
     dev_frag, dev_params = _build_device_filter(device_ids)
+    if agent:
+        table = "agent_quota_snapshots"
+        columns = ("device_id, source, ts, label, plan_type, plan_name, "
+                   "window_key, used_pct, reset_at, balance_json, message")
+        order = "ts, device_id, source, plan_type, label, window_key"
+    else:
+        table = "quota_snapshots"
+        columns = ("device_id, ts, account, level, weekly_pct, weekly_reset, "
+                   "hour5_pct, mcp_pct, mcp_used, mcp_total")
+        order = "ts"
+    src_frag, src_params = _build_source_filter(source if agent else None)
+    where = f"ts >= ? AND ts < ? {dev_frag} {src_frag}"
+    params = [from_ms, to_ms] + dev_params + src_params
     conn = get_conn()
     try:
+        conn.execute("BEGIN")
         rows = conn.execute(
-            f"""
-            SELECT device_id, ts, account, level, weekly_pct, weekly_reset,
-                   hour5_pct, mcp_pct, mcp_used, mcp_total
-            FROM quota_snapshots
-            WHERE ts >= ? AND ts < ? {dev_frag}
-            ORDER BY ts ASC
-            """,
-            [from_ms, to_ms] + dev_params,
-        ).fetchall()
-        return [
-            {
+            f"SELECT {columns} FROM {table} WHERE {where} ORDER BY {order}", params
+        )
+        if limit is not None:
+            # 小窗口只查一次。大窗口在同一快照内探测第 limit+1 行，
+            # 不做全量 COUNT，也不先构造几十万条响应再报错。
+            prefix = rows.fetchmany(min(1024, limit + 1))
+            if len(prefix) > limit or (len(prefix) == 1024 and conn.execute(
+                f"SELECT 1 FROM {table} WHERE {where} LIMIT 1 OFFSET ?", params + [limit]
+            ).fetchone() is not None):
+                raise SnapshotLimitExceeded(f"快照行数超上限 {limit}，请收窄时间窗口")
+            rows = chain(prefix, rows)
+        if agent:
+            yield from _group_agent_quota_rows(rows)
+            return
+        for r in rows:
+            yield {
                 "device_id": r["device_id"],
                 "ts": r["ts"],
                 "account": r["account"] or None,
@@ -1232,10 +1251,12 @@ def query_snapshots(from_ms, to_ms, device_ids):
                 "mcp_used": r["mcp_used"],
                 "mcp_total": r["mcp_total"],
             }
-            for r in rows
-        ]
     finally:
         conn.close()
+
+
+def query_snapshots(from_ms, to_ms, device_ids):
+    return list(iter_snapshots(from_ms, to_ms, device_ids))
 
 
 def _parse_snapshot_balance(balance):
@@ -1460,11 +1481,14 @@ def _group_agent_quota_rows(rows):
     label 空串归一为 None（旧数据语义 = 无账号维度）；window_key='' 的
     哨兵行不进 windows 数组，只贡献扩展载荷。
     """
-    grouped = {}
+    # SQL 的排序前缀与分组键一致，只需保留当前快照。
+    previous = snapshot = None
     for row in rows:
         key = (row["device_id"], row["source"], row["ts"], row["plan_type"], row["label"])
-        snapshot = grouped.get(key)
-        if snapshot is None:
+        if key != previous:
+            if snapshot is not None:
+                yield snapshot
+            previous = key
             snapshot = {
                 "device_id": row["device_id"],
                 "source": row["source"],
@@ -1476,7 +1500,6 @@ def _group_agent_quota_rows(rows):
                 "message": row["message"] or None,
                 "windows": [],
             }
-            grouped[key] = snapshot
         if row["window_key"]:
             snapshot["windows"].append(
                 {
@@ -1485,14 +1508,14 @@ def _group_agent_quota_rows(rows):
                     "reset_at": row["reset_at"],
                 }
             )
-    return list(grouped.values())
+    if snapshot is not None:
+        yield snapshot
 
 
 def count_agent_quota_snapshots(from_ms, to_ms, device_ids, source=None):
     """统计时间范围内的 Agent 额度快照原始行数（端点超限前置检查用）。
 
-    以落库原始行为准——这正是 fetchall 的内存口径；分组组装后的
-    snapshot 对象数只会更少，用它判断不会漏放行大结果集。
+    保留给旧版 app.py，按窗口分组前的原始行数统计。
     """
     dev_frag, dev_params = _build_device_filter(device_ids)
     src_frag, src_params = _build_source_filter(source)
@@ -1511,32 +1534,7 @@ def count_agent_quota_snapshots(from_ms, to_ms, device_ids, source=None):
 
 
 def query_agent_quota_snapshots(from_ms, to_ms, device_ids, source=None):
-    """查询 Agent 额度快照，并组装为客户端可直接解析的 snapshot 形状。
-
-    返回的每个对象包含 device_id、source、ts、plan_type、windows 及 proto 7
-    扩展字段（label / plan_name / balance / message，旧数据为 None——旧
-    客户端忽略未知字段，天然兼容）；device_ids 为空表示查询全部设备，
-    source 为空表示查询全部来源。
-    """
-    dev_frag, dev_params = _build_device_filter(device_ids)
-    src_frag, src_params = _build_source_filter(source)
-    conn = get_conn()
-    try:
-        rows = conn.execute(
-            f"""
-            SELECT device_id, source, ts, label, plan_type, plan_name,
-                   window_key, used_pct, reset_at, balance_json, message
-            FROM agent_quota_snapshots
-            WHERE ts >= ? AND ts < ? {dev_frag} {src_frag}
-            ORDER BY ts ASC, device_id ASC, source ASC,
-                     plan_type ASC, label ASC, window_key ASC
-            """,
-            [from_ms, to_ms] + dev_params + src_params,
-        ).fetchall()
-    finally:
-        conn.close()
-
-    return _group_agent_quota_rows(rows)
+    return list(iter_snapshots(from_ms, to_ms, device_ids, agent=True, source=source))
 
 
 # /period_detail 单次请求允许的最大周期数：快照周期解析以周为单位，90 天

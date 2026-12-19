@@ -25,6 +25,7 @@ class QuotaWindows(unittest.TestCase):
         registered = self.client.post("/register", json={
             "master_token": "fixture", "device_name": "offline"
         })
+        self.device_id = registered.json["device_id"]
         self.headers = {"Authorization": "Bearer " + registered.json["device_token"]}
 
     def send(self, *snapshots):
@@ -33,6 +34,59 @@ class QuotaWindows(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 200)
         return response.json
+
+    def test_snapshot_batches_limits_and_old_database_fallback(self):
+        conn = db.get_conn()
+        try:
+            conn.executemany(
+                "INSERT INTO quota_snapshots(device_id, ts, account) VALUES (?, ?, ?)",
+                [(self.device_id, i, "账号" if i else "") for i in range(1026)],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        def query(end):
+            return self.client.get(f"/snapshots?to_ms={end}", headers=self.headers)
+
+        with patch.object(db, "SNAPSHOT_QUERY_MAX_ROWS", 1025):
+            with patch.object(db, "count_snapshots", side_effect=AssertionError("extra count")):
+                response = query(1025)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.content_length, len(response.data))
+                snapshots = response.json["snapshots"]
+                self.assertEqual([s["ts"] for s in snapshots], list(range(1025)))
+                self.assertIsNone(snapshots[0]["account"])
+                self.assertEqual(snapshots[-1]["account"], "账号")
+                self.assertEqual(query(1026).status_code, 400)
+            with patch.object(db, "iter_snapshots", None), patch.object(
+                db, "query_snapshots", return_value=snapshots
+            ) as old_query:
+                self.assertEqual(query(1025).json, response.json)
+                self.assertEqual(query(1026).status_code, 400)
+                old_query.assert_called_once()
+
+    def test_agent_limit_counts_raw_windows_and_preserves_group_across_batch(self):
+        conn = db.get_conn()
+        try:
+            conn.executemany(
+                "INSERT INTO agent_quota_snapshots(device_id, ts, source, window_key) "
+                "VALUES (?, ?, 'codex', ?)",
+                [(self.device_id, i, "weekly") for i in range(1024)]
+                + [(self.device_id, 1023, "hour5")],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        url = "/agent-quota-snapshots?source=codex"
+        with patch.object(db, "SNAPSHOT_QUERY_MAX_ROWS", 1024):
+            self.assertEqual(self.client.get(url, headers=self.headers).status_code, 400)
+            filtered = self.client.get(url + "&to_ms=1023", headers=self.headers)
+            self.assertEqual(len(filtered.json["snapshots"]), 1023)
+        with patch.object(db, "SNAPSHOT_QUERY_MAX_ROWS", 1025):
+            rows = self.client.get(url, headers=self.headers).json["snapshots"]
+            self.assertEqual(len(rows), 1024)
+            self.assertEqual([w["key"] for w in rows[-1]["windows"]], ["hour5", "weekly"])
 
     def test_protocol_requires_all_windows(self):
         for source, key in (("codex", "codex_30d"), ("cursor", "cursor_total")):

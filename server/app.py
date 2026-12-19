@@ -7,6 +7,8 @@ Python + Flask 实现。启动自动建库、生成 master token 并打印到日
 """
 
 import asyncio
+from contextlib import closing
+from itertools import islice
 import base64
 import hashlib
 import json
@@ -772,6 +774,36 @@ def _snapshot_limit_response(count):
     )
 
 
+def _snapshot_response(from_ms, to_ms, device_ids, *, agent=False, source=None):
+    args = (from_ms, to_ms, device_ids)
+    if not callable(getattr(db, "iter_snapshots", None)):
+        # 兼容仅更新 app.py 的旧服务，仍在加载结果前检查行数。
+        count_name = "count_agent_quota_snapshots" if agent else "count_snapshots"
+        count = getattr(db, count_name, None)
+        query = db.query_agent_quota_snapshots if agent else db.query_snapshots
+        options = {"source": source} if agent else {}
+        if callable(count):
+            error = _snapshot_limit_response(count(*args, **options))
+            if error:
+                return error
+        return jsonify(snapshots=query(*args, **options))
+
+    # 分批编码，避免原始行、完整对象树和整段 JSON 同时驻留。
+    # 在发送前关闭读事务，慢客户端不会拖住 SQLite 的 WAL 回收。
+    chunks = [b'{"snapshots":[']
+    try:
+        with closing(db.iter_snapshots(*args, agent=agent, source=source,
+                                       limit=db.SNAPSHOT_QUERY_MAX_ROWS)) as rows:
+            while batch := list(islice(rows, 512)):
+                if len(chunks) > 1:
+                    chunks.append(b",")
+                chunks.append(app.json.dumps(batch, separators=(",", ":"))[1:-1].encode("utf-8"))
+    except db.SnapshotLimitExceeded as error:
+        return jsonify(error=str(error)), 400
+    chunks.append(b"]}\n")
+    return Response(chunks, mimetype="application/json")
+
+
 @app.get("/snapshots")
 def snapshots():
     """额度快照查询：返回指定设备集合在时间范围内的快照（带 device_id）。
@@ -791,15 +823,7 @@ def snapshots():
     if has_filter_param and not filter_ids:
         return jsonify({"snapshots": []})
 
-    # 行数上限前置检查：先 COUNT 再查（旧版 db.py 无 count_snapshots 时跳过，
-    # 保持宝塔热替换窗口兼容）
-    if callable(getattr(db, "count_snapshots", None)):
-        err = _snapshot_limit_response(db.count_snapshots(from_ms, to_ms, filter_ids))
-        if err:
-            return err
-
-    snaps = db.query_snapshots(from_ms, to_ms, filter_ids)
-    return jsonify({"snapshots": snaps})
+    return _snapshot_response(from_ms, to_ms, filter_ids)
 
 
 @app.get("/agent-quota-snapshots")
@@ -829,21 +853,7 @@ def agent_quota_snapshots():
     if has_filter_param and not filter_ids:
         return jsonify({"snapshots": []})
 
-    # 行数上限前置检查：先 COUNT 原始行再查（与 /snapshots 同款；旧版 db.py
-    # 无 count_agent_quota_snapshots 时跳过，保持宝塔热替换窗口兼容）
-    if callable(getattr(db, "count_agent_quota_snapshots", None)):
-        err = _snapshot_limit_response(
-            db.count_agent_quota_snapshots(
-                from_ms, to_ms, filter_ids, source=source or None
-            )
-        )
-        if err:
-            return err
-
-    snapshots = db.query_agent_quota_snapshots(
-        from_ms, to_ms, filter_ids, source=source or None
-    )
-    return jsonify({"snapshots": snapshots})
+    return _snapshot_response(from_ms, to_ms, filter_ids, agent=True, source=source or None)
 
 
 @app.get("/usage_records")
