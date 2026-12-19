@@ -857,7 +857,8 @@ def usage_records():
     - source：来源过滤（可选，如 'zcode' / 'codex'），不传 = 全部来源；
     - model_id：模型 id 精确过滤（可选）；
     - devices / exclude_device：设备集合过滤（复用 _resolve_device_filter）；
-    - limit / offset：行数分页，limit 夹紧上限 5000。
+    - limit / offset：行数分页，limit 夹紧上限 5000，0 只查汇总。
+    - view=rows 省略模型聚合，view=keys 仅返回核对上传所需的四列和总数。
     rows 按 started_at DESC 返回（同毫秒 device_id/source/local_rowid 稳定序）；
     by_model 按 (source, provider_id, model_id) 分组，供客户端把远端汇总按
     真实 source 归并进对应来源路做成本折算与分源缓存命中率。
@@ -886,6 +887,9 @@ def usage_records():
     if has_filter_param and not filter_ids:
         return jsonify({"total": 0, "rows": [], "by_model": []})
 
+    # 兼容单独更新 app.py 的旧数据库模块；未知视图沿用完整响应。
+    view = request.args.get("view")
+    options = {"view": view} if view in getattr(db, "USAGE_RECORD_VIEWS", ()) else {}
     return jsonify(
         db.query_usage_records(
             from_ms,
@@ -895,6 +899,7 @@ def usage_records():
             model_id=model_id or None,
             limit=limit,
             offset=offset,
+            **options,
         )
     )
 

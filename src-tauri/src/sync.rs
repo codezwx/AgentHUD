@@ -1872,7 +1872,7 @@ struct RemoteIdentity {
 #[derive(Default)]
 struct RemoteReads {
     usage: Flights<String, RemoteUsage>,
-    records: Flights<RemoteUsageRecordsRequest, RemoteUsageRecords>,
+    records: Flights<(RemoteUsageRecordsRequest, RecordsView), RemoteUsageRecords>,
     models: Mutex<Option<ModelCache>>,
 }
 
@@ -2083,7 +2083,7 @@ pub struct RemoteUsageRecordsRequest {
     /// 仅查询这些设备（逗号分隔），优先级高于 exclude_device。
     #[serde(default)]
     pub devices: String,
-    /// 行数上限（服务端夹紧 ≤5000；只需要 by_model 时传 1）。
+    /// 行数上限（服务端夹紧 ≤5000；只需要 by_model 时传 0）。
     #[serde(default)]
     pub limit: i64,
     #[serde(default)]
@@ -2126,10 +2126,26 @@ pub fn fetch_remote_usage_records(
     fetch_remote_usage_records_with_config(req, &cfg)
 }
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum RecordsView {
+    Full,
+    Rows,
+    Keys,
+}
+
 pub(crate) fn fetch_remote_usage_records_with_config(
     req: RemoteUsageRecordsRequest,
     cfg: &SyncConfig,
 ) -> Result<RemoteUsageRecords, String> {
+    fetch_records_view(req, cfg, RecordsView::Full)
+}
+
+pub(crate) fn fetch_records_view(
+    req: RemoteUsageRecordsRequest,
+    cfg: &SyncConfig,
+    view: RecordsView,
+) -> Result<RemoteUsageRecords, String> {
+    // 旧服务端忽略 view，返回完整行，调用方仍可直接消费。
     if !cfg.enabled || cfg.device_token.is_empty() {
         return Err("同步未启用或未注册设备".into());
     }
@@ -2157,7 +2173,12 @@ pub(crate) fn fetch_remote_usage_records_with_config(
     } else if !req.exclude_device.is_empty() {
         request = request.query("exclude_device", &req.exclude_device);
     }
-    joined_read(&reads.records, req, || request
+    let request = match view {
+        RecordsView::Full => request,
+        RecordsView::Rows => request.query("view", "rows"),
+        RecordsView::Keys => request.query("view", "keys"),
+    };
+    joined_read(&reads.records, (req, view), || request
         .set("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(map_http_err("查询远端请求明细"))?
@@ -3822,6 +3843,18 @@ mod tests {
         assert!(scope_for(&current, &cfg).is_none());
         cfg.enabled = true;
         assert!(!Arc::ptr_eq(&server, &scope_for(&current, &cfg).unwrap()));
+    }
+
+    #[test]
+    fn compact_record_keys_support_paging_and_identity_checks() {
+        let page: RemoteUsageRecords = serde_json::from_str(r#"{"total":2,"rows":[
+            {"device_id":"d","source":"codex","local_rowid":42,"started_at":17}
+        ],"by_model":[]}"#).unwrap();
+        let row = &page.rows[0];
+        assert_eq!((row.device_id.as_str(), row.source.as_str(), row.local_rowid), ("d", "codex", 42));
+        let mut req: RemoteUsageRecordsRequest = serde_json::from_str(r#"{"from_ms":1,"to_ms":20}"#).unwrap();
+        assert!(req.advance_page(&page).unwrap());
+        assert_eq!((req.to_ms, req.offset), (18, 1));
     }
 
     #[test]

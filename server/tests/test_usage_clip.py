@@ -158,6 +158,59 @@ class UsageClipEndpoint(unittest.TestCase):
         ]
         db.insert_usage_records(self.device_id, records, BASE)
 
+    def test_record_views_preserve_filters_paging_and_legacy_response(self):
+        base = (f"/usage_records?from_ms={FROM}&to_ms={TO}&devices={self.device_id}"
+                "&source=codex&model_id=gpt-5-codex&offset=1&limit=1")
+
+        def query(suffix):
+            response = self.client.get(base + suffix, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            return response.json
+
+        full = query("")
+        self.assertEqual(full["total"], 2)
+        self.assertEqual(full["by_model"][0]["requests"], 2)
+        self.assertEqual(query("&view=unknown"), full)
+        with patch.object(db, "USAGE_RECORD_VIEWS", ()):
+            self.assertEqual(query("&view=keys"), full)
+        self.assertEqual(query("&view=rows"), dict(full, by_model=[]))
+        self.assertEqual(query("&view=keys"), {
+            "total": 2, "by_model": [],
+            "rows": [{"device_id": self.device_id, "source": "codex",
+                      "local_rowid": 2, "started_at": FROM}],
+        })
+        empty = self.client.get(
+            f"/usage_records?exclude_device={self.device_id}&view=keys",
+            headers=self.headers,
+        )
+        self.assertEqual(empty.json, {"total": 0, "rows": [], "by_model": []})
+
+    def test_record_views_skip_unused_sql(self):
+        statements = []
+        connect = db.get_conn
+
+        def traced():
+            conn = connect()
+            conn.set_trace_callback(statements.append)
+            return conn
+
+        with patch.object(db, "get_conn", traced):
+            for view in ("rows", "keys"):
+                statements.clear()
+                page = db.query_usage_records(FROM, TO, [], view=view)
+                sql = " ".join(statements).upper()
+                self.assertEqual(page["total"], 3)
+                self.assertNotIn("GROUP BY", sql)
+                self.assertEqual("SPEED_EVIDENCE" in sql, view == "rows")
+                self.assertEqual([row["source"] for row in page["rows"]],
+                                 ["codex", "codex", "zcode"])
+            statements.clear()
+            summary = db.query_usage_records(FROM, TO, [], limit=0)
+            self.assertEqual(summary["total"], 3)
+            self.assertEqual(summary["rows"], [])
+            self.assertEqual(len(summary["by_model"]), 2)
+            self.assertEqual(sum("FROM usage_records" in sql for sql in statements), 1)
+
     def test_clip_trend_only_changes_hour_trend_and_codex_modes(self):
         base_url = (
             f"/usage?from_ms={FROM}&to_ms={TO}&bucket=hour"

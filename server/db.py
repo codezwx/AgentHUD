@@ -1606,8 +1606,11 @@ def query_period_detail(periods, device_ids, source=None):
 QUERY_RECORDS_MAX_LIMIT = 5000
 
 
+USAGE_RECORD_VIEWS = ("rows", "keys")
+
+
 def query_usage_records(
-    from_ms, to_ms, device_ids, source=None, model_id=None, limit=500, offset=0
+    from_ms, to_ms, device_ids, source=None, model_id=None, limit=500, offset=0, *, view=None
 ):
     """逐条明细查询：返回同 WHERE 下的 total + rows + by_model。
 
@@ -1619,6 +1622,7 @@ def query_usage_records(
       （缓存命中率分源口径依赖 source 维度，因此必须带 source 分组）；
     - device_ids 为空 = 查全部；source / model_id 非空时精确过滤；
     - limit 夹在 [0, QUERY_RECORDS_MAX_LIMIT]，offset >= 0。
+    - rows 跳过模型聚合，keys 进一步只读设备、来源、行号和时间。
     """
     dev_frag, dev_params = _build_device_filter(device_ids)
     src_frag, src_params = _build_source_filter(source)
@@ -1637,44 +1641,57 @@ def query_usage_records(
 
     conn = get_conn()
     try:
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM usage_records WHERE {where}", where_params
-        ).fetchone()[0]
+        # 同一页的总数和明细读取同一快照。完整查询直接累加分组计数。
+        conn.execute("BEGIN")
+        if view in USAGE_RECORD_VIEWS:
+            by_model_rows = []
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM usage_records WHERE {where}", where_params
+            ).fetchone()[0]
+        else:
+            by_model_rows = conn.execute(
+                f"""
+                SELECT source, model_id, provider_id, COUNT(*),
+                       COALESCE(SUM(input_tokens),0),
+                       COALESCE(SUM(output_tokens),0),
+                       COALESCE(SUM(cache_read_input_tokens),0),
+                       COALESCE(SUM(cache_creation_input_tokens),0),
+                       COALESCE(SUM(reasoning_tokens),0),
+                       COALESCE(SUM(computed_total_tokens),0) AS total_tokens
+                FROM usage_records
+                WHERE {where}
+                GROUP BY source, provider_id, model_id
+                ORDER BY total_tokens DESC
+                """,
+                where_params,
+            ).fetchall()
+            total = sum(row[3] for row in by_model_rows)
 
-        rows = conn.execute(
-            f"""
-            SELECT device_id, source, local_rowid, started_at, model_id, provider_id,
+        rows = []
+        if limit and offset < total:
+            columns = "device_id, source, local_rowid, started_at"
+            if view != "keys":
+                columns += """, model_id, provider_id,
                    input_tokens, output_tokens, cache_read_input_tokens,
                    cache_creation_input_tokens, reasoning_tokens,
                    computed_total_tokens, session_id, project_key, project_display,
                    duration_ms, time_to_first_token_ms, speed_evidence,
-                   status, error_code, retry_count, timing_estimated, service_tier
-            FROM usage_records
-            WHERE {where}
-            ORDER BY started_at DESC, device_id ASC, source ASC, local_rowid ASC
-            LIMIT ? OFFSET ?
-            """,
-            where_params + [limit, offset],
-        ).fetchall()
-
-        by_model_rows = conn.execute(
-            f"""
-            SELECT source, model_id, provider_id, COUNT(*),
-                   COALESCE(SUM(input_tokens),0),
-                   COALESCE(SUM(output_tokens),0),
-                   COALESCE(SUM(cache_read_input_tokens),0),
-                   COALESCE(SUM(cache_creation_input_tokens),0),
-                   COALESCE(SUM(reasoning_tokens),0),
-                   COALESCE(SUM(computed_total_tokens),0) AS total_tokens
-            FROM usage_records
-            WHERE {where}
-            GROUP BY source, provider_id, model_id
-            ORDER BY total_tokens DESC
-            """,
-            where_params,
-        ).fetchall()
+                   status, error_code, retry_count, timing_estimated, service_tier"""
+            rows = conn.execute(
+                f"""
+                SELECT {columns}
+                FROM usage_records
+                WHERE {where}
+                ORDER BY started_at DESC, device_id ASC, source ASC, local_rowid ASC
+                LIMIT ? OFFSET ?
+                """,
+                where_params + [limit, offset],
+            ).fetchall()
     finally:
         conn.close()
+
+    if view == "keys":
+        return {"total": total, "rows": [dict(r) for r in rows], "by_model": []}
 
     return {
         "total": total,

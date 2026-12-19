@@ -4461,7 +4461,7 @@ where
 }
 
 /// 远端一路的模型分组（get_request_log_models 的 scope = "all" 分支用）：
-/// 只要 by_model 聚合，行数上限传 1（服务端仍会算 total，无碍）。
+/// 只要 by_model 聚合，limit=0 跳过明细查询。
 fn fetch_remote_model_groups(
     from_ms: i64,
     to_ms: i64,
@@ -4490,7 +4490,7 @@ where
         from_ms,
         to_ms,
         None,
-        1,
+        0,
         None,
     )?;
     fetch(req, cfg)
@@ -7689,7 +7689,7 @@ mod tests {
         assert_eq!(req.model_id, "");
         assert_eq!(req.devices, "");
         assert_eq!(req.exclude_device, "dev-1");
-        assert_eq!(req.limit, 1);
+        assert_eq!(req.limit, 0);
     }
 
     #[test]

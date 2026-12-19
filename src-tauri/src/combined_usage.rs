@@ -415,7 +415,7 @@ fn uploaded_rows(
     };
     let mut expected = None;
     loop {
-        let page = sync::fetch_remote_usage_records_with_config(req.clone(), cfg)?;
+        let page = sync::fetch_records_view(req.clone(), cfg, sync::RecordsView::Keys)?;
         // 收窄区间后服务端 total 也随之缩小，核对剩余数而非直接比较各页 total。
         let remaining = page.total.saturating_sub(req.offset);
         if expected.is_some_and(|count| count != remaining) {

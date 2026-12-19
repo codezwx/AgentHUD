@@ -19,7 +19,7 @@ pub(super) fn load_remote_usage(
     let cfg = crate::sync::load_sync_config()?;
     let request = remote_usage_request(&cfg, from_ms, to_ms, device)?;
     load_remote_usage_with(request, speed_from_ms, |req| {
-        crate::sync::fetch_remote_usage_records_with_config(req, &cfg)
+        crate::sync::fetch_records_view(req, &cfg, crate::sync::RecordsView::Rows)
     })
 }
 

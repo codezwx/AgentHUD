@@ -189,7 +189,7 @@ fn fetch_remote_speed_records(
         limit: REMOTE_FETCH_LIMIT,
         offset: 0,
     };
-    let resp = crate::sync::fetch_remote_usage_records_with_config(req, &cfg)?;
+    let resp = crate::sync::fetch_records_view(req, &cfg, crate::sync::RecordsView::Rows)?;
     Ok(resp.rows)
 }
 
