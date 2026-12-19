@@ -403,24 +403,26 @@ fn uploaded_rows(
     to: i64,
 ) -> Result<HashSet<(i64, i64)>, String> {
     let mut ids = HashSet::new();
-    let mut offset = 0;
+    let mut req = RemoteUsageRecordsRequest {
+        from_ms: from,
+        to_ms: to,
+        source: source.into(),
+        model_id: String::new(),
+        exclude_device: String::new(),
+        devices: cfg.device_id.clone(),
+        limit: PAGE_SIZE as i64,
+        offset: 0,
+    };
+    let mut expected = None;
     loop {
-        let page = sync::fetch_remote_usage_records_with_config(
-            RemoteUsageRecordsRequest {
-                from_ms: from,
-                to_ms: to,
-                source: source.into(),
-                model_id: String::new(),
-                exclude_device: String::new(),
-                devices: cfg.device_id.clone(),
-                limit: PAGE_SIZE as i64,
-                offset,
-            },
-            cfg,
-        )?;
-        if page.rows.is_empty() && offset < page.total {
-            return Err("同步明细分页不完整".into());
+        let page = sync::fetch_remote_usage_records_with_config(req.clone(), cfg)?;
+        // 收窄区间后服务端 total 也随之缩小，核对剩余数而非直接比较各页 total。
+        let remaining = page.total.saturating_sub(req.offset);
+        if expected.is_some_and(|count| count != remaining) {
+            return Err("同步明细数量发生变化".into());
         }
+        let more = req.advance_page(&page)?;
+        expected = Some(remaining - page.rows.len() as i64);
         if page.total == 0 {
             // Older services can return empty details despite having aggregate
             // history. Only treat an empty response as absence if both agree.
@@ -429,17 +431,15 @@ fn uploaded_rows(
                 return Err("同步服务无法确认已上传的本机明细".into());
             }
         }
-        offset += page.rows.len() as i64;
         for row in page.rows {
             if row.device_id != cfg.device_id || row.source != source {
                 return Err("同步明细来源或设备不匹配".into());
             }
-            ids.insert((row.local_rowid, row.started_at));
-        }
-        if offset >= page.total {
-            if ids.len() as i64 != page.total {
-                return Err("同步明细数量不一致".into());
+            if !ids.insert((row.local_rowid, row.started_at)) {
+                return Err("同步明细重复".into());
             }
+        }
+        if !more {
             return Ok(ids);
         }
     }

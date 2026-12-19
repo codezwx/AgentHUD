@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
@@ -296,7 +296,9 @@ pub fn save_sync_config(cfg: &SyncConfig) -> Result<(), String> {
     let data = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("序列化同步配置失败: {e}"))?;
     let _guard = SYNC_CONFIG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    atomic_write(&path, &data).map_err(|e| format!("写入同步配置失败: {e}"))
+    atomic_write(&path, &data).map_err(|e| format!("写入同步配置失败: {e}"))?;
+    let _ = remote_scope(cfg);
+    Ok(())
 }
 
 // ===== HTTP 请求/响应结构（与服务端对齐）=====
@@ -1836,6 +1838,78 @@ fn fetch_remote_usage_inner(
     fetch_remote_usage_inner_with_config(req, &cfg, allow_clip_trend)
 }
 
+// 只共享尚未完成的读取。网络请求不持有表锁，不同时间范围可以并发。
+type Flights<K, V> = Mutex<HashMap<K, Arc<OnceLock<Result<V, String>>>>>;
+
+fn joined_read<K: Eq + std::hash::Hash + Clone, V: Clone>(
+    flights: &Flights<K, V>,
+    key: K,
+    fetch: impl FnOnce() -> Result<V, String>,
+) -> Result<V, String> {
+    let slot = flights.lock().unwrap_or_else(|p| p.into_inner())
+        .entry(key.clone()).or_default().clone();
+    let _ = slot.get_or_init(fetch);
+    {
+        let mut pending = flights.lock().unwrap_or_else(|p| p.into_inner());
+        if pending.get(&key).is_some_and(|v| Arc::ptr_eq(v, &slot)) {
+            pending.remove(&key);
+        }
+    }
+    // 单调用方直接取走结果，避免复制大页。
+    match Arc::try_unwrap(slot) {
+        Ok(cell) => cell.into_inner().expect("请求已完成"),
+        Err(shared) => shared.get().expect("请求已完成").clone(),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct RemoteIdentity {
+    server: String,
+    device: String,
+    credential: [u8; 32],
+}
+
+#[derive(Default)]
+struct RemoteReads {
+    usage: Flights<String, RemoteUsage>,
+    records: Flights<RemoteUsageRecordsRequest, RemoteUsageRecords>,
+    models: Mutex<Option<ModelCache>>,
+}
+
+type ReadScope = Mutex<Option<(RemoteIdentity, Arc<RemoteReads>)>>;
+
+fn remote_scope(cfg: &SyncConfig) -> Option<Arc<RemoteReads>> {
+    static CURRENT: ReadScope = Mutex::new(None);
+    scope_for(&CURRENT, cfg)
+}
+
+fn scope_for(current: &ReadScope, cfg: &SyncConfig) -> Option<Arc<RemoteReads>> {
+    use sha2::{Digest, Sha256};
+    let mut guard = current.lock().unwrap_or_else(|p| p.into_inner());
+    if !cfg.enabled || cfg.device_token.is_empty() {
+        *guard = None;
+        return None;
+    }
+    let identity = RemoteIdentity {
+        server: cfg.server_url.clone(),
+        device: cfg.device_id.clone(),
+        credential: Sha256::digest(cfg.device_token.as_bytes()).into(),
+    };
+    if let Some((old, reads)) = guard.as_ref() {
+        if old == &identity {
+            return Some(reads.clone());
+        }
+    }
+    let reads = Arc::new(RemoteReads::default());
+    *guard = Some((identity, reads.clone()));
+    Some(reads)
+}
+
+fn usage_http() -> &'static ureq::Agent {
+    static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
+    HTTP.get_or_init(|| agent_with_timeouts(2, 5))
+}
+
 fn fetch_remote_usage_inner_with_config(
     req: RemoteUsageRequest,
     cfg: &SyncConfig,
@@ -1848,7 +1922,8 @@ fn fetch_remote_usage_inner_with_config(
     let token = &cfg.device_token;
     let url = remote_usage_url(base, &req, allow_clip_trend)?;
 
-    let resp: RemoteUsage = agent_with_timeouts(2, 5)
+    let reads = remote_scope(cfg).ok_or("同步未启用或未注册设备")?;
+    joined_read(&reads.usage, url.to_string(), || usage_http()
         .get(url.as_str())
         .set("Authorization", &format!("Bearer {token}"))
         .call()
@@ -1857,8 +1932,7 @@ fn fetch_remote_usage_inner_with_config(
             other => map_http_err("查询远端数据")(other),
         })?
         .into_json()
-        .map_err(|e| format!("解析远端数据失败: {e}"))?;
-    Ok(resp)
+        .map_err(|e| format!("解析远端数据失败: {e}")))
 }
 
 fn remote_usage_url(
@@ -1993,7 +2067,7 @@ pub struct RemoteUsageRecords {
 }
 
 /// GET /usage_records 查询参数。
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Hash, PartialEq, Eq)]
 pub struct RemoteUsageRecordsRequest {
     pub from_ms: i64,
     pub to_ms: i64,
@@ -2014,6 +2088,30 @@ pub struct RemoteUsageRecordsRequest {
     pub limit: i64,
     #[serde(default)]
     pub offset: i64,
+}
+
+impl RemoteUsageRecordsRequest {
+    /// 每页按时间倒序。下一次只读最旧毫秒及更早记录，offset 只跳过同毫秒已读行。
+    pub(crate) fn advance_page(&mut self, page: &RemoteUsageRecords) -> Result<bool, String> {
+        if page.rows.iter().any(|row| !(self.from_ms..self.to_ms).contains(&row.started_at))
+            || page.rows.windows(2).any(|pair| pair[0].started_at < pair[1].started_at)
+        {
+            return Err("同步明细时间越界或顺序异常".into());
+        }
+        let consumed = self.offset.saturating_add(page.rows.len() as i64);
+        if consumed > page.total {
+            return Err("同步明细数量不一致".into());
+        }
+        if consumed == page.total {
+            return Ok(false);
+        }
+        let oldest = page.rows.last().ok_or("同步明细分页不完整")?.started_at;
+        let tied = page.rows.iter().rev().take_while(|row| row.started_at == oldest).count() as i64;
+        let next_to = oldest + 1; // oldest < to_ms
+        self.offset = if next_to == self.to_ms { self.offset + tied } else { tied };
+        self.to_ms = next_to;
+        Ok(true)
+    }
 }
 
 /// 拉取远端逐条请求明细（GET /usage_records）。
@@ -2046,10 +2144,8 @@ pub(crate) fn fetch_remote_usage_records_with_config(
         "{base}/usage_records?from_ms={}&to_ms={}&limit={}&offset={}",
         req.from_ms, req.to_ms, req.limit, req.offset
     );
-    // Reuse the connection across paging and log refreshes. Credentials
-    // remain request headers and are never stored on the agent.
-    static USAGE_HTTP: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    let mut request = USAGE_HTTP.get_or_init(|| agent_with_timeouts(2, 5)).get(&url);
+    let reads = remote_scope(cfg).ok_or("同步未启用或未注册设备")?;
+    let mut request = usage_http().get(&url);
     if !req.source.is_empty() {
         request = request.query("source", &req.source);
     }
@@ -2061,13 +2157,12 @@ pub(crate) fn fetch_remote_usage_records_with_config(
     } else if !req.exclude_device.is_empty() {
         request = request.query("exclude_device", &req.exclude_device);
     }
-    let resp: RemoteUsageRecords = request
+    joined_read(&reads.records, req, || request
         .set("Authorization", &format!("Bearer {token}"))
         .call()
         .map_err(map_http_err("查询远端请求明细"))?
         .into_json()
-        .map_err(|e| format!("解析远端请求明细失败: {e}"))?;
-    Ok(resp)
+        .map_err(|e| format!("解析远端请求明细失败: {e}")))
 }
 
 // ===== 远端模型清单（价格设置页 / 价格检查用）=====
@@ -2083,19 +2178,17 @@ pub struct RemoteModelInfo {
     pub model_id: String,
 }
 
-/// 远端模型清单缓存，条目 = (最近一次尝试时间, 清单)。
-/// - 成功后 TTL_REMOTE_MODELS（5 分钟）内直接复用；
-/// - 拉取失败写入短负缓存 TTL_REMOTE_MODELS_RETRY（30 秒），期间用旧值/空值顶住，
-///   避免服务器不可达时设置页每次打开都等一轮 3s 超时（list_models 与
-///   check_pricing_updates 首开即并发调用，无负缓存最坏叠加约 6s）。
-static REMOTE_MODELS_CACHE: OnceLock<Mutex<Option<(Instant, Vec<RemoteModelInfo>)>>> =
-    OnceLock::new();
+struct ModelCache {
+    attempted: Instant,
+    failed: bool,
+    models: Vec<RemoteModelInfo>,
+}
+
 const TTL_REMOTE_MODELS: Duration = Duration::from_secs(300);
 const TTL_REMOTE_MODELS_RETRY: Duration = Duration::from_secs(30);
 
 /// 实际请求服务端 GET /models（轻量 distinct 清单）。
-fn fetch_remote_models_once() -> Result<Vec<RemoteModelInfo>, String> {
-    let cfg = load_sync_config()?;
+fn fetch_remote_models_once(cfg: &SyncConfig) -> Result<Vec<RemoteModelInfo>, String> {
     if !cfg.enabled || cfg.device_token.is_empty() {
         return Ok(Vec::new());
     }
@@ -2119,48 +2212,29 @@ fn fetch_remote_models_once() -> Result<Vec<RemoteModelInfo>, String> {
         .collect())
 }
 
-/// 远端模型清单（带缓存、负缓存与静默降级），绝不向调用方报错：
-/// - 未启用同步 → 恒为空且不写缓存（刚注册设备后立即可见远端模型）；
-/// - 拉取失败 → 30s 内不重试，期间沿用上次清单（含过期值）；
-/// - 完全无缓存且失败 → 空列表。
+/// 失败时只允许回退到相同身份的旧清单，30 秒后重试；成功的空清单也缓存 5 分钟。
 pub fn remote_models_cached() -> Vec<RemoteModelInfo> {
-    // 未启用同步直接短路，不触碰缓存
-    let enabled = load_sync_config()
-        .map(|c| c.enabled && !c.device_token.is_empty())
-        .unwrap_or(false);
-    if !enabled {
-        return Vec::new();
-    }
+    let Ok(cfg) = load_sync_config() else { return Vec::new() };
+    let Some(reads) = remote_scope(&cfg) else { return Vec::new() };
+    cached_models(&reads, || fetch_remote_models_once(&cfg))
+}
 
-    let cache = REMOTE_MODELS_CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((last_attempt, models)) = guard.as_ref() {
-        // 有数据：5 分钟内复用；空数据（上次失败）：30s 负缓存内不重试
-        let ttl = if models.is_empty() {
-            TTL_REMOTE_MODELS_RETRY
-        } else {
-            TTL_REMOTE_MODELS
-        };
-        if last_attempt.elapsed() < ttl {
-            return models.clone();
+fn cached_models(
+    reads: &RemoteReads,
+    fetch: impl FnOnce() -> Result<Vec<RemoteModelInfo>, String>,
+) -> Vec<RemoteModelInfo> {
+    let mut cache = reads.models.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = cache.as_ref() {
+        let ttl = if entry.failed { TTL_REMOTE_MODELS_RETRY } else { TTL_REMOTE_MODELS };
+        if entry.attempted.elapsed() < ttl {
+            return entry.models.clone();
         }
     }
-    match fetch_remote_models_once() {
-        Ok(models) => {
-            *guard = Some((Instant::now(), models.clone()));
-            models
-        }
-        Err(_) => {
-            // 失败：只推进尝试时间戳，保留旧清单继续顶住（无旧值则为空）
-            if let Some((last_attempt, models)) = guard.as_mut() {
-                *last_attempt = Instant::now();
-                models.clone()
-            } else {
-                *guard = Some((Instant::now(), Vec::new()));
-                Vec::new()
-            }
-        }
-    }
+    let result = fetch();
+    let failed = result.is_err();
+    let models = result.unwrap_or_else(|_| cache.take().map(|old| old.models).unwrap_or_default());
+    *cache = Some(ModelCache { attempted: Instant::now(), failed, models: models.clone() });
+    models
 }
 
 // ===== 远端额度快照查询（对比页/报告页用）=====
@@ -3688,6 +3762,91 @@ mod tests {
         assert!(archive_corrupt_sync_config(&path).is_err());
         assert!(path.is_dir());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_reads_share_only_the_same_pending_query() {
+        let flights: Flights<u32, u32> = Mutex::default();
+        std::thread::scope(|scope| {
+            let (started, wait) = std::sync::mpsc::channel();
+            let pending = &flights;
+            let first = scope.spawn(move || joined_read(pending, 1, || {
+                started.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Arc::strong_count(&pending.lock().unwrap()[&1]) < 3 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                Ok(11)
+            }));
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(joined_read(&flights, 2, || Ok(22)), Ok(22));
+            assert_eq!(joined_read(&flights, 1, || panic!("重复读取")), Ok(11));
+            assert_eq!(first.join().unwrap(), Ok(11));
+        });
+        assert!(flights.lock().unwrap().is_empty());
+        assert!(joined_read(&flights, 1, || Err("offline".into())).is_err());
+        assert_eq!(joined_read(&flights, 1, || Ok(33)), Ok(33));
+    }
+
+    #[test]
+    fn model_cache_isolates_identity_and_retries_failed_refresh() {
+        let current = ReadScope::default();
+        let mut cfg = SyncConfig {
+            enabled: true, device_token: "a".into(), device_id: "one".into(),
+            server_url: "https://example.invalid".into(), ..Default::default()
+        };
+        let reads = scope_for(&current, &cfg).unwrap();
+        let model = RemoteModelInfo {
+            source: "codex".into(), provider_id: "p".into(), model_id: "m".into()
+        };
+        assert_eq!(cached_models(&reads, || Ok(vec![model])).len(), 1);
+        assert_eq!(cached_models(&reads, || panic!())[0].model_id, "m");
+        reads.models.lock().unwrap().as_mut().unwrap().attempted -= TTL_REMOTE_MODELS;
+        assert_eq!(cached_models(&reads, || Err("offline".into())).len(), 1);
+        reads.models.lock().unwrap().as_mut().unwrap().attempted -= TTL_REMOTE_MODELS_RETRY;
+        assert!(cached_models(&reads, || Ok(Vec::new())).is_empty());
+        reads.models.lock().unwrap().as_mut().unwrap().attempted -= TTL_REMOTE_MODELS_RETRY;
+        assert!(cached_models(&reads, || panic!()).is_empty());
+        assert!(Arc::ptr_eq(&reads, &scope_for(&current, &cfg).unwrap()));
+        cfg.device_token = "b".into();
+        let next = scope_for(&current, &cfg).unwrap();
+        assert!(!Arc::ptr_eq(&reads, &next));
+        cfg.device_id = "two".into();
+        let other = scope_for(&current, &cfg).unwrap();
+        assert!(!Arc::ptr_eq(&next, &other));
+        cfg.server_url.push_str("/new");
+        let server = scope_for(&current, &cfg).unwrap();
+        assert!(!Arc::ptr_eq(&other, &server));
+        cfg.enabled = false;
+        assert!(scope_for(&current, &cfg).is_none());
+        cfg.enabled = true;
+        assert!(!Arc::ptr_eq(&server, &scope_for(&current, &cfg).unwrap()));
+    }
+
+    #[test]
+    fn records_paging_narrows_windows_and_checks_incomplete_pages() {
+        let mut req = RemoteUsageRecordsRequest {
+            from_ms: 1, to_ms: 100, source: "codex".into(), devices: "dev".into(),
+            model_id: String::new(), exclude_device: String::new(), offset: 0, limit: 2,
+        };
+        let page = |total, times: &[i64]| RemoteUsageRecords {
+            total,
+            rows: times.iter().map(|at| serde_json::from_value(
+                serde_json::json!({"started_at":at})
+            ).unwrap()).collect(),
+            ..Default::default()
+        };
+        assert!(req.advance_page(&page(6, &[90, 80])).unwrap());
+        assert_eq!((req.to_ms, req.offset), (81, 1));
+        assert!(req.advance_page(&page(5, &[80, 80])).unwrap());
+        assert_eq!((req.to_ms, req.offset), (81, 3));
+        assert!(req.advance_page(&page(5, &[])).is_err());
+        assert!(req.advance_page(&page(5, &[60, 70])).is_err());
+        assert!(req.advance_page(&page(5, &[81, 60])).is_err());
+        assert!(req.advance_page(&page(5, &[65])).unwrap());
+        assert_eq!((req.to_ms, req.offset), (66, 1));
+        assert!(!req.advance_page(&page(2, &[15])).unwrap());
     }
 
     #[test]

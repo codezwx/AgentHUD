@@ -61,15 +61,18 @@ fn load_remote_usage_with(
     .map_err(|e| e.to_string())?;
 
     let mut sources = std::collections::BTreeSet::new();
-    let devices: Vec<_> = req.devices.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-    let excluded: Vec<_> = req.exclude_device.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    // 设备筛选固定不变，分页仅推进时间和偏移量。
+    let device_set = |ids: &str| {
+        ids.split(',').map(str::trim).filter(|id| !id.is_empty())
+            .map(str::to_owned).collect::<std::collections::HashSet<_>>()
+    };
+    let devices = device_set(&req.devices);
+    let excluded = device_set(&req.exclude_device);
     while req.from_ms < req.to_ms {
         let page = fetch(req.clone())?;
-        let Some(oldest) = page.rows.last().map(|row| row.started_at) else {
+        let more = req.advance_page(&page)?;
+        if page.rows.is_empty() {
             break;
-        };
-        if page.rows.iter().any(|row| row.started_at < req.from_ms || row.started_at >= req.to_ms) {
-            return Err("同步服务返回了范围外的用量明细".into());
         }
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         {
@@ -84,9 +87,9 @@ fn load_remote_usage_with(
             for row in &page.rows {
                 if !is_remote_source(&row.source)
                     || if devices.is_empty() {
-                        excluded.contains(&row.device_id.as_str())
+                        excluded.contains(row.device_id.as_str())
                     } else {
-                        !devices.contains(&row.device_id.as_str())
+                        !devices.contains(row.device_id.as_str())
                     }
                 {
                     continue;
@@ -138,23 +141,9 @@ fn load_remote_usage_with(
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
-        if req.offset.saturating_add(page.rows.len() as i64) >= page.total {
+        if !more {
             break;
         }
-        // 只在同毫秒内使用 offset。较新的请求在翻页期间入库时不会推移整页。
-        let tied = page
-            .rows
-            .iter()
-            .rev()
-            .take_while(|row| row.started_at == oldest)
-            .count() as i64;
-        let next_to = oldest.saturating_add(1);
-        req.offset = if next_to == req.to_ms {
-            req.offset.saturating_add(tied)
-        } else {
-            tied
-        };
-        req.to_ms = next_to;
     }
     conn.execute_batch("CREATE INDEX remote_usage_source_time ON remote_usage(source, started_at)")
         .map_err(|e| e.to_string())?;
