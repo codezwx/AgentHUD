@@ -72,6 +72,7 @@ export interface SpeedHudModel {
   sessions: number;
   lastEndMs: number;
   ttftMs: number | null;
+  ttftSamples?: number;
   generation: boolean;
 }
 

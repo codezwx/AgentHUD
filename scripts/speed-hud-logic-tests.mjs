@@ -43,6 +43,7 @@ fs.writeFileSync(entry, [
   `export * as crewAssets from ${JSON.stringify(path.join(ROOT, "src/speed/crewAssets.ts"))};`,
   `export * as gestures from ${JSON.stringify(path.join(ROOT,"src/speed/rig/crewMotion.ts"))};`,
   `export * as crew from ${JSON.stringify(path.join(ROOT, "src/speed/crewModel.ts"))};`,
+  `export * as arena from ${JSON.stringify(path.join(ROOT, "src/speed/arenaModel.ts"))};`,
   `export * as monitor from ${JSON.stringify(path.join(ROOT, "src/speed/monitorModel.ts"))};`,
   `export * as race from ${JSON.stringify(path.join(ROOT, "src/speed/raceModel.ts"))};`,
   `export {teams,characterPaint} from ${JSON.stringify(path.join(ROOT,"src/speed/teams.ts"))};`,
@@ -280,7 +281,7 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
 
 // Monitor windows follow snapshot time, even across missed polls and idle periods.
 {
-  const { monitor: { appendReading, seriesFor } } = await import(pathToFileURL(outfile).href);
+  const { monitor: { appendReading, seriesFor, nearestPoint } } = await import(pathToFileURL(outfile).href);
   const read = (ts, totalTps, ttftAvgMs = null) => ({
     ts, totalTps, estimated: true, performance: { ttftAvgMs }, activeSessions: 2, activeStreams: 3,
   });
@@ -309,6 +310,55 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
   eq(seriesFor(long, "tps", 30).max, 30, "short window excludes older spikes");
   eq(seriesFor(long, "tps", 120).max, 120, "long window retains older spikes");
   eq(seriesFor([], "ttft", 30).ceiling, 1, "avoid empty dial divide by zero");
+  eq(seriesFor([], "ttft", 30).p95,null,"no percentile without samples");
+  eq(seriesFor(long, "tps", 120).p95,114,"nearest-rank P95 of observed seconds");
+  eq(nearestPoint([],0),-1,"no cursor for missing readings");
+  eq(nearestPoint(speed.segments.flat(),1.2),3,"right cursor bound");
+  eq(nearestPoint(speed.segments.flat(),-1),0,"left cursor bound");
+  eq(nearestPoint(speed.segments.flat(),.87),2,"cursor snaps to the nearest timestamp");
+  const event={source:"codex",modelId:"gpt-6",tps:41,streams:2,estimated:false};
+  const key=scenes.memberId("codex","gpt-6");
+  const first={...read(1000,80),outputUsdPerSec:.0002,models:[event,
+    {...event,provider:"alt",modelId:"GPT-6",tps:9,estimated:true},
+    {...event,source:"dsh",tps:30}]};
+  eq(appendReading([],first)[0].members,undefined,"model samples only collected in monitor mode");
+  const a=appendReading([],first,true);
+  const b=appendReading(a,{...read(2000,0),models:[]},true);
+  const c=appendReading(b,{...read(3000,41),models:[event]},true);
+  eq(seriesFor(a,"tps",30,key).max,50,"combine providers for a single harness and model");
+  eq(seriesFor(a,"streams",30,key).max,4,"combined model streams");
+  eq(seriesFor(a,"tps",30,scenes.memberId("dsh","gpt-6")).max,30,"independent harness identity");
+  eq(seriesFor(a,"cost",30).max,.0002,"preserve fractional cost");
+  eq(seriesFor(c,"tps",30,key).segments.length,2,"no invented values when a model disappears");
+  eq(seriesFor(c,"tps",30,key).avg,45.5,"model mean uses observed values only");
+  ok(seriesFor(c,"tps",30,key).estimated,"model estimate follows contributing providers");
+  eq(seriesFor(c,"streams",30,key).estimated,false,"stream count does not inherit estimated tokens");
+  eq(seriesFor(c,"ttft",30,key).count,0,"no global latency attributed to a model");
+  eq(a.length,1,"new observations leave paused history untouched");
+  const combined=appendReading([], {...read(6000,82,950),models:[
+    {...event,ttftMs:200,ttftSamples:3},{...event,ttftMs:600,ttftSamples:1},
+    {...event,source:"dsh",ttftMs:780,ttftSamples:2}
+  ]},true);
+  eq(seriesFor(combined,"ttft",30,key).avg,300,"per-model first token latency weighted by sample count");
+  eq(seriesFor(combined,"ttft",30,scenes.memberId("dsh","gpt-6")).avg,780,"separate latency by harness");
+  const {arena}=await import(pathToFileURL(outfile).href);
+  eq(arena.leader([10,12],"tps"),1,"faster throughput leads");
+  eq(arena.leader([10,12],"ttft"),0,"shorter first token delay leads");
+  eq(arena.leader([130,130],"tps"),-1,"equal rates tie");
+  eq(arena.leader([120,null],"ttft"),-1,"missing time does not win");
+  eq(arena.leader([120],"tps"),-1,"no opponent has no lead");
+  const cast=vendors.VENDORS.map(v=>({id:v.packId,vendor:v}));
+  const pair=arena.fillPair([],cast);
+  eq(pair.length,2,"fill both arena slots");
+  eq(arena.fillPair(pair,[...cast].reverse()),pair,"keep chosen slots on rerank");
+  eq(arena.pickOpponent(pair,0,pair[1])[1],pair[0],"duplicate opponent selection swaps sides");
+  eq(arena.pickOpponent([pair[0]],1,pair[0]).length,1,"one model does not compete against itself");
+  eq(new Set(arena.plotColors(cast).map(c=>c.color)).size,17,"seventeen distinct artwork inks");
+  const twins=arena.plotColors([cast[0],cast[0]]);
+  ok(twins[0].dash!==twins[1].dash,"different harnesses using the same character have distinct line patterns");
+  eq(Object.keys(arena.themeNames).length,5,"five local themes");
+  eq(arena.liveValue({...event,id:key},combined[0],"ttft"),300,"arena and plot share the same delay");
+  eq(arena.liveValue(undefined,combined[0],"tps"),null,"absent actor has no current rate");
 }
 
 // Local actions can outlive the speed window. Device rankings honor the configured scope.

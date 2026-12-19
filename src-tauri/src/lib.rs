@@ -4266,6 +4266,7 @@ pub fn run() {
             speed_hud::speed_character_atlas,
             speed_hud::speed_local_image_data,
             speed_hud::get_speed_hud_snapshot,
+            speed_hud::hardware::get_monitor_hardware,
             session_hud::session_hud_visibility,
             session_hud::get_session_hud_config,
             session_hud::set_session_hud_config,

@@ -25,6 +25,7 @@ pub mod library;
 pub mod catalog;
 mod activity;
 mod cues;
+pub mod hardware;
 mod ambient;
 mod live;
 mod network;
@@ -1008,6 +1009,7 @@ pub struct SpeedHudModel {
     pub last_end_ms: i64,
     /// 贡献流的平均首字延迟（毫秒）；无样本为 None。
     pub ttft_ms: Option<f64>,
+    pub ttft_samples: usize,
     /// 是否全部为 generation 精确窗口（未混入整请求近似）。
     pub generation: bool,
 }
@@ -1161,6 +1163,7 @@ pub(crate) fn aggregate_live(samples: &[LiveSample], now_ms: i64, window_ms: i64
             sessions: g.sessions.len(),
             last_end_ms: g.last_end_ms,
             ttft_ms: if g.ttft_n > 0 { Some(g.ttft_sum / g.ttft_n as f64) } else { None },
+            ttft_samples: g.ttft_n,
             generation: g.all_generation,
         })
         .collect();

@@ -93,7 +93,7 @@ export function Scene({
   );
   if (mode === "crew")
     return <Crew s={s} rows={rows} packs={packs} zh={zh} reduced={reduced} stats={stats} />;
-  if (mode === "monitor") return <Monitor s={s} series={series} zh={zh} stats={stats} />;
+  if (mode === "monitor") return <Monitor s={s} rows={rows} series={series} zh={zh} stats={stats} />;
   if (mode === "race") return <Race s={s} rows={rows} zh={zh} active={active} stats={stats} />;
   return (
     <main className={"live-scene live-" + mode} {...drag}>

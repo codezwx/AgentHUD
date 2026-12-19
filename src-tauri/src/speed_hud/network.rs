@@ -471,6 +471,7 @@ fn combine(
                 sessions: 0,
                 last_end_ms: s.ts,
                 ttft_ms: None,
+                ttft_samples: 0,
                 generation: false,
             });
             row.measured_tps += m.measured;
@@ -839,6 +840,7 @@ mod tests {
                 sessions: 1,
                 last_end_ms: 999,
                 ttft_ms: Some(100.),
+                ttft_samples: 1,
                 generation: false,
             }],
             performance: SpeedHudPerformance {

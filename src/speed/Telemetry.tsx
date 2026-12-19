@@ -1,8 +1,24 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { formatCountdown, formatMoney, formatSeconds, formatTokens, formatTpsCompact } from "./format";
-import { seriesFor, type Reading } from "./monitorModel";
+import { characterPaint } from "./teams";
+import { MonitorScope } from "./MonitorScope";
+import { actionLabel, type Member } from "./roster";
+import { seriesFor, type Reading, type Signal } from "./monitorModel";
 import type { SpeedHudSnapshot } from "./types";
+import { Portrait, paint, FeaturedArt } from "./MonitorArt";
+import { MonitorArena } from "./MonitorArena";
+import { fillPair, themeNames, readTheme, type Theme } from "./arenaModel";
+import { HardwarePanel, useHardware } from "./MonitorHardware";
+import { IS_TAURI } from "./preview";
 import "./monitor.css";
+import "./arena.css";
+const pagesMenu = {
+  overview: ["总览", "Overview"],
+  arena: ["擂台", "Duel"],
+  overlay: ["曲线", "Overlay"],
+  hardware: ["硬件", "Hardware"],
+};
+type MonitorPage = keyof typeof pagesMenu;
 
 const glyphs = [
   "M4 4h16v12H9l-5 4zM8 8h8M8 12h5",
@@ -30,28 +46,407 @@ function MetricGlyph({ id }: { id: number }) {
   );
 }
 
-export function Monitor({
-  s,
+type Frame = { s: SpeedHudSnapshot | null; rows: Member[]; series: Reading[]; stats: ReactNode };
+type Target = Pick<Member, "id" | "name" | "source" | "color" | "vendor">;
+
+const percent = (n: number, total: number) =>
+  total > 0 ? Math.round(100 * Math.min(1, n / total)) + "%" : "—";
+
+function Spotlight({
+  target,
+  models,
   zh,
-  series,
-  stats,
-  simulated = false,
+  total,
+  paused,
+  back,
+  close,
+  choose,
 }: {
-  s: SpeedHudSnapshot | null;
+  target: Target;
+  models: Member[];
   zh: boolean;
-  series: Reading[];
-  stats: ReactNode;
-  simulated?: boolean;
+  total: number;
+  paused: boolean;
+  back: () => void;
+  close: () => void;
+  choose: (m: Member) => void;
 }) {
+  const index = models.findIndex((m) => m.id === target.id);
+  const m = models[index];
+  const step = (dir: number) => choose(models[index < 0 ? 0 : (index + dir + models.length) % models.length]);
+  const only = !models.length || (models.length === 1 && index === 0);
+  const share = m && total > 0 ? Math.min(1, m.tps / total) : 0;
+  return (
+    <section className="model-focus" style={paint(target)}>
+      <FeaturedArt key={target.id} target={target} model={m} zh={zh} paused={paused} />
+      <div className="model-console">
+        <div className="model-controls">
+          <button onClick={close}>‹ {zh ? "模型列表" : "Models"}</button>
+          <button aria-label={zh ? "上个模型" : "Previous model"} disabled={only} onClick={() => step(-1)}>
+            ‹
+          </button>
+          <button aria-label={zh ? "下个模型" : "Next model"} disabled={only} onClick={() => step(1)}>
+            ›
+          </button>
+          <button onClick={back}>{zh ? "返回总览" : "Overview"} ×</button>
+        </div>
+        <div className="focus-source">
+          <b>{target.source}</b>
+          <span>{m ? actionLabel(m.kind, zh) : zh ? "暂无活动" : "Inactive"}</span>
+        </div>
+        <h2 title={target.name}>{target.name}</h2>
+        <div className="focus-readings">
+          <div>
+            <span>{zh ? "模型速度" : "Speed"} · tok/s</span>
+            <b>{m ? (m.estimated ? "≈" : "") + formatTpsCompact(m.tps) : "—"}</b>
+          </div>
+          <div>
+            <span>{zh ? "并发流" : "Streams"}</span>
+            <b>{m?.streams ?? "—"}</b>
+          </div>
+          <div>
+            <span>{zh ? "吞吐占比" : "Share"}</span>
+            <b>{m ? percent(m.tps, total) : "—"}</b>
+          </div>
+        </div>
+        <div className="focus-meter">
+          <i style={{ width: 100 * share + "%" }} />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function Monitor({
+  zh,
+  simulated = false,
+  initialPage = "overview",
+  ...live
+}: Frame & { zh: boolean; simulated?: boolean; initialPage?: MonitorPage }) {
+  const [tab, view] = useState<MonitorPage>(initialPage);
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [palette, reveal] = useState(false);
+  const [pair, setPair] = useState<Member[]>([]);
+  const [lines, setLines] = useState<Member[]>([]);
+  const hardware = useHardware(tab === "hardware", simulated || !IS_TAURI);
   const [seconds, range] = useState(30);
-  const [latency, toggle] = useState(false);
+  const [held, freeze] = useState<(Frame & { hardware: typeof hardware }) | null>(null);
+  const [details, expand] = useState(false);
+  const [target, select] = useState<Target | null>(null);
+  const [page, flip] = useState(0);
+  const { s, series, rows, stats } = held ?? live;
   const active = !!s && (s.activeSessions > 0 || s.totalTps > 0 || s.activeStreams > 0);
+  const models = rows.filter((m) => m.tps > 0 || m.streams > 0 || m.taskActive);
+  useEffect(() => {
+    if (!models.length) return;
+    if (tab === "arena" && pair.length < 2) setPair(fillPair(pair, models));
+    if (tab === "overlay" && !lines.length) setLines(models.slice(0, 6));
+  }, [tab, rows, pair, lines]);
+  const colorOwner = tab === "arena" ? pair[0] : tab === "overlay" ? lines[0] : (target ?? models[0]);
+  const tint =
+    theme === "actor" && colorOwner
+      ? characterPaint(colorOwner.vendor?.packId, colorOwner.color)
+      : themeNames[theme][2];
+  const total = s?.totalTps ?? 0;
+  const pages = Math.max(1, Math.ceil(models.length / 3));
+  const current = Math.min(page, pages - 1);
+  const pause = held
+    ? zh
+      ? "继续实时显示"
+      : "Resume live view"
+    : zh
+      ? "暂停显示，后台继续采样"
+      : "Hold display while sampling continues";
+  const back = () => {
+    expand(false);
+    select(null);
+    flip(0);
+  };
+  const choose = (m: Member) => {
+    select(m);
+    expand(true);
+  };
+  return (
+    <main
+      className="live-scene live-monitor"
+      data-tauri-drag-region=""
+      data-hold={!!held}
+      data-theme={theme}
+      data-view={tab}
+      style={
+        { "--theme": tint, "--theme-ray": theme === "actor" ? tint : themeNames[theme][3] } as CSSProperties
+      }
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !(e.target as Element).closest(".scope")) {
+          if (palette) reveal(false);
+          else if (tab !== "overview") view("overview");
+          else if (target) select(null);
+          else if (details) back();
+          else freeze(null);
+        }
+      }}
+    >
+      <header data-tauri-drag-region="">
+        <div className="monitor-pages">
+          {(Object.keys(pagesMenu) as MonitorPage[]).map((key) => (
+            <button
+              key={key}
+              data-tab={key}
+              aria-pressed={tab === key}
+              onClick={() => {
+                if (held && key !== tab && (tab === "hardware" || key === "hardware")) freeze(null);
+                if (key === "overview") back();
+                view(key);
+                reveal(false);
+              }}
+            >
+              {pagesMenu[key][zh ? 0 : 1]}
+            </button>
+          ))}
+        </div>
+        <small
+          className="monitor-state"
+          title={held && s ? new Date(s.ts).toLocaleTimeString() : (s?.windowMs ?? 3000) / 1000 + "s"}
+        >
+          {held ? "HOLD" : simulated || !IS_TAURI ? "DEMO" : active ? "LIVE" : "IDLE"}
+        </small>
+        <nav aria-label={zh ? "观察窗口" : "History window"}>
+          <button
+            className="theme-toggle"
+            aria-label={zh ? "仪表盘主题" : "Themes"}
+            title={zh ? "仪表盘主题" : "Themes"}
+            aria-expanded={palette}
+            onClick={() => reveal(!palette)}
+          >
+            <i />
+          </button>
+          <div>
+            {[30, 120].map((n) => (
+              <button key={n} aria-pressed={seconds === n} onClick={() => range(n)}>
+                {n}s
+              </button>
+            ))}
+          </div>
+          <button
+            className="monitor-hold"
+            title={pause}
+            aria-label={pause}
+            aria-pressed={!!held}
+            disabled={!s}
+            onClick={() => freeze(held ? null : { ...live, hardware })}
+          >
+            <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden>
+              <path fill="currentColor" d={held ? "M5 2L18 10L5 18Z" : "M4 3H8V17H4ZM12 3H16V17H12Z"} />
+            </svg>
+          </button>
+        </nav>
+      </header>
+      {palette && (
+        <div className="theme-shade" onClick={() => reveal(false)}>
+          <div className="theme-list">
+            {(Object.keys(themeNames) as Theme[]).map((key) => (
+              <button
+                key={key}
+                data-skin={key}
+                aria-pressed={key === theme}
+                onClick={() => {
+                  setTheme(key);
+                  try {
+                    localStorage.setItem("agenthud-monitor-theme", key);
+                  } catch {}
+                }}
+              >
+                <i style={{ background: themeNames[key][2] }} />
+                {themeNames[key][zh ? 0 : 1]}
+                {theme === key ? " ✓" : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {tab === "hardware" ? (
+        <HardwarePanel
+          hardware={held?.hardware ?? hardware}
+          series={series}
+          seconds={seconds}
+          zh={zh}
+          simulated={simulated || !IS_TAURI}
+        />
+      ) : tab !== "overview" ? (
+        <MonitorArena
+          key={tab}
+          overlay={tab === "overlay"}
+          models={models}
+          selection={tab === "arena" ? pair : lines}
+          choose={tab === "arena" ? setPair : setLines}
+          zh={zh}
+          seconds={seconds}
+          series={series}
+          paused={!!held}
+        />
+      ) : (
+        <>
+          <MonitorScope
+            key={target?.id ?? "all"}
+            modelId={target?.id}
+            series={series}
+            seconds={seconds}
+            zh={zh}
+            paused={!!held}
+          />
+          {target ? (
+            <Spotlight
+              target={target}
+              models={models}
+              zh={zh}
+              total={total}
+              paused={!!held}
+              back={back}
+              close={() => select(null)}
+              choose={choose}
+            />
+          ) : details ? (
+            <div className="monitor-detail">
+              <div className="monitor-detail-head">
+                <button onClick={back}>‹　{zh ? "总览" : "Overview"}</button>
+                <span>{zh ? "选择模型查看独立曲线" : "Select a model to inspect"}</span>
+                <div>
+                  <button
+                    disabled={pages === 1}
+                    aria-label={zh ? "上一页" : "Previous"}
+                    onClick={() => flip((current + pages - 1) % pages)}
+                  >
+                    ‹
+                  </button>
+                  {current + 1}/{pages}
+                  <button
+                    disabled={pages === 1}
+                    aria-label={zh ? "下一页" : "Next"}
+                    onClick={() => flip((current + 1) % pages)}
+                  >
+                    ›
+                  </button>
+                </div>
+              </div>
+              {models.slice(current * 3, current * 3 + 3).map((m) => (
+                <button
+                  className="monitor-model"
+                  key={m.id}
+                  style={paint(m)}
+                  onClick={() => choose(m)}
+                  title={m.source + " · " + m.name}
+                >
+                  <Portrait model={m} />
+                  <span className="monitor-identity">
+                    <b>{m.name}</b>
+                    <small>
+                      {m.source}　·　{actionLabel(m.kind, zh)}
+                    </small>
+                  </span>
+                  <Spark series={series} seconds={seconds} signal="tps" id={m.id} />
+                  <span className="model-weight">
+                    {percent(m.tps, total)}
+                    <i>
+                      <i style={{ width: (total > 0 ? (100 * m.tps) / total : 0) + "%" }} />
+                    </i>
+                  </span>
+                  <span className="model-output">
+                    <b>
+                      {m.estimated ? "≈" : ""}
+                      {formatTpsCompact(m.tps)}
+                    </b>{" "}
+                    tok/s
+                  </span>
+                </button>
+              ))}
+              {!models.length && (
+                <p className="monitor-empty">{zh ? "当前没有活跃模型" : "No active models"}</p>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="monitor-split">
+                {models.length ? (
+                  models.slice(0, 3).map((m) => (
+                    <button
+                      className="monitor-leader"
+                      style={paint(m)}
+                      key={m.id}
+                      onClick={() => choose(m)}
+                      title={m.name + " · " + m.source + " · " + formatTpsCompact(m.tps) + " tok/s"}
+                    >
+                      <Portrait model={m} />
+                      <b>{m.vendor?.en ?? m.name}</b>
+                      <em>{percent(m.tps, total)}</em>
+                    </button>
+                  ))
+                ) : (
+                  <span>
+                    {!s
+                      ? zh
+                        ? "等待连接"
+                        : "Connecting"
+                      : zh
+                        ? "等待模型开始工作"
+                        : "Waiting for model activity"}
+                  </span>
+                )}
+                <button className="monitor-more" disabled={!models.length} onClick={() => expand(true)}>
+                  {zh ? "模型" : "Models"} {models.length} <b>›</b>
+                </button>
+                <div className="monitor-share" aria-hidden>
+                  {total > 0 &&
+                    models
+                      .slice(0, 3)
+                      .map((m) => (
+                        <i key={m.id} style={{ ...paint(m), width: (100 * m.tps) / total + "%" }} />
+                      ))}
+                </div>
+              </div>
+              <Tiles s={s} series={series} zh={zh} seconds={seconds} />
+            </>
+          )}
+        </>
+      )}
+      <footer data-tauri-drag-region="">{stats}</footer>
+    </main>
+  );
+}
+
+type WindowProps = { series: Reading[]; seconds: number };
+function Spark({ series, seconds, signal, id }: { signal: Signal | "cost"; id?: string } & WindowProps) {
+  const { segments, max } = seriesFor(series, signal, seconds, id);
+  if (max === null) return <span className="spark-empty" />;
+  return (
+    <svg className="signal-spark" aria-hidden viewBox="0 0 84 32">
+      {segments.map((seg, i) => {
+        const xy = seg.map((p) => [2 + p.x * 79, 28 - (p.v * 24) / (max || 1)]);
+        const [x, y] = xy[xy.length - 1];
+        return (
+          <g key={i}>
+            <path d={"M" + xy.join(" ") + "V32H" + xy[0][0] + "Z"} opacity=".13" fill="currentColor" />
+            <polyline
+              points={xy.join(" ")}
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinejoin="round"
+              fill="none"
+            />
+            <circle cx={x} cy={y} r="2.5" fill="currentColor" />
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function Tiles({ s, series, zh, seconds }: Pick<Frame, "s"> & WindowProps & { zh: boolean }) {
   const next = s?.quota?.agents
     .flatMap((a) => a.quotas.map((q) => ({ ...q, source: a.source })))
     .filter((q) => q.resetAt && q.resetAt > s.ts)
     .sort((a, b) => a.resetAt! - b.resetAt!)[0];
   const tiles = [
-    [zh ? "活跃会话" : "Sessions", s?.activeSessions ?? "–"],
+    [zh ? "活跃会话" : "Sessions", s?.activeSessions ?? "—"],
     [zh ? "并发流" : "Streams", s?.activeStreams ?? "–"],
     [zh ? "平均首字" : "Avg. TTFT", formatSeconds(s?.performance.ttftAvgMs)],
     [zh ? "今日 Token" : "Today", formatTokens(s?.today?.tokens)],
@@ -75,343 +470,58 @@ export function Monitor({
   const [picked, pick] = useState<number | null>(null);
 
   return (
-    <main className="live-scene live-monitor" data-tauri-drag-region="">
-      <header data-active={active} data-tauri-drag-region="">
-        <section>
-          <small>
-            <i />
-            {simulated ? "DEMO" : active ? "LIVE" : "IDLE"}
-          </small>
-          <b>{zh ? "性能监控" : "Performance"}</b>
-        </section>
-        <nav>
-          <span>
-            {zh ? "速度窗口" : "Speed window"} · {(s?.windowMs ?? 3000) / 1000}s
-          </span>
-          {[30, 120].map((n) => (
-            <button key={n} aria-pressed={seconds === n} onClick={() => range(n)}>
-              {n}s
-            </button>
-          ))}
-        </nav>
-      </header>
-      <div className="metrics">
-        <Scope
-          key={seconds + String(latency)}
-          series={series}
-          seconds={seconds}
-          zh={zh}
-          latency={latency}
-          toggle={toggle}
-        />
-        <section>
-          {order.map((id, i) => (
-            <button
-              key={id}
-              style={
-                {
-                  "--signal": ["#ad9cff", "#55efcd", "#ffc37a", "#73bcff", "#ffa4d6", "#62e5fa"][id],
-                } as CSSProperties
-              }
-              title={tiles[id][0] + " · " + (zh ? "依次点击两个指标交换位置" : "Select two tiles to swap")}
-              aria-pressed={picked === i}
-              onClick={() => {
-                if (picked == null) {
-                  pick(i);
-                  return;
-                }
-                const copy = order.slice();
-                [copy[picked], copy[i]] = [copy[i], copy[picked]];
-                sort(copy);
-                pick(null);
-                try {
-                  localStorage.setItem("speed-tile-order", JSON.stringify(copy));
-                } catch {}
-              }}
-            >
-              <span>
-                <MetricGlyph id={id} />
-                <span>{tiles[id][0]}</span>
-              </span>
-              <strong>{tiles[id][1]}</strong>
-              {id < 3 && <Spark series={series} seconds={seconds} id={id} />}
-            </button>
-          ))}
-        </section>
-      </div>
-      <footer data-tauri-drag-region="">{stats}</footer>
-    </main>
-  );
-}
-
-type WindowProps = { series: Reading[]; seconds: number };
-function Spark({ series, seconds, id }: WindowProps & { id: number }) {
-  const { segments, max } = seriesFor(series, (["sessions", "streams", "ttft"] as const)[id], seconds);
-  if (max === null) return null;
-  return (
-    <svg className="signal-spark" aria-hidden="true" viewBox="0 0 70 32">
-      {segments.map((seg, i) => {
-        const xy = seg.map((p) => [2 + p.x * 65, 28 - (p.v * 23) / (max || 1)]);
-        const [x, y] = xy[xy.length - 1];
-        return (
-          <g key={i}>
-            <path d={"M" + xy.join(" ") + "V32H" + xy[0][0] + "Z"} opacity=".1" fill="currentColor" />
-            <polyline
-              points={xy.join(" ")}
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinejoin="round"
-              fill="none"
-            />
-            <circle cx={x} cy={y} r="2.5" fill="currentColor" />
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-function Scope({
-  series,
-  seconds,
-  zh,
-  latency,
-  toggle,
-}: WindowProps & { zh: boolean; latency: boolean; toggle: (v: boolean) => void }) {
-  const [cursor, move] = useState<number | null>(null);
-  const { segments, ceiling, avg, max, count, estimated } = seriesFor(
-    series,
-    latency ? "ttft" : "tps",
-    seconds,
-  );
-  const last = series[series.length - 1];
-  const current = latency ? last?.ttft : last?.tps;
-  const points = segments.flat();
-  const index =
-    cursor === null
-      ? -1
-      : points.reduce(
-          (best, p, i) => (Math.abs(p.x - cursor) < Math.abs(points[best].x - cursor) ? i : best),
-          0,
-        );
-  const focus = points[index];
-  const unit = latency ? "ms" : "tok/s";
-  const label = latency ? (zh ? "平均首字" : "Avg. TTFT") : zh ? "吞吐速度" : "Speed";
-  const show = (v: number | null | undefined, approx = false) =>
-    v == null ? "—" : (approx ? "≈" : "") + formatTpsCompact(v);
-  const value = show(current, !latency && last?.estimated);
-  const x = (n: number) => 10 + 286 * n;
-  const y = (v: number) => 111 - (v * 97) / ceiling;
-  return (
-    <div className="instruments" data-delay={latency}>
-      <Dial value={value} ceiling={ceiling} fraction={(current ?? 0) / ceiling} unit={unit} />
-      <div className="scope-panel">
-        <div className="scope-tabs">
-          {[false, true].map((delay) => (
-            <button key={String(delay)} aria-pressed={latency === delay} onClick={() => toggle(delay)}>
-              {delay ? (zh ? "平均首字" : "Avg. TTFT") : zh ? "吞吐速度" : "Speed"}
-            </button>
-          ))}
-          <span>
-            {count} {zh ? "个样本" : count === 1 ? "sample" : "samples"}
-          </span>
-        </div>
-        <svg
-          className="scope"
-          viewBox="0 0 354 126"
-          tabIndex={count ? 0 : -1}
-          role="slider"
-          aria-label={label}
-          aria-valuemin={0}
-          aria-valuemax={Math.max(0, count - 1)}
-          aria-valuenow={focus ? index : Math.max(0, count - 1)}
-          aria-valuetext={
-            focus
-              ? show(focus.v, focus.estimated) + " " + unit + " · " + new Date(focus.ts).toLocaleTimeString()
-              : value + " " + unit
+    <section
+      className="metrics"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") pick(null);
+      }}
+    >
+      {order.map((id, i) => (
+        <button
+          key={id}
+          style={
+            {
+              "--signal": ["#ad9cff", "#55efcd", "#ffc37a", "#73bcff", "#ffa4d6", "#62e5fa"][id],
+            } as CSSProperties
           }
-          onPointerMove={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            move(Math.max(0, Math.min(1, (((e.clientX - r.left) / r.width) * 354 - 10) / 286)));
-          }}
-          onPointerLeave={() => move(null)}
-          onBlur={() => move(null)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              move(null);
+          title={tiles[id][0] + " · " + (zh ? "依次点击两个指标交换位置" : "Select two tiles to swap")}
+          aria-pressed={picked === i}
+          onClick={() => {
+            if (picked == null) {
+              pick(i);
               return;
             }
-            if (!count || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
-            e.preventDefault();
-            const next =
-              e.key === "Home"
-                ? 0
-                : e.key === "End"
-                  ? count - 1
-                  : (focus ? index : count - 1) + (e.key === "ArrowLeft" ? -1 : 1);
-            move(points[Math.max(0, Math.min(count - 1, next))].x);
+            const copy = order.slice();
+            [copy[picked], copy[i]] = [copy[i], copy[picked]];
+            sort(copy);
+            pick(null);
+            try {
+              localStorage.setItem("speed-tile-order", JSON.stringify(copy));
+            } catch {}
           }}
         >
-          <defs>
-            <linearGradient id="trace" gradientUnits="userSpaceOnUse" x1="10" x2="296">
-              <stop stopColor="#9588ff" />
-              <stop offset=".53" stopColor={latency ? "#ff95c9" : "#43bdff"} />
-              <stop offset="1" stopColor="currentColor" />
-            </linearGradient>
-            <linearGradient
-              id="trace-fill"
-              x2="0"
-              y2="1"
-              gradientUnits="userSpaceOnUse"
-              gradientTransform="translate(0 12) scale(1 100)"
-            >
-              <stop stopColor="currentColor" stopOpacity=".38" />
-              <stop offset="1" stopColor="currentColor" stopOpacity=".02" />
-            </linearGradient>
-          </defs>
-          {[0, 0.25, 0.5, 0.75, 1].map((k) => (
-            <g key={k}>
-              <path
-                d={`M10 ${y(k * ceiling)}H296 M${x(k)} 14V111`}
-                stroke="#b1e0ff2b"
-                strokeDasharray={k === 0 || k === 1 ? "" : "3 4"}
-              />
-              {k % 0.5 === 0 && (
-                <text x="350" y={y(k * ceiling) + 5} textAnchor="end">
-                  {show(k * ceiling)}
-                </text>
-              )}
-            </g>
-          ))}
-          {segments.map((seg, i) => {
-            const coords = seg.map((p) => [x(p.x), y(p.v)]);
-            const [cx, cy] = coords[coords.length - 1];
-            return (
-              <g key={i}>
-                <path d={"M" + coords.join(" ") + "V111H" + coords[0][0] + "Z"} fill="url(#trace-fill)" />
-                <polyline
-                  points={coords.join(" ")}
-                  fill="none"
-                  stroke="url(#trace)"
-                  strokeWidth="3"
-                  strokeLinejoin="round"
-                />
-                {seg[seg.length - 1].ts === last?.ts && (
-                  <circle className="scope-halo" cx={cx} cy={cy} r="10" fill="currentColor" opacity=".22" />
-                )}
-                <circle cx={cx} cy={cy} r="4.5" stroke="white" strokeWidth="2" fill="currentColor" />
-              </g>
-            );
-          })}
-          {focus && (
-            <g>
-              <path d={`M${x(focus.x)} 10V116`} stroke="#ffffffab" strokeDasharray="3 3" />
-              <circle cx={x(focus.x)} cy={y(focus.v)} r="6" fill="#0a1325" stroke="white" strokeWidth="2" />
-            </g>
+          <span>
+            <MetricGlyph id={id} />
+            <span>{tiles[id][0]}</span>
+          </span>
+          <strong data-length={String(tiles[id][1]).length} data-wide={String(tiles[id][1]).length > 5}>
+            {tiles[id][1]}
+          </strong>
+          {(id < 3 || id === 4) && String(tiles[id][1]).length <= 8 && (
+            <Spark
+              series={series}
+              seconds={seconds}
+              signal={(["sessions", "streams", "ttft", "tps", "cost"] as const)[id]}
+            />
           )}
-          {!count && (
-            <text x="153" y="62" textAnchor="middle">
-              {zh ? "等待采样" : "Waiting for samples"}
-            </text>
+          {id === 5 && next && (
+            <span className="quota-track">
+              <i style={{ width: Math.max(0, Math.min(100, next.usedPct)) + "%" }} />
+            </span>
           )}
-        </svg>
-        <div className="scope-meta">
-          {focus ? (
-            <>
-              <span>{new Date(focus.ts).toTimeString().slice(0, 8)}</span>
-              <b>
-                {show(focus.v, focus.estimated)} {unit}
-              </b>
-            </>
-          ) : (
-            <>
-              <span>−{seconds}s</span>
-              <span>
-                {zh ? "均值" : "Avg"} <b>{show(avg, estimated)}</b>
-              </span>
-              <span>
-                {zh ? "峰值" : "Peak"} <b>{show(max, estimated)}</b>
-              </span>
-              <span>{zh ? "现在" : "Now"}</span>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-function Dial({
-  fraction,
-  value,
-  unit,
-  ceiling,
-}: {
-  fraction: number;
-  value: string;
-  unit: string;
-  ceiling: number;
-}) {
-  const arc = "M36.6 170.9 A93 93 0 1 1 183.4 170.9";
-  return (
-    <svg viewBox="0 0 220 216" className="speed-dial" role="img" aria-label={value + " " + unit}>
-      <defs>
-        <linearGradient id="dial-sweep" x1="0" y1=".45" x2="1" y2=".45">
-          <stop stopColor="#a295ff" />
-          <stop offset=".53" stopColor={unit === "ms" ? "#ff8cc2" : "#51caff"} />
-          <stop offset="1" stopColor="currentColor" />
-        </linearGradient>
-        <radialGradient id="dial-core">
-          <stop stopColor="#111e38" />
-          <stop offset=".8" stopColor="#0b162d" />
-          <stop offset="1" stopColor="#1c3551" />
-        </radialGradient>
-      </defs>
-      <circle cx="110" cy="114" r="74" fill="url(#dial-core)" stroke="#badaff35" />
-      <path d={arc} fill="none" stroke="#283951" strokeWidth="9" strokeLinecap="round" />
-      <path
-        className="dial-sweep"
-        d={arc}
-        fill="none"
-        stroke="url(#dial-sweep)"
-        strokeWidth="9"
-        strokeLinecap="round"
-        pathLength="1"
-        strokeDasharray={fraction + " 1"}
-      />
-      {Array.from({ length: 61 }, (_, i) => (
-        <path
-          key={i}
-          transform={"rotate(" + (-218 + (i * 256) / 60) + " 110 114)"}
-          d={i % 5 === 0 ? "M188 114h7 M210 114h4" : "M191 114h4"}
-          stroke={i / 60 <= fraction ? "#cbfaff" : "#486585"}
-          strokeWidth={i % 5 === 0 ? 2 : 1}
-        />
+          {id === 3 && s?.today && <small>{formatMoney(s.today.cost, s.today.currency)}</small>}
+        </button>
       ))}
-      <g className="dial-pointer" style={{ transform: "rotate(" + (-218 + 256 * fraction) + "deg)" }}>
-        <circle r="9" cx="203" cy="114" fill="currentColor" opacity=".3" />
-        <circle r="4.5" cx="203" cy="114" fill="white" />
-      </g>
-      <g textAnchor="middle" fill="#a8bdd9" fontWeight="600" fontSize="14">
-        <text x="110" y="92" letterSpacing="2" fill="currentColor">
-          {unit.toUpperCase()}
-        </text>
-        <text
-          x="110"
-          y="137"
-          fill="#f6fcff"
-          fontSize={Math.min(43, 208 / value.length)}
-          fontWeight="750"
-          letterSpacing="-1"
-        >
-          {value}
-        </text>
-        <path d="M94 155H126" stroke="currentColor" strokeWidth="3" />
-        <text x="36" y="198">
-          0
-        </text>
-        <text x="185" y="198">
-          {formatTpsCompact(ceiling)}
-        </text>
-      </g>
-    </svg>
+    </section>
   );
 }

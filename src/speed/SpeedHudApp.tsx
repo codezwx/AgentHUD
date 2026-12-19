@@ -139,6 +139,8 @@ export function SpeedHudApp() {
   const history = useMemo(() => series.slice(-48).map(p => p.tps ?? 0), [series]);
   const scopeKey = JSON.stringify([config?.speedScope, config?.speedDevices, config?.liveSync]);
   const currentScope = useRef(scopeKey);
+  const monitorVisible = useRef(false);
+  monitorVisible.current = config?.mode === "monitor";
   useEffect(() => {
     currentScope.current = scopeKey;
     setSeries([]);
@@ -169,7 +171,8 @@ export function SpeedHudApp() {
         failures = 0;
         setSnapshot(s);
         setStale(false);
-        setSeries(prev => appendReading(prev, s));
+        const trackModels = monitorVisible.current;
+        setSeries(prev => appendReading(prev, s, trackModels));
       } catch {
         if (stopped) return;
         failures += 1;
