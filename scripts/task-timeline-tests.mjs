@@ -184,6 +184,28 @@ try {
     retries: 0, unpriced_requests,
     ...(cost_breakdown ? { cost_breakdown } : {}),
   });
+  {
+    const { compareSide, comparisonAmounts } =
+      await server.ssrLoadModule("/src/dashboard/sessions/TaskComparison.tsx");
+    const samples = [
+      { ...root, input_tokens: 100, cache_read_tokens: 80, task_models: [model("a", 2, 1)] },
+      { ...first, input_tokens: 900, cache_read_tokens: 180, task_models: [model("b", 2, 2)] },
+    ];
+    const side = compareSide(groupTasks(samples)[0]);
+    assert.equal(side.cache, 26);
+    assert.equal(side.costs.agents.cost_usd, 2);
+    assert.equal(side.costs.total.cost_usd, 3);
+    assert.equal(side.models.get("b").cost_cny, 14);
+    assert.equal(side.retry, null);
+    assert.equal(compareSide(groupTasks([{ ...root, input_tokens: 0, cache_read_tokens: 0 }])[0]).cache, null);
+    const diff = (a, b) => comparisonAmounts(a, b, "usd");
+    assert.equal(diff(model("a", 1, 0.1 + 0.2), model("a", 1, 0.3)).delta, 0);
+    assert.equal(diff(model("a", 1, 0), model("a", 1, 2)).delta, 2);
+    assert.deepEqual(diff(model("a", 2, 1, 1), model("b", 1, 0, 1)),
+      { a: "$1.00*", b: "—", delta: null });
+    assert.deepEqual(comparisonAmounts(null, model("b", 1, 1), "cny"),
+      { a: "—", b: "¥7.00", delta: null });
+  }
   assert.equal(taskCosts(codex), null);
   root.task_models = [model("early", 1, 0.25), model("late", 1, 0.75)];
   first.task_models = [model("late", 2, 1)];

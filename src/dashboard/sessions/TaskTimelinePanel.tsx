@@ -7,6 +7,7 @@ import { sourceLabel } from "../logs/model";
 import { costOf } from "../overview/derive";
 import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { ToolActivity } from "./ToolActivity";
+import { TaskComparison } from "./TaskComparison";
 import { TaskCosts } from "./TaskCosts";
 import { TaskRequestLogButton } from "./TaskRequestLogButton";
 import {
@@ -112,6 +113,11 @@ export function TaskTimeline({
     setSelection({ key, id: session.session_id, page });
   };
 
+  const pickRequest = (key: string, session: LiveSession, request: TaskRequest) => {
+    onDismiss();
+    setToolsOpen(false);
+    setSelection({ key, id: session.session_id, request: { row_key: request.row_key, ts: request.ts } });
+  };
   const renderRequest = (row: TaskRequest, selected: boolean) => (
     <tr
       key={JSON.stringify([row.row_key, row.ts])}
@@ -200,6 +206,8 @@ export function TaskTimeline({
               : t("dashboard.sessions.tasks.fromReminder", { source: sourceLabel(reminder.source), time: stamp(reminder.time) })}
           </p>
         )}
+        <TaskComparison groups={groups} current={task} currency={currency}
+          onPick={(group, session, request) => pickRequest(group.key, session, request)} />
         {costs && (
           <TaskCosts
             key={task.key}
@@ -218,15 +226,7 @@ export function TaskTimeline({
                 toolsButton.current?.scrollIntoView({ block: "center" });
               });
             }}
-            onPickRequest={(session, request) => {
-              onDismiss();
-              setToolsOpen(false);
-              setSelection({
-                key: task.key,
-                id: session.session_id,
-                request: { row_key: request.row_key, ts: request.ts },
-              });
-            }}
+            onPickRequest={(session, request) => pickRequest(task.key, session, request)}
           />
         )}
         {!!costs?.total.unpriced_requests && (

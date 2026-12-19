@@ -1,0 +1,78 @@
+// Optional Playwright + Chrome regression. Uses synthetic local records only.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const { outputFiles } = await build({
+  stdin: {
+    resolveDir: process.cwd(), loader: "tsx", contents: `
+      import { createRoot } from "react-dom/client";
+      import { I18nProvider } from "./src/i18n";
+      import { TaskTimeline } from "./src/dashboard/sessions/TaskTimelinePanel";
+      const root = createRoot(document.getElementById("root"));
+      const sessions = Array.from({ length: 8 }, (_, i) => {
+        const cost = i === 7 ? 2 : 1;
+        const totals = { requests: 1, total_tokens: 100, cost_usd: cost, cost_cny: cost*7,
+          unpriced_requests: 0, retries: 2 };
+        const ts = 200 - i;
+        const model_id = i === 7 ? "child-model" : "root-model";
+        const request = { ...totals, ts, row_key: "r"+i, model_id, retry_count: 2, status: "completed" };
+        return { ...totals, session_id: "task"+i, parent_session_id: i === 7 ? "task0" : null,
+          source: "codex", started_at: ts, last_at: ts, input_tokens: 100, cache_read_tokens: i ? 20 : 80,
+          task_models: [{ ...totals, model_id }], recent_requests: [request], top_requests: [request],
+          retry_stats: totals };
+      });
+      window.showTasks = (n) => root.render(<I18nProvider><TaskTimeline sessions={sessions.slice(0,n)}
+        generatedAt={300} today windowHours={6} currency="usd" onDismiss={()=>{}} onOpen={()=>{}} /></I18nProvider>);
+      window.showTasks(8);
+    `,
+  },
+  jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
+  bundle: true, write: false, loader: { ".svg": "dataurl", ".png": "dataurl" },
+});
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+try {
+  for (const [locale, width] of [["en-US", 1100], ["zh-CN", 560]]) {
+    const page = await browser.newPage({ locale, viewport: { width, height: 850 } });
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.setContent('<div id="root"></div>');
+    await page.addStyleTag({ path: "src/dashboard.css" });
+    await page.evaluate(() => {
+      window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { window.call = [cmd, args]; return null; } };
+    });
+    await page.addScriptTag({ content: outputFiles[0].text });
+    const compare = page.locator(".db-compare");
+    const choose = compare.locator(".db-btn");
+    await choose.waitFor();
+    assert.match(await choose.innerText(), locale === "en-US" ? /Compare costs/ : /成本对比/);
+    await choose.click();
+    await page.locator(".db-sessions__picks .db-pager button").last().click();
+    await choose.click();
+    const change = compare.locator("tbody tr:first-child td").last();
+    assert.equal(await change.innerText(), "−$2.00");
+    assert.match(await compare.locator("p strong").innerText(), /child-model/);
+    assert.match(await compare.innerText(), /50\.0%/);
+    await compare.getByRole("button", { name: /Swap|交换/ }).click();
+    assert.equal(await change.innerText(), "+$2.00");
+    await compare.getByRole("button", { name: /child-model/ }).click();
+    assert.equal(await change.innerText(), "+$2.00");
+    const selected = page.locator(".db-task__request--selected");
+    await selected.locator("button").click();
+    await selected.locator("[role=status]").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.call),
+      ["get_task_request_log", { source: "codex", rowKey: "r7", startedAt: 193, sessionId: "task7" }]);
+    await page.evaluate(() => window.showTasks(6));
+    await compare.locator("[role=status]").waitFor();
+    assert.equal(await compare.locator("table").count(), 0);
+    await compare.getByRole("button", { name: /End comparison|结束对比/ }).click();
+    await choose.waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  console.log("Task comparison selection, swap, request navigation and expiry passed.");
+} finally {
+  await browser.close();
+}
