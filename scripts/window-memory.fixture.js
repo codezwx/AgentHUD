@@ -3,6 +3,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
 let accountFixture = null;
+let themeFixture = null;
 const dashboard = TEST_SURFACE === "dashboard";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ranges = [];
@@ -107,6 +108,9 @@ let proxyReads = 0, shortcutReads = 0;
 const fxWrites = [];
 mockWindows(dashboard ? "main-window" : "panel");
 mockIPC(async (cmd, args) => {
+  if (themeFixture && (cmd.includes("agent_theme") || cmd.includes("agent_wallpaper"))) {
+    return themeFixture(cmd, args);
+  }
   if (cmd === "dashboard_presence") {
     dashboardPresenceBatches++;
     return Object.fromEntries(args.providers.map(provider => [provider,
@@ -327,6 +331,90 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("plugin:window|") || cmd.startsWith("set_")) return false;
   throw Error("No fixture for " + cmd);
 }, { shouldMockEvents: true });
+
+async function checkThemePanel() {
+  const { ThemePanel } = await import("../src/ThemePanel");
+  const { I18nProvider } = await import("../src/i18n");
+  const { createElement: h } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const original = window.__TAURI_INTERNALS__.convertFileSrc;
+  let scans = 0, reads = 0, renders = 0, installed = false, needsReinstall = false;
+  let params = {
+    wallpaperFile: "default.mp4", wallpaperEnabled: true, playbackRate: 1, usageFontSize: 12,
+    wpBrightness: 1, wpSaturate: 1, wpBlur: 0, baseAlpha: 0, maskStrength: 0, textShadow: 0,
+    sidebarOpacity: 0, sidebarRightOpacity: 0, panelOpacity: 0, usageOpacity: 1,
+  };
+  const writes = [];
+  let failRead = false;
+  themeFixture = async (cmd, args) => {
+    if (cmd === "get_agent_theme_state") return { installed, needsReinstall, nodeAvailable: true };
+    if (cmd === "get_agent_theme_params") {
+      reads++;
+      if (failRead) throw Error("theme read failed");
+      return params;
+    }
+    if (cmd === "list_agent_wallpapers") {
+      scans++;
+      return Array.from({ length: 120 }, (_, i) => ({
+        fileName: i + ".jpg", path: "/" + i + ".jpg", previewPath: "/" + i + ".jpg", kind: "image",
+      }));
+    }
+    if (cmd === "set_agent_theme_params") {
+      await pause(80);
+      writes.push("save");
+      params = args.params;
+      return;
+    }
+    if (cmd === "select_agent_wallpaper") {
+      writes.push("select");
+      params = { ...params, wallpaperFile: args.path };
+      return;
+    }
+    throw Error(cmd);
+  };
+  const mount = async key => {
+    root.render(h(I18nProvider, null, h(ThemePanel, { key })));
+    await pause(200);
+  };
+  try {
+    window.__TAURI_INTERNALS__.convertFileSrc = () => {
+      renders++;
+      return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+    };
+    await mount(1);
+    assert(!reads && !scans, "Uninstalled theme queried library");
+    installed = needsReinstall = true;
+    await mount(2);
+    assert(reads === 1 && !scans, "Hidden library scanned");
+    needsReinstall = false;
+    await mount(3);
+    const card = host.querySelector('button[title="/1.jpg"]');
+    assert(reads === 2 && scans === 1 && card, "Theme library did not load");
+    const before = renders;
+    host.querySelector('input[type="checkbox"]').click();
+    await pause(60);
+    assert(renders === before, "Editing effects rendered wallpaper grid");
+    failRead = true;
+    card.click();
+    await pause(450);
+    assert(writes.join() === "save,select" && !params.wallpaperEnabled && params.wallpaperFile === "/1.jpg",
+      "Debounced save overwrote selected wallpaper");
+    assert(card.matches(":disabled") && host.textContent.includes("theme read failed"), "Stale settings editable");
+    failRead = false;
+    const retry = [...host.querySelectorAll("button")].find(b => /^(重试|Retry)$/.test(b.textContent.trim()));
+    retry?.click();
+    await pause(200);
+    assert(!card.matches(":disabled") && scans === 1 && reads === 4, "Retry rescanned library");
+    assert(renders - before < 10, "Selection rendered unrelated cards");
+  } finally {
+    root.unmount();
+    host.remove();
+    window.__TAURI_INTERNALS__.convertFileSrc = original;
+    themeFixture = null;
+  }
+}
 
 async function checkWallpaperPreviews() {
   const { requestWallpaperThumb, peekWallpaperThumb } = await import("../src/dashboard/wallpaperThumb");
@@ -3657,7 +3745,10 @@ async function checkVisibleInterval() {
 
 async function run() {
   await checkVisibleInterval();
-  if (dashboard) await checkWallpaperPreviews();
+  if (dashboard) {
+    await checkWallpaperPreviews();
+    await checkThemePanel();
+  }
   if (dashboard) await import("../src/dashboard-main");
   else await import("../src/main");
   await pause(2600);

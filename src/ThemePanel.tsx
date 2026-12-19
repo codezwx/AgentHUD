@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -309,6 +309,15 @@ const isCurrentEntry = (
   return !!cur && (cur === entry.path || cur === entry.fileName);
 };
 
+// 参数保存、选择壁纸和修改目录都改写同一份 params.json。跨页签串行写入，
+// 快速返回时也要等离开前的最后一次保存完成再读取。
+let themeWrites = Promise.resolve();
+function writeTheme<T>(run: () => Promise<T>): Promise<T> {
+  const result = themeWrites.then(run);
+  themeWrites = result.then(() => {}, () => {});
+  return result;
+}
+
 /** 需要二次确认浮层的危险动作 */
 type ConfirmAction = "install" | "uninstall";
 
@@ -348,7 +357,19 @@ export function ThemePanel() {
   // 参数保存防抖 timer + 最新参数镜像（回调闭包读不到最新 state，从 ref 取）
   const saveTimer = useRef<number | undefined>(undefined);
   const paramsRef = useRef<ThemeParams | null>(null);
-  paramsRef.current = params;
+  const mounted = useRef(true);
+  const revision = useRef(0);
+  const listRevision = useRef(0);
+  const stateRevision = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const [paramsFailed, setParamsFailed] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const savedTimer = useRef<number | undefined>(undefined);
+  const updateParams = (next: ThemeParams | null) => {
+    revision.current++;
+    paramsRef.current = next;
+    setParams(next);
+  };
   // 成功反馈自动消失 timer
   const flashTimer = useRef<number | undefined>(undefined);
   // 拖放事件回调闭包读不到最新 state，用 ref 镜像守卫：
@@ -357,56 +378,84 @@ export function ThemePanel() {
   // onDragDropEvent 的 effect 闭包只注册一次，经 ref 转发到最新处理函数
   const dropHandlerRef = useRef<(paths: string[]) => void>(() => {});
 
-  /** 刷新壁纸库列表（打开面板 / 设目录 / 导入后调用） */
-  const refreshWallpapers = () => {
+  const refreshWallpapers = async () => {
+    const id = ++listRevision.current;
     setWallpapersLoading(true);
-    listAgentWallpapers("zcode")
-      .then(setWallpapers)
-      .catch((e) =>
-        setError(t("theme.listWallpapersFail", { msg: String(e) }))
-      )
-      .finally(() => setWallpapersLoading(false));
+    try {
+      const entries = await listAgentWallpapers("zcode");
+      // 刷新后保留新 entry，让同路径被替换的文件重新校验缩略图。
+      if (id === listRevision.current) setWallpapers(entries);
+    } catch (e) {
+      if (id === listRevision.current) setError(t("theme.listWallpapersFail", { msg: String(e) }));
+    } finally {
+      if (id === listRevision.current) setWallpapersLoading(false);
+    }
   };
 
-  /**
-   * 刷新安装状态；壁纸库列表请求与状态查询并行发出（原先等状态返回
-   * 后才拉列表，已安装态首屏多等一程）。列表结果仅在确认已安装后写入
-   * state（未安装时清空），渲染仍由 state.installed 门控，错误处理照旧。
-   */
-  const refreshState = () => {
-    setWallpapersLoading(true);
-    const listPromise = listAgentWallpapers("zcode");
-    getAgentThemeState("zcode")
-      .then((s) => {
-        setState(s);
-        if (!s.installed) {
-          setParams(null);
-          setWallpapers(null);
-          setWallpapersLoading(false);
-          return;
-        }
-        getAgentThemeParams("zcode")
-          .then(setParams)
-          .catch((e) =>
-            setError(t("theme.loadParamsFail", { msg: String(e) }))
-          );
-        listPromise
-          .then(setWallpapers)
-          .catch((e) =>
-            setError(t("theme.listWallpapersFail", { msg: String(e) }))
-          )
-          .finally(() => setWallpapersLoading(false));
-      })
-      .catch((e) => {
-        setError(t("theme.loadStateFail", { msg: String(e) }));
-        setWallpapersLoading(false);
-      });
+  const refreshParams = async () => {
+    const id = ++revision.current;
+    setParamsFailed(false);
+    try {
+      await themeWrites;
+      if (id !== revision.current) return;
+      const next = await getAgentThemeParams("zcode");
+      if (id === revision.current) updateParams(next);
+    } catch (e) {
+      if (id !== revision.current) return;
+      updateParams(null);
+      setParamsFailed(true);
+      setError(t("theme.loadParamsFail", { msg: String(e) }));
+    }
+  };
+
+  // 先确认安装状态，未安装或待重装时不扫描不可见的壁纸库。
+  const refreshState = async () => {
+    const id = ++stateRevision.current;
+    ++listRevision.current;
+    ++revision.current;
+    setRefreshing(true);
+    if (!state) setError(null);
+    setWallpapersLoading(false);
+    try {
+      const next = await getAgentThemeState("zcode");
+      if (id !== stateRevision.current) return;
+      setState(next);
+      if (!next.installed || next.needsReinstall) setWallpapers(null);
+      if (!next.installed) {
+        updateParams(null);
+        setParamsFailed(false);
+        return;
+      }
+      await themeWrites;
+      if (id !== stateRevision.current) return;
+      if (!next.needsReinstall) void refreshWallpapers();
+      await refreshParams();
+    } catch (e) {
+      if (id === stateRevision.current) setError(t("theme.loadStateFail", { msg: String(e) }));
+    } finally {
+      if (id === stateRevision.current) setRefreshing(false);
+    }
+  };
+
+  const flushParams = () => {
+    const pending = paramsRef.current;
+    if (saveTimer.current === undefined || !pending) return themeWrites;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    return writeTheme(() => setAgentThemeParams("zcode", pending));
+  };
+
+  const showSaved = () => {
+    window.clearTimeout(savedTimer.current);
+    setParamsSavedFlash(true);
+    savedTimer.current = window.setTimeout(() => setParamsSavedFlash(false), 1500);
   };
 
   // 挂载读取首屏状态 + 订阅安装/还原进度事件
   useEffect(() => {
     // 开启面板粘滞：皮肤页打开期间失焦不自动隐藏（拖文件/看进度/处理
     // 授权弹窗时需切窗）。fire-and-forget，失败不影响页面其余功能。
+    mounted.current = true;
     setPanelSticky(true).catch(() => {});
     refreshState();
     let unlisten: (() => void) | undefined;
@@ -434,17 +483,13 @@ export function ThemePanel() {
   useEffect(() => {
     return () => {
       // 关闭皮肤页必须恢复默认失焦隐藏，避免粘滞标志泄漏
+      mounted.current = false;
       setPanelSticky(false).catch(() => {});
-      if (saveTimer.current !== undefined) {
-        window.clearTimeout(saveTimer.current);
-        saveTimer.current = undefined;
-        const pendingParams = paramsRef.current;
-        if (pendingParams) {
-          setAgentThemeParams("zcode", pendingParams).catch((error) => {
-            console.error("Failed to save wallpaper parameters when leaving the tab", error);
-          });
-        }
-      }
+      ++stateRevision.current;
+      ++listRevision.current;
+      ++revision.current;
+      window.clearTimeout(savedTimer.current);
+      void flushParams().catch((error) => console.error("Failed to save theme parameters", error));
       if (flashTimer.current !== undefined) {
         window.clearTimeout(flashTimer.current);
       }
@@ -483,6 +528,7 @@ export function ThemePanel() {
 
   /** 轻量成功反馈：顶部绿色横幅，4s 后自动消失 */
   const showFlash = (text: string) => {
+    if (!mounted.current) return;
     setFlash(text);
     if (flashTimer.current !== undefined) {
       window.clearTimeout(flashTimer.current);
@@ -498,6 +544,7 @@ export function ThemePanel() {
     setBusy(action);
     setProgress(null);
     try {
+      await flushParams();
       if (action === "install") {
         await installAgentTheme("zcode");
         showFlash(t("theme.installDone"));
@@ -515,7 +562,7 @@ export function ThemePanel() {
       setBusy(null);
       setProgress(null);
       // 成败都以 Rust 侧状态为准刷新（失败时可能处于中间状态）
-      refreshState();
+      if (mounted.current) await refreshState();
     }
   };
 
@@ -529,14 +576,12 @@ export function ThemePanel() {
     }
     saveTimer.current = window.setTimeout(() => {
       saveTimer.current = undefined;
-      setAgentThemeParams("zcode", next)
-        .then(() => {
-          setParamsSavedFlash(true);
-          window.setTimeout(() => setParamsSavedFlash(false), 1500);
-        })
-        .catch((e) =>
-          setError(t("theme.setParamsFail", { msg: String(e) }))
-        );
+      const id = revision.current;
+      writeTheme(() => setAgentThemeParams("zcode", next))
+        .then(() => { if (id === revision.current) showSaved(); })
+        .catch((e) => {
+          if (id === revision.current) setError(t("theme.setParamsFail", { msg: String(e) }));
+        });
     }, 300);
   };
 
@@ -553,7 +598,7 @@ export function ThemePanel() {
     const cur = paramsRef.current;
     if (!cur) return;
     const next = { ...cur, [key]: fromScale(value, scale) };
-    setParams(next);
+    updateParams(next);
     scheduleParamsSave(next);
   };
 
@@ -566,7 +611,7 @@ export function ThemePanel() {
     const cur = paramsRef.current;
     if (!cur) return;
     const next = { ...cur, usageSessionBar: checked };
-    setParams(next);
+    updateParams(next);
     scheduleParamsSave(next);
   };
 
@@ -579,7 +624,7 @@ export function ThemePanel() {
     const cur = paramsRef.current;
     if (!cur) return;
     const next = { ...cur, usageTurnBar: checked };
-    setParams(next);
+    updateParams(next);
     scheduleParamsSave(next);
   };
 
@@ -592,7 +637,7 @@ export function ThemePanel() {
     const cur = paramsRef.current;
     if (!cur) return;
     const next = { ...cur, usageQuotaBar: checked };
-    setParams(next);
+    updateParams(next);
     scheduleParamsSave(next);
   };
 
@@ -606,7 +651,7 @@ export function ThemePanel() {
     const cur = paramsRef.current;
     if (!cur) return;
     const next = { ...cur, usageModelRows: checked };
-    setParams(next);
+    updateParams(next);
     scheduleParamsSave(next);
   };
 
@@ -623,8 +668,23 @@ export function ThemePanel() {
     const cur = paramsRef.current;
     if (!cur) return;
     const next = { ...cur, wallpaperEnabled: checked };
-    setParams(next);
+    updateParams(next);
     scheduleParamsSave(next);
+  };
+
+  // 同步排队，避免切走页面后新面板读到写入前的参数。
+  const changeWallpaper = <T,>(action: () => Promise<T>) => {
+    const saved = flushParams();
+    return writeTheme(async () => {
+      await saved;
+      return action();
+    });
+  };
+
+  const reloadLibrary = async () => {
+    if (!mounted.current) return;
+    void refreshWallpapers();
+    await refreshParams();
   };
 
   /**
@@ -650,13 +710,10 @@ export function ThemePanel() {
       try {
         setChangingWallpaper(true);
         setError(null);
-        const { fileName: applied } = await setAgentWallpaper("zcode", path);
+        const { fileName: applied } = await changeWallpaper(() => setAgentWallpaper("zcode", path));
         showFlash(t("theme.wallpaperSet", { name: applied }));
         // 参数区展示的当前壁纸指向随之后端刷新，列表补入新导入项
-        getAgentThemeParams("zcode")
-          .then(setParams)
-          .catch(() => {});
-        refreshWallpapers();
+        await reloadLibrary();
       } catch (e) {
         setError(t("theme.setWallpaperFail", { msg: String(e) }));
       } finally {
@@ -668,13 +725,10 @@ export function ThemePanel() {
     try {
       setSettingDir(true);
       setError(null);
-      await setAgentWallpaperDir("zcode", path);
+      await changeWallpaper(() => setAgentWallpaperDir("zcode", path));
       showFlash(t("theme.wallpaperDirSet", { path: fileName }));
       // 目录变化后重拉参数（wallpaperDir）与列表（新目录内容）
-      getAgentThemeParams("zcode")
-        .then(setParams)
-        .catch(() => {});
-      refreshWallpapers();
+      await reloadLibrary();
     } catch (e) {
       setError(t("theme.setWallpaperDirFail", { msg: String(e) }));
     } finally {
@@ -694,10 +748,8 @@ export function ThemePanel() {
     setSelectingPath(entry.path);
     setError(null);
     try {
-      await selectAgentWallpaper("zcode", entry.path);
-      await getAgentThemeParams("zcode")
-        .then(setParams)
-        .catch(() => {});
+      await changeWallpaper(() => selectAgentWallpaper("zcode", entry.path));
+      if (mounted.current) await refreshParams();
       showFlash(
         t("theme.wallpaperSet", {
           name:
@@ -719,12 +771,9 @@ export function ThemePanel() {
     setSettingDir(true);
     setError(null);
     try {
-      await setAgentWallpaperDir("zcode", "");
+      await changeWallpaper(() => setAgentWallpaperDir("zcode", ""));
       showFlash(t("theme.wallpaperDirCleared"));
-      await getAgentThemeParams("zcode")
-        .then(setParams)
-        .catch(() => {});
-      refreshWallpapers();
+      await reloadLibrary();
     } catch (e) {
       setError(t("theme.setWallpaperDirFail", { msg: String(e) }));
     } finally {
@@ -732,61 +781,32 @@ export function ThemePanel() {
     }
   };
 
-  /**
-   * 亮色壁纸适配：一键写入亮色壁纸下的推荐参数（只覆盖氛围底/遮罩/壁纸
-   * 亮度/文字描边四项，其余保持用户当前值）。保存管道与恢复默认一致：
-   * 本地即时反馈 + 落盘 set_agent_theme_params（Rust 侧热重载约 1 秒生效）；
-   * 写入前先取消未触发的滑块保存防抖，避免旧值稍后覆盖预设；失败时
-   * 回滚为后端实际值。
-   */
-  const handleLightWallpaperPreset = async () => {
+  // 预设和重置只覆盖效果字段，保留当前文件及目录。
+  const applyPreset = async (
+    patch: Partial<ThemeParams>,
+    message: "theme.lightWallpaperPresetFail" | "theme.resetParamsFail",
+  ) => {
     const cur = paramsRef.current;
-    if (!cur || busy !== null) return;
-    if (saveTimer.current !== undefined) {
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = undefined;
-    }
-    const next: ThemeParams = { ...cur, ...LIGHT_WALLPAPER_PRESET };
-    setParams(next);
+    if (!cur || applying) return;
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    const next = { ...cur, ...patch };
+    updateParams(next);
+    setApplying(true);
     setError(null);
     try {
-      await setAgentThemeParams("zcode", next);
-      setParamsSavedFlash(true);
-      window.setTimeout(() => setParamsSavedFlash(false), 1500);
+      await writeTheme(() => setAgentThemeParams("zcode", next));
+      if (mounted.current) showSaved();
     } catch (e) {
-      setError(t("theme.lightWallpaperPresetFail", { msg: String(e) }));
-      getAgentThemeParams("zcode")
-        .then(setParams)
-        .catch(() => {});
+      setError(t(message, { msg: String(e) }));
+      if (mounted.current) await refreshParams();
+    } finally {
+      setApplying(false);
     }
   };
 
-  /**
-   * 恢复默认参数：把全部效果滑块重置为出厂默认（保留当前壁纸指向与
-   * 壁纸目录），本地即时反馈 + 落盘；写入前先取消未触发的滑块保存
-   * 防抖，避免拖动旧值稍后覆盖重置结果；失败时回滚为后端实际值。
-   */
-  const handleResetParams = async () => {
-    const cur = paramsRef.current;
-    if (!cur || busy !== null) return;
-    if (saveTimer.current !== undefined) {
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = undefined;
-    }
-    const next: ThemeParams = { ...cur, ...DEFAULT_EFFECT_PARAMS };
-    setParams(next);
-    setError(null);
-    try {
-      await setAgentThemeParams("zcode", next);
-      setParamsSavedFlash(true);
-      window.setTimeout(() => setParamsSavedFlash(false), 1500);
-    } catch (e) {
-      setError(t("theme.resetParamsFail", { msg: String(e) }));
-      getAgentThemeParams("zcode")
-        .then(setParams)
-        .catch(() => {});
-    }
-  };
+  const handleLightWallpaperPreset = () => applyPreset(LIGHT_WALLPAPER_PRESET, "theme.lightWallpaperPresetFail");
+  const handleResetParams = () => applyPreset(DEFAULT_EFFECT_PARAMS, "theme.resetParamsFail");
 
   /**
    * 重启 ZCode：注入的 theme.css / effects.js 依赖应用冷启动加载，手动改过
@@ -822,6 +842,12 @@ export function ThemePanel() {
       : base;
   };
 
+  const selectRef = useRef(handleSelectWallpaper);
+  useLayoutEffect(() => { selectRef.current = handleSelectWallpaper; });
+  const selectWallpaper = useCallback((entry: WallpaperEntry) => {
+    void selectRef.current(entry);
+  }, []);
+
   // 首屏：状态未就绪（加载中或读取失败）时只渲染骨架 + 提示
   if (!state) {
     return (
@@ -830,7 +856,7 @@ export function ThemePanel() {
           <PageBody>
             <AlertBanner>{error}</AlertBanner>
             <div className="flex justify-center pt-2">
-              <BtnSecondary onClick={refreshState}>
+              <BtnSecondary disabled={refreshing} onClick={refreshState}>
                 {t("common.refresh")}
               </BtnSecondary>
             </div>
@@ -843,14 +869,15 @@ export function ThemePanel() {
   }
 
   // 按钮统一禁用：安装/还原进行中 + 重启 ZCode 进行中（进行中全部按钮禁用）
-  const actionsDisabled = busy !== null || restarting;
+  const actionsDisabled = busy !== null || restarting || refreshing || applying ||
+    changingWallpaper || settingDir || selectingPath !== null;
   // Node.js 缺失时注入必然失败：安装/重装入口置灰，横幅引导先装 Node
   const installDisabled = actionsDisabled || !state.nodeAvailable;
 
   // 每次渲染同步拖放守卫镜像，供 onDragDropEvent 回调（一次性闭包）读取
   dragGuardRef.current = {
     active: state.installed && !state.needsReinstall,
-    locked: actionsDisabled || changingWallpaper || settingDir,
+    locked: actionsDisabled || !params,
   };
 
   return (
@@ -858,6 +885,12 @@ export function ThemePanel() {
       <PageShell>
         <PageBody className="page-stack">
           {error && <AlertBanner>{error}</AlertBanner>}
+          {paramsFailed && (
+            <BtnSecondary disabled={actionsDisabled} onClick={() => {
+              setError(null);
+              void refreshParams();
+            }}>{t("common.retry")}</BtnSecondary>
+          )}
           {flash && !busy && (
             <AlertBanner type="success">{flash}</AlertBanner>
           )}
@@ -1005,7 +1038,7 @@ export function ThemePanel() {
               hint={t("theme.libraryHint")}
               action={
                 <BtnSecondary
-                  onClick={refreshWallpapers}
+                  onClick={() => { setError(null); void refreshWallpapers(); }}
                   disabled={actionsDisabled || wallpapersLoading}
                   className="px-2! py-0.5! text-[10px]!"
                 >
@@ -1035,7 +1068,7 @@ export function ThemePanel() {
                 {params?.wallpaperDir && (
                   <BtnSecondary
                     onClick={handleClearWallpaperDir}
-                    disabled={actionsDisabled || settingDir}
+                    disabled={actionsDisabled || !params}
                     className="px-2! py-0.5! text-[10px]! shrink-0"
                   >
                     {t("theme.libraryClearDir")}
@@ -1050,23 +1083,13 @@ export function ThemePanel() {
                   {t("theme.libraryLoading")}
                 </div>
               ) : wallpapers && wallpapers.length > 0 ? (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {wallpapers.map((w) => (
-                    <WallpaperCard
-                      key={w.path}
-                      entry={w}
-                      label={
-                        w.path === "default"
-                          ? t("theme.defaultWallpaperName")
-                          : w.fileName
-                      }
-                      current={isCurrentEntry(w, params?.wallpaperFile)}
-                      selecting={selectingPath === w.path}
-                      disabled={actionsDisabled || selectingPath !== null}
-                      onSelect={() => handleSelectWallpaper(w)}
-                    />
-                  ))}
-                </div>
+                <WallpaperGrid
+                  wallpapers={wallpapers}
+                  disabled={actionsDisabled || !params}
+                  current={params?.wallpaperFile}
+                  selectingPath={selectingPath}
+                  onSelect={selectWallpaper}
+                />
               ) : (
                 <div className="text-[9px] text-slate-500 leading-relaxed py-1.5 text-center border border-dashed border-slate-900/10 rounded-md">
                   {t("theme.libraryEmpty")}
@@ -1386,6 +1409,37 @@ export function ThemePanel() {
   );
 }
 
+// 滑块和进度更新不遍历壁纸库。切换时由 fieldset 禁用整组，仅更新相关卡片。
+const WallpaperGrid = memo(function WallpaperGrid({
+  wallpapers, disabled, current, selectingPath, onSelect,
+}: {
+  wallpapers: WallpaperEntry[];
+  disabled: boolean;
+  current: ThemeParams["wallpaperFile"] | undefined;
+  selectingPath: string | null;
+  onSelect: (entry: WallpaperEntry) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <fieldset disabled={disabled} className="grid min-w-0 grid-cols-2 gap-1.5">
+      {wallpapers.map((w) => (
+        <WallpaperCard
+          key={w.path}
+          entry={w}
+          label={
+            w.path === "default"
+              ? t("theme.defaultWallpaperName")
+              : w.fileName
+          }
+          current={isCurrentEntry(w, current)}
+          selecting={selectingPath === w.path}
+          onSelect={onSelect}
+        />
+      ))}
+    </fieldset>
+  );
+});
+
 /**
  * 壁纸库预览卡：上方 16:9 预览区 + 底部文件名单行截断。
  * - 图片用 `<img>` 直接展示；视频用 `<video preload="metadata">` 首帧即
@@ -1401,20 +1455,18 @@ export function ThemePanel() {
  *   事件处理保持原样；
  * - 当前项高亮与点击切换逻辑由父组件保持（current / onSelect 透传）。
  */
-function WallpaperCard({
+const WallpaperCard = memo(function WallpaperCard({
   entry,
   label,
   current,
   selecting,
-  disabled,
   onSelect,
 }: {
   entry: WallpaperEntry;
   label: string;
   current: boolean;
   selecting: boolean;
-  disabled: boolean;
-  onSelect: () => void;
+  onSelect: (entry: WallpaperEntry) => void;
 }) {
   const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -1445,15 +1497,14 @@ function WallpaperCard({
       v.currentTime = 0;
     }
   };
-  const src = convertFileSrc(entry.previewPath);
+  const src = thumbMode ? "" : convertFileSrc(entry.previewPath);
   // 视频源追加媒体片段指示（#t=0.1）：提示 webview 在 preload="metadata"
   // 阶段即定位并渲染该时间点帧，修复网格初始白屏；不影响 hover 播放
   // 与 asset:// 请求。图片分支保持原样
   const videoSrc = entry.kind === "video" ? `${src}#t=0.1` : src;
   return (
     <button
-      onClick={onSelect}
-      disabled={disabled}
+      onClick={() => onSelect(entry)}
       onMouseEnter={
         entry.kind === "video"
           ? thumbMode
@@ -1530,7 +1581,7 @@ function WallpaperCard({
       </div>
     </button>
   );
-}
+});
 
 /** 单个效果参数滑块：标签 + 当前值 + range（样式对齐设置页透明度滑块）；
  *  hint 为可选的滑块下方小字说明（仅部分可读性参数提供） */
