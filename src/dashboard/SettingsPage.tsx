@@ -29,7 +29,7 @@
  * 刻意不做的：各页数据口径、时间范围等页面级偏好仍在各页自身；
  * 本页只收「应用级」开关，避免设置堆积。
  */
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useI18n, type MessageKey } from "../i18n";
 import {
@@ -59,9 +59,7 @@ import {
 } from "../fontSettings";
 import { useCurrencyPref } from "./settings/currencyPref";
 import { ToggleSwitch } from "./settings/controls";
-import { GeneralSettings } from "./settings/GeneralSettings";
-import { PanelSettings } from "./settings/PanelSettings";
-import { SourcesSettings } from "./settings/SourcesSettings";
+import { useSetting } from "./settings/useSetting";
 import { SpeedHudSettings } from "./settings/SpeedHudSettings";
 import type { AgentId, AgentVisibility } from "../agentVisibility";
 import type { CurrencyMode } from "../types";
@@ -122,6 +120,41 @@ function Segmented<T extends string>({
         </button>
       ))}
     </div>
+  );
+}
+
+const PreferenceGroups = lazy(() => import("./settings/PreferenceGroups"));
+
+// 首次接近下方分区时才加载。滚离后保留草稿和已读配置。
+function DeferredGroups(props: React.ComponentProps<typeof PreferenceGroups>) {
+  const { t } = useI18n();
+  const anchor = useRef<HTMLHeadingElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (visible || !anchor.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setVisible(true);
+    }, { rootMargin: "300px" });
+    observer.observe(anchor.current);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  return (
+    <>
+      <h3 className="db-set-group" ref={anchor} tabIndex={visible ? -1 : 0}
+        onFocus={() => setVisible(true)}>
+        {t("dashboard.settings.groupGeneral")}
+      </h3>
+      {visible && (
+        <Suspense fallback={<p className="db-set-note">{t("settings.readingState")}</p>}>
+          <PreferenceGroups {...props} />
+        </Suspense>
+      )}
+    </>
   );
 }
 
@@ -190,30 +223,19 @@ export function SettingsPage({
     };
   }, []);
 
-  // ---- 自动捕获开关：挂载读一次（后端文件缺失/损坏回退默认开）。
-  //      写入即时生效：Rust 后台线程每周期重读开关，改完下个周期（≤60s）
-  //      起效，无需重启。读取失败按后端默认口径显示「开」 ----
-  const [autoCapture, setAutoCaptureValue] = useState<boolean | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    getAppSettings()
-      .then((settings) => {
-        if (!cancelled) setAutoCaptureValue(settings.autoCapture);
-      })
-      .catch(() => {
-        if (!cancelled) setAutoCaptureValue(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  function changeAutoCapture(next: boolean) {
-    // 乐观更新 + 失败回滚（照 HUD 开关先例）
-    const prev = autoCapture;
-    setAutoCaptureValue(next);
-    setAutoCaptureApi(next).catch(() => {
-      setAutoCaptureValue(prev);
-    });
+  const capture = useSetting(getAppSettings);
+  const [savingCapture, setSavingCapture] = useState(false);
+  async function changeAutoCapture(next: boolean) {
+    if (!capture.value || savingCapture) return;
+    setSavingCapture(true);
+    setSettingsError(null);
+    try {
+      capture.setValue(await setAutoCaptureApi(next));
+    } catch (error) {
+      setSettingsError(String(error));
+    } finally {
+      setSavingCapture(false);
+    }
   }
 
   // ---- HUD 停靠条：与托盘菜单 / 面板按钮共用同一状态事件流
@@ -361,10 +383,11 @@ export function SettingsPage({
           <div className="db-set-row__text">
             <h2 className="db-set-row__title">{t("dashboard.settings.autoCapture")}</h2>
             <p className="db-set-row__desc">{t("dashboard.settings.autoCaptureHint")}</p>
+            {capture.status}
           </div>
           <ToggleSwitch
-            checked={autoCapture === true}
-            disabled={autoCapture === null}
+            checked={capture.value?.autoCapture === true}
+            disabled={!capture.value || savingCapture}
             title={t("dashboard.settings.autoCapture")}
             onChange={changeAutoCapture}
           />
@@ -412,17 +435,7 @@ export function SettingsPage({
         <h3 className="db-set-group">{t("speedHud.title")}</h3>
         <SpeedHudSettings />
 
-        {/* 通用：开机自启 / 网络代理 / 全局快捷键 / 重置时间展示 / 汇率 */}
-        <h3 className="db-set-group">{t("dashboard.settings.groupGeneral")}</h3>
-        <GeneralSettings />
-
-        {/* 悬浮窗：悬浮窗开关 / 面板透明度 */}
-        <h3 className="db-set-group">{t("dashboard.settings.groupPanel")}</h3>
-        <PanelSettings />
-
-        {/* 数据来源：Agent 展示开关组 */}
-        <h3 className="db-set-group">{t("dashboard.settings.groupSources")}</h3>
-        <SourcesSettings
+        <DeferredGroups
           agentVisibility={agentVisibility}
           onAgentVisibilityChange={onAgentVisibilityChange}
           onOpenAccounts={onOpenAccounts}

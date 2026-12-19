@@ -9,12 +9,12 @@
  *   zbar://panel-alpha-changed，悬浮窗监听后重读并应用 --panel-alpha
  *   实时跟随（主窗口自身不消费该变量）。
  */
-import { useEffect, useState } from "react";
+import { useSetting } from "./useSetting";
+import { useState } from "react";
 import { emit } from "@tauri-apps/api/event";
 import { useI18n } from "../../i18n";
 import {
   getPanelEnabled,
-  // 别名避免与本组件 panelEnabled 的 useState setter setPanelEnabled 撞名
   setPanelEnabled as savePanelSwitch,
 } from "../../api";
 import {
@@ -28,23 +28,12 @@ export function PanelSettings() {
   const { t } = useI18n();
 
   // ===== 悬浮窗启用开关（关闭即销毁 panel 窗口，释放 WebView 渲染进程）=====
-  const [panelEnabled, setPanelEnabled] = useState(true);
-  const [panelLoaded, setPanelLoaded] = useState(false);
+  const panel = useSetting(getPanelEnabled);
   const [savingPanel, setSavingPanel] = useState(false);
   const [panelError, setPanelError] = useState<string | null>(null);
 
   // ===== 面板透明度（写盘 + 跨窗广播，悬浮窗实时应用）=====
   const [alpha, setAlpha] = useState<number>(() => loadPanelAlpha());
-
-  useEffect(() => {
-    getPanelEnabled()
-      .then(setPanelEnabled)
-      .catch((e) =>
-        setPanelError(t("settings.floatWindowReadFail", { msg: String(e) }))
-      )
-      .finally(() => setPanelLoaded(true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // 应用悬浮窗开关：开启 → Rust 侧现场建窗并显示聚焦；关闭 → 销毁 panel
   // 窗口。本窗口（主窗口）不随 panel 销毁，Promise 正常返回；乐观更新 +
@@ -52,11 +41,11 @@ export function PanelSettings() {
   const handlePanelEnabledChange = async (enabled: boolean) => {
     setSavingPanel(true);
     setPanelError(null);
-    setPanelEnabled(enabled);
+    panel.setValue(enabled);
     try {
       await savePanelSwitch(enabled);
     } catch (e) {
-      setPanelEnabled(!enabled);
+      panel.setValue(!enabled);
       setPanelError(
         enabled
           ? t("settings.floatWindowFailOn", { msg: String(e) })
@@ -85,9 +74,7 @@ export function PanelSettings() {
         <div className="db-set-row__text">
           <h2 className="db-set-row__title">{t("settings.floatWindow")}</h2>
           <p className="db-set-row__desc">{t("settings.floatWindowHint")}</p>
-          {!panelLoaded && (
-            <p className="db-set-note">{t("settings.readingState")}</p>
-          )}
+          {panel.status}
           {panelError && (
             <>
               <p className="db-set-note db-set-note--error">{panelError}</p>
@@ -98,8 +85,8 @@ export function PanelSettings() {
           )}
         </div>
         <ToggleSwitch
-          checked={panelEnabled}
-          disabled={!panelLoaded || savingPanel}
+          checked={panel.value === true}
+          disabled={panel.value === null || savingPanel}
           title={t("settings.floatWindow")}
           onChange={handlePanelEnabledChange}
         />

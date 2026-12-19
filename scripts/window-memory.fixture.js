@@ -103,6 +103,8 @@ function show(value) {
 function assert(ok, message) {
   if (!ok || error) throw Error(error || message);
 }
+let proxyReads = 0, shortcutReads = 0;
+const fxWrites = [];
 mockWindows(dashboard ? "main-window" : "panel");
 mockIPC(async (cmd, args) => {
   if (cmd === "dashboard_presence") {
@@ -302,7 +304,21 @@ mockIPC(async (cmd, args) => {
   if (cmd === "get_sync_config") return { enabled: false, device_token: "" };
   if (cmd === "get_pricing") return { usd: {} };
   if (cmd === "load_fx_rate") return 7.2;
-  if (cmd === "get_cursor_config") return { usd_cny_rate: 7.2 };
+  if (cmd === "get_app_settings") return { autoCapture: true };
+  if (cmd === "get_proxy_config") {
+    if (++proxyReads === 1) throw Error("proxy unavailable");
+    return { proxy: "" };
+  }
+  if (cmd === "get_shortcut_config") {
+    shortcutReads++;
+    return { enabled: true, accelerator: "alt+shift+z" };
+  }
+  if (cmd === "get_cursor_config") return {
+    usd_cny_rate: 7.2, fx_rate_auto: false, fx_rate_fetched_at: 1700000000000,
+    cookie_source: "auto", cookie_header: proxyReads > 1 ? "new" : "old",
+  };
+  if (cmd === "set_cursor_config") return fxWrites.push(args.config);
+  if (cmd === "fetch_fx_rate") return [7.3, "fixture"];
   if (cmd === "get_currency_setting") {
     return dashboard ? { mode: "follow", currency: "cny" } : { mode: "cny", currency: "cny" };
   }
@@ -3576,6 +3592,22 @@ async function run() {
     await pause(150);
     assert(shell.querySelector(".db-set-page") && !ranges.length, "Cold navigation delayed or loaded overview");
     assert(sourceProbes === 1, "First show should probe remote sources once");
+    shell.querySelector(".db-set-group[tabindex]")?.focus();
+    await pause(600);
+    const proxy = shell.querySelector('input[placeholder="http://127.0.0.1:7890"]');
+    const shortcut = shell.querySelector('input[placeholder="alt+shift+z"]');
+    assert(proxy?.disabled && shortcut?.value === "alt+shift+z", "Failed setting blocked other reads "+JSON.stringify([proxyReads,shortcutReads,proxy?.disabled,shortcut?.value]));
+    assert(shortcut.closest("section").querySelector(".db-btn").disabled, "Unchanged shortcut enabled");
+    proxy.closest("section").querySelector('[role="alert"] button').click();
+    await pause(80);
+    assert(!proxy.disabled && proxyReads === 2 && shortcutReads === 1, "Retry reloaded unrelated settings");
+    const fx = Array.from(shell.querySelectorAll(".db-set-row")).find(row => row.textContent.includes("USD→CNY") && row.querySelector("input"));
+    fx.querySelector('[role="switch"]').click();
+    await pause(80);
+    assert(fxWrites.length === 1 && fxWrites[0].fx_rate_auto && fxWrites[0].cookie_header === "new", "FX toggle lost settings");
+    fx.querySelector(".db-set-check + .db-btn").click();
+    await pause(80);
+    assert(fxWrites.length === 1 && fx.querySelector("input").value === "7.3", "FX refresh wrote stale config");
     await emit("zbar://dashboard-navigate", "about");
     await pause(150);
     assert(shell.querySelector(".db-about-page"), "First page switch delayed");
