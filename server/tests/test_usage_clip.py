@@ -201,6 +201,7 @@ class UsageClipEndpoint(unittest.TestCase):
                 sql = " ".join(statements).upper()
                 self.assertEqual(page["total"], 3)
                 self.assertNotIn("GROUP BY", sql)
+                self.assertNotIn("COUNT(*)", sql)
                 self.assertEqual("SPEED_EVIDENCE" in sql, view == "rows")
                 self.assertEqual([row["source"] for row in page["rows"]],
                                  ["codex", "codex", "zcode"])
@@ -210,6 +211,57 @@ class UsageClipEndpoint(unittest.TestCase):
             self.assertEqual(summary["rows"], [])
             self.assertEqual(len(summary["by_model"]), 2)
             self.assertEqual(sum("FROM usage_records" in sql for sql in statements), 1)
+
+    def test_record_page_counts_and_device_lookup(self):
+        base = f"/usage_records?from_ms={FROM}&to_ms={TO}&view=keys"
+        with patch.object(db, "list_devices", side_effect=AssertionError("unexpected stats")):
+            for offset, limit, expected in (
+                (0, 0, []), (0, 2, [3, 2]), (0, 3, [3, 2, 1]),
+                (1, 2, [2, 1]), (2, 5, [1]), (3, 1, []), (2**64, 1, []),
+            ):
+                page = self.client.get(
+                    f"{base}&limit={limit}&offset={offset}", headers=self.headers
+                ).json
+                self.assertEqual(page["total"], 3)
+                self.assertEqual([r["local_rowid"] for r in page["rows"]], expected)
+        with patch.object(db, "list_device_ids", None):
+            self.assertEqual(self.client.get(base, headers=self.headers).json["total"], 3)
+
+    def test_record_index_upgrade_and_stable_pages(self):
+        # 模拟旧版本的两个时间索引，并检查重复启动。
+        conn = db.get_conn()
+        try:
+            conn.executescript("""
+                DROP INDEX idx_usage_page;
+                DROP INDEX idx_device_page;
+                CREATE INDEX idx_started ON usage_records(started_at);
+                CREATE INDEX idx_device_started ON usage_records(device_id, started_at);
+            """)
+        finally:
+            conn.close()
+        db.init_db()
+        db.init_db()
+        conn = db.get_conn()
+        try:
+            indexes = {r["name"] for r in conn.execute("PRAGMA index_list(usage_records)")}
+            self.assertTrue({"idx_usage_page", "idx_device_page"} <= indexes)
+            self.assertFalse({"idx_started", "idx_device_started"} & indexes)
+        finally:
+            conn.close()
+
+        db.insert_usage_records("second", [_record(i, FROM, 1) for i in range(12)], BASE)
+        devices = [self.device_id, "second"]
+        full = db.query_usage_records(FROM, TO, devices, view="keys")
+        self.assertEqual(full["total"], 15)
+        rows = []
+        for offset in range(0, 16, 3):
+            page = db.query_usage_records(FROM, TO, devices, offset=offset, limit=3, view="keys")
+            self.assertEqual(page["total"], 15)
+            rows.extend(page["rows"])
+        self.assertEqual(rows, full["rows"])
+        self.assertEqual(rows, sorted(rows, key=lambda r: (
+            -r["started_at"], r["device_id"], r["source"], r["local_rowid"]
+        )))
 
     def test_clip_trend_only_changes_hour_trend_and_codex_modes(self):
         base_url = (

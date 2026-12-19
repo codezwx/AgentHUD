@@ -134,8 +134,15 @@ CREATE TABLE IF NOT EXISTS agent_quota_snapshots (
 )
 """
 
-INDEX_STARTED = "CREATE INDEX IF NOT EXISTS idx_started ON usage_records(started_at)"
-INDEX_DEVICE_STARTED = "CREATE INDEX IF NOT EXISTS idx_device_started ON usage_records(device_id, started_at)"
+# 与明细分页同序，核对上传只需读取索引。旧库补齐 source 后再建。
+INDEX_USAGE_PAGE = (
+    "CREATE INDEX IF NOT EXISTS idx_usage_page "
+    "ON usage_records(started_at DESC, device_id, source, local_rowid)"
+)
+INDEX_DEVICE_PAGE = (
+    "CREATE INDEX IF NOT EXISTS idx_device_page "
+    "ON usage_records(device_id, started_at DESC, source, local_rowid)"
+)
 INDEX_SNAPSHOT_TS = "CREATE INDEX IF NOT EXISTS idx_snapshot_ts ON quota_snapshots(ts)"
 INDEX_AGENT_QUOTA_SNAPSHOT_TS = (
     "CREATE INDEX IF NOT EXISTS idx_agent_quota_snapshot_ts "
@@ -184,8 +191,6 @@ ALL_SCHEMA = [
     SCHEMA_USAGE_RECORDS,
     SCHEMA_QUOTA_SNAPSHOTS,
     SCHEMA_AGENT_QUOTA_SNAPSHOTS,
-    INDEX_STARTED,
-    INDEX_DEVICE_STARTED,
     INDEX_SNAPSHOT_TS,
     INDEX_AGENT_QUOTA_SNAPSHOT_TS,
     INDEX_AGENT_QUOTA_SNAPSHOT_SOURCE_TS,
@@ -504,9 +509,13 @@ def init_db():
         if not conn.in_transaction:
             # 迁移中的 DROP TABLE 会连带删掉索引（含 agent 快照表上的两个），
             # 这里重放一遍挂回新表
+            conn.execute("BEGIN")
             for sql in (
-                INDEX_STARTED,
-                INDEX_DEVICE_STARTED,
+                INDEX_USAGE_PAGE,
+                INDEX_DEVICE_PAGE,
+                # 新索引已覆盖旧索引的查询前缀。
+                "DROP INDEX IF EXISTS idx_started",
+                "DROP INDEX IF EXISTS idx_device_started",
                 INDEX_SNAPSHOT_TS,
                 INDEX_AGENT_QUOTA_SNAPSHOT_TS,
                 INDEX_AGENT_QUOTA_SNAPSHOT_SOURCE_TS,
@@ -558,11 +567,20 @@ def find_device_by_token_hash(token_hash):
         conn.close()
 
 
+def list_device_ids():
+    """筛选设备时只取 ID，避免每页重复计算各设备的记录数和活跃时间。"""
+    conn = get_conn()
+    try:
+        return [row[0] for row in conn.execute("SELECT device_id FROM devices ORDER BY created_at ASC")]
+    finally:
+        conn.close()
+
+
 def list_devices():
     """列出所有设备（附各设备记录数与最后活跃时刻）。
 
     last_seen_at = 该设备最后一条明细的 started_at（MAX 走既有
-    idx_device_started 索引），语义是「最后一条明细的数据时刻」；只传过
+    idx_device_page 索引），语义是「最后一条明细的数据时刻」；只传过
     快照、从无明细的设备为 NULL（旧客户端按缺省处理显示 —）。
     """
     conn = get_conn()
@@ -834,14 +852,19 @@ def list_all_models():
 
 # ===== 聚合查询（/usage 用）=====
 
-def _build_device_filter(device_ids):
+def _build_device_filter(device_ids, *, ordered_page=False):
     """构造 device_id 过滤子句和参数。
     返回 (sql_fragment, params)。device_ids 为空时不过滤（查全部）。
     """
     if not device_ids:
         return "", []
     placeholders = ",".join("?" * len(device_ids))
-    return f"AND device_id IN ({placeholders})", list(device_ids)
+    predicate = f"device_id IN ({placeholders})"
+    if ordered_page and len(device_ids) > 1:
+        # 多设备通常是全部或排除本机，提示 SQLite 按时间索引顺序读取，
+        # 避免分设备扫描后将整个窗口临时排序。单设备仍按设备前缀定位。
+        predicate = f"likely({predicate})"
+    return f"AND {predicate}", list(device_ids)
 
 
 def _build_source_filter(source):
@@ -1630,12 +1653,17 @@ def query_usage_records(
         model_frag, model_params = "AND model_id = ?", [model_id]
     else:
         model_frag, model_params = "", []
-    where = f"started_at >= ? AND started_at < ? {dev_frag} {src_frag} {model_frag}"
+
+    def records_where(device_filter):
+        return f"started_at >= ? AND started_at < ? {device_filter} {src_frag} {model_frag}"
+
+    where = records_where(dev_frag)
     where_params = [from_ms, to_ms] + dev_params + src_params + model_params
 
     try:
         limit = max(0, min(int(limit), QUERY_RECORDS_MAX_LIMIT))
-        offset = max(0, int(offset))
+        # SQLite LIMIT/OFFSET 只接受有符号 64 位整数。
+        offset = min(max(0, int(offset)), (1 << 63) - 1)
     except (TypeError, ValueError):
         limit, offset = 500, 0
 
@@ -1645,9 +1673,7 @@ def query_usage_records(
         conn.execute("BEGIN")
         if view in USAGE_RECORD_VIEWS:
             by_model_rows = []
-            total = conn.execute(
-                f"SELECT COUNT(*) FROM usage_records WHERE {where}", where_params
-            ).fetchone()[0]
+            total = None
         else:
             by_model_rows = conn.execute(
                 f"""
@@ -1668,7 +1694,8 @@ def query_usage_records(
             total = sum(row[3] for row in by_model_rows)
 
         rows = []
-        if limit and offset < total:
+        if limit and (total is None or offset < total):
+            page_filter, _ = _build_device_filter(dev_params, ordered_page=True)
             columns = "device_id, source, local_rowid, started_at"
             if view != "keys":
                 columns += """, model_id, provider_id,
@@ -1681,12 +1708,22 @@ def query_usage_records(
                 f"""
                 SELECT {columns}
                 FROM usage_records
-                WHERE {where}
+                WHERE {records_where(page_filter)}
                 ORDER BY started_at DESC, device_id ASC, source ASC, local_rowid ASC
                 LIMIT ? OFFSET ?
                 """,
-                where_params + [limit, offset],
+                where_params + [limit + int(total is None), offset],
             ).fetchall()
+
+        if total is None:
+            # 多取一行识别尾页。空的深分页无法推断总数，仍在同一快照内计数。
+            if limit and len(rows) <= limit and (rows or offset == 0):
+                total = offset + len(rows)
+            else:
+                del rows[limit:]
+                total = conn.execute(
+                    f"SELECT COUNT(*) FROM usage_records WHERE {where}", where_params
+                ).fetchone()[0]
     finally:
         conn.close()
 

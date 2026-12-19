@@ -646,6 +646,13 @@ def get_pricing():
     return _pricing_response(table)
 
 
+def _filter_device_ids():
+    # 兼容仅更新 app.py 的旧服务。
+    if callable(getattr(db, "list_device_ids", None)):
+        return db.list_device_ids()
+    return [d["device_id"] for d in db.list_devices()]
+
+
 def _resolve_device_filter(q_args, all_ids):
     """解析 devices / exclude_device 参数，得到最终要查询的设备集合。
     语义：devices 非空 → 仅查这些；否则 exclude_device 非空 → 排除这些；都空 → 全部。
@@ -654,10 +661,10 @@ def _resolve_device_filter(q_args, all_ids):
     exclude_str = q_args.get("exclude_device", "")
 
     if devices_str:
-        want = [s.strip() for s in devices_str.split(",") if s.strip()]
+        want = {s.strip() for s in devices_str.split(",") if s.strip()}
         return [d for d in all_ids if d in want], True
     if exclude_str:
-        exclude = [s.strip() for s in exclude_str.split(",") if s.strip()]
+        exclude = {s.strip() for s in exclude_str.split(",") if s.strip()}
         return [d for d in all_ids if d not in exclude], True
     # 全部
     return list(all_ids), False
@@ -720,9 +727,7 @@ def usage():
     clip_trend = request.args.get("clip_trend") == "1" and bucket == "hour"
 
     # 取所有 device_id 作为筛选池
-    all_devices = db.list_devices()
-    all_ids = [d["device_id"] for d in all_devices]
-    filter_ids, has_filter_param = _resolve_device_filter(request.args, all_ids)
+    filter_ids, has_filter_param = _resolve_device_filter(request.args, _filter_device_ids())
 
     # 边界：显式指定了 devices/exclude_device 但过滤后为空，返回空结果而非全部
     if has_filter_param and not filter_ids:
@@ -781,9 +786,7 @@ def snapshots():
     from_ms = int(request.args.get("from_ms", "0"))
     to_ms = int(request.args.get("to_ms", str(db.now_ms())))
 
-    all_devices = db.list_devices()
-    all_ids = [d["device_id"] for d in all_devices]
-    filter_ids, has_filter_param = _resolve_device_filter(request.args, all_ids)
+    filter_ids, has_filter_param = _resolve_device_filter(request.args, _filter_device_ids())
 
     if has_filter_param and not filter_ids:
         return jsonify({"snapshots": []})
@@ -821,9 +824,7 @@ def agent_quota_snapshots():
     if source and source not in db.AGENT_QUOTA_WINDOWS:
         return jsonify({"snapshots": []})
 
-    all_devices = db.list_devices()
-    all_ids = [d["device_id"] for d in all_devices]
-    filter_ids, has_filter_param = _resolve_device_filter(request.args, all_ids)
+    filter_ids, has_filter_param = _resolve_device_filter(request.args, _filter_device_ids())
 
     if has_filter_param and not filter_ids:
         return jsonify({"snapshots": []})
@@ -879,9 +880,7 @@ def usage_records():
     limit = request.args.get("limit", "500")
     offset = request.args.get("offset", "0")
 
-    all_devices = db.list_devices()
-    all_ids = [d["device_id"] for d in all_devices]
-    filter_ids, has_filter_param = _resolve_device_filter(request.args, all_ids)
+    filter_ids, has_filter_param = _resolve_device_filter(request.args, _filter_device_ids())
 
     # 边界：显式指定了 devices/exclude_device 但过滤后为空，返回空结果而非全部
     if has_filter_param and not filter_ids:
@@ -921,9 +920,7 @@ def period_detail():
     if not periods:
         return jsonify({"buckets": []})
 
-    all_devices = db.list_devices()
-    all_ids = [d["device_id"] for d in all_devices]
-    filter_ids, has_filter_param = _resolve_device_filter(data, all_ids)
+    filter_ids, has_filter_param = _resolve_device_filter(data, _filter_device_ids())
     if has_filter_param and not filter_ids:
         empty = [{"reset_at": s, "end_at": e, "rows": []} for s, e in periods]
         return jsonify({"buckets": empty})
