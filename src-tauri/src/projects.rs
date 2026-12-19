@@ -327,6 +327,108 @@ fn open_main_with_derived() -> Result<rusqlite::Connection, String> {
     Ok(conn)
 }
 
+#[derive(Default)]
+pub(crate) struct ProjectSnapshot {
+    pub models: Vec<ProjectModelRow>,
+    pub counts: Vec<(String, i64)>,
+    pub paths: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectLayout {
+    Inline,
+    SessionMeta,
+    Zcode,
+}
+
+/// 一个来源只开一次连接。同一会话可能使用多个模型，会话数必须按项目独立去重。
+pub(crate) fn project_snapshot_at(
+    conn: &Connection,
+    layout: ProjectLayout,
+    from_ms: i64,
+    to_ms: i64,
+) -> Result<ProjectSnapshot, String> {
+    let (key, join, paths_table) = match layout {
+        ProjectLayout::Inline => (
+            "COALESCE(NULLIF(mu.project_key, ''), ?1)", "", "model_usage",
+        ),
+        ProjectLayout::SessionMeta => (
+            "COALESCE(sm.project_key, ?1)",
+            "LEFT JOIN session_meta sm ON sm.session_id = mu.session_id",
+            "session_meta",
+        ),
+        ProjectLayout::Zcode => (
+            "COALESCE(sm.project_key, ?1)",
+            "LEFT JOIN zs.session_meta sm ON sm.session_id = mu.session_id",
+            "zs.session_meta",
+        ),
+    };
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let range = "WHERE mu.started_at >= ?2 AND mu.started_at < ?3";
+    let params = rusqlite::params![UNKNOWN_PROJECT, from_ms, to_ms];
+    let models = tx.prepare(&format!(
+        "SELECT {key}, mu.model_id, COUNT(*),
+                COALESCE(SUM(mu.input_tokens),0), COALESCE(SUM(mu.output_tokens),0),
+                COALESCE(SUM(mu.cache_read_input_tokens),0),
+                COALESCE(SUM(mu.computed_total_tokens),0)
+         FROM model_usage mu {join} {range} GROUP BY 1, 2"
+    )).and_then(|mut stmt| {
+        stmt.query_map(params, |row| Ok(ProjectModelRow {
+            project_key: row.get(0)?,
+            model_id: row.get(1)?,
+            requests: row.get(2)?,
+            input_tokens: row.get(3)?,
+            output_tokens: row.get(4)?,
+            cache_read_tokens: row.get(5)?,
+            total_tokens: row.get(6)?,
+        }))?.collect::<rusqlite::Result<Vec<_>>>()
+    }).map_err(|e| format!("项目用量查询失败: {e}"))?;
+
+    let counts = if models.is_empty() {
+        Vec::new()
+    } else {
+        tx.prepare(&format!(
+            "SELECT {key}, COUNT(DISTINCT mu.session_id)
+             FROM model_usage mu {join} {range} GROUP BY 1"
+        )).and_then(|mut stmt| {
+            stmt.query_map(params, |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+        }).unwrap_or_else(|e| {
+            eprintln!("[projects] 会话计数失败: {e}");
+            Vec::new()
+        })
+    };
+
+    // 保留全历史的代表路径：另一来源在当前区间可能使用同一项目键。
+    let paths = tx.prepare(&format!(
+        "SELECT project_key, MIN(cwd) FROM {paths_table}
+         WHERE project_key IS NOT NULL AND project_key != ?1
+           AND cwd IS NOT NULL AND cwd != '' GROUP BY project_key"
+    )).and_then(|mut stmt| {
+        stmt.query_map([UNKNOWN_PROJECT], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    }).unwrap_or_else(|e| {
+        eprintln!("[projects] 展示路径查询失败: {e}");
+        Vec::new()
+    });
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(ProjectSnapshot { models, counts, paths })
+}
+
+fn merge_project_snapshot(
+    projects: &mut HashMap<String, ProjectAcc>,
+    source: &str,
+    snapshot: ProjectSnapshot,
+    usd: &BTreeMap<String, ModelPrice>,
+) -> Vec<(String, String)> {
+    for row in &snapshot.models {
+        accumulate(projects, source, row, usd);
+    }
+    for (key, count) in snapshot.counts {
+        let acc = projects.entry(key).or_default();
+        acc.by_agent.entry(source.to_string()).or_default().sessions += count.max(0) as u32;
+    }
+    snapshot.paths
+}
+
 /// zcode 主路径：主库 model_usage（用量唯一来源）+ 派生库 session_meta
 /// 项目归属。三段查询与 codex 同构：模型级行 GROUP BY、会话数
 /// COUNT(DISTINCT session_id)、展示路径。无 cwd 映射的行归 __unknown__。
@@ -342,78 +444,9 @@ fn accumulate_zcode_with_derived(
         return Err("主库 model_usage 无 session_id 列".into());
     }
 
-    // 模型级行（COALESCE 哨兵：无映射进 unknown）
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(sm.project_key, ?1),
-                    mu.model_id,
-                    COUNT(*),
-                    COALESCE(SUM(mu.input_tokens),0),
-                    COALESCE(SUM(mu.output_tokens),0),
-                    COALESCE(SUM(mu.cache_read_input_tokens),0),
-                    COALESCE(SUM(mu.computed_total_tokens),0)
-             FROM model_usage mu
-             LEFT JOIN zs.session_meta sm ON sm.session_id = mu.session_id
-             WHERE mu.started_at >= ?2 AND mu.started_at < ?3
-             GROUP BY 1, 2",
-        )
-        .map_err(|e| format!("准备 zcode 派生库项目聚合查询失败: {e}"))?;
-    let rows = stmt
-        .query_map(rusqlite::params![UNKNOWN_PROJECT, from_ms, to_ms], |row| {
-            Ok(ProjectModelRow {
-                project_key: row.get(0)?,
-                model_id: row.get(1)?,
-                requests: row.get(2)?,
-                input_tokens: row.get(3)?,
-                output_tokens: row.get(4)?,
-                cache_read_tokens: row.get(5)?,
-                total_tokens: row.get(6)?,
-            })
-        })
-        .map_err(|e| format!("读取 zcode 派生库项目聚合失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 zcode 派生库项目聚合失败: {e}"))?;
-    for row in &rows {
-        accumulate(projects, "zcode", row, usd);
-    }
-
-    // 会话数（项目粒度）
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(sm.project_key, ?1), COUNT(DISTINCT mu.session_id)
-             FROM model_usage mu
-             LEFT JOIN zs.session_meta sm ON sm.session_id = mu.session_id
-             WHERE mu.started_at >= ?2 AND mu.started_at < ?3
-             GROUP BY 1",
-        )
-        .map_err(|e| format!("准备 zcode 派生库会话统计查询失败: {e}"))?;
-    let counts = stmt
-        .query_map(rusqlite::params![UNKNOWN_PROJECT, from_ms, to_ms], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(|e| format!("读取 zcode 派生库会话统计失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 zcode 派生库会话统计失败: {e}"))?;
-    for (key, count) in counts {
-        let acc = projects.entry(key).or_default();
-        let agent = acc.by_agent.entry("zcode".to_string()).or_default();
-        agent.sessions += count.max(0) as u32;
-    }
-
-    // 展示路径（派生库中的原始形态 cwd，保留大小写）
-    let mut stmt = conn
-        .prepare(
-            "SELECT project_key, MIN(cwd)
-             FROM zs.session_meta
-             WHERE project_key IS NOT NULL AND cwd IS NOT NULL AND cwd != ''
-             GROUP BY project_key",
-        )
-        .map_err(|e| format!("准备 zcode 派生库路径查询失败: {e}"))?;
-    let paths = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-        .map_err(|e| format!("读取 zcode 派生库路径失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 zcode 派生库路径失败: {e}"))?;
+    // 先完成读取再写入，避免读取失败后回退旧路径时重复累计。
+    let snapshot = project_snapshot_at(&conn, ProjectLayout::Zcode, from_ms, to_ms)?;
+    let paths = merge_project_snapshot(projects, "zcode", snapshot, usd);
     merge_display_paths(projects, paths);
     Ok(())
 }
@@ -1030,67 +1063,18 @@ fn query_projects(from_ms: i64, to_ms: i64) -> Result<Vec<ProjectSummary>, Strin
     let pricing = shared_pricing().unwrap_or_default();
     let mut projects: HashMap<String, ProjectAcc> = HashMap::new();
 
-    // codex / claude（形态自成一派，见 local_agents 模块头）与注册表内的
-    // 本地读取型 agent（kimi/dsh/opencode/未来新增）分开列出：注册表成员由
-    // local_agents 遍历产出，新增 agent 不需要再改这里。任一来源未安装/
-    // 查询失败仅打印日志并降级为空，不互相阻断。
-    let fixed_model_rows = [
-        ("codex", codex::query_project_model_rows(from_ms, to_ms)),
-        ("claude", claude::query_project_model_rows(from_ms, to_ms)),
-    ];
-    let registry_model_rows = local_agents::project_model_rows(local_agents::all(), from_ms, to_ms);
-    for (source, rows) in fixed_model_rows
-        .into_iter()
-        .chain(registry_model_rows.into_iter())
-    {
-        match rows {
-            Ok(rows) => {
-                for row in &rows {
-                    accumulate(&mut projects, source, row, &pricing.usd);
-                }
-            }
-            Err(e) => eprintln!("[projects] {source} 项目用量查询失败（本次跳过该源）: {e}"),
-        }
+    // 逐源消费，避免同时保留所有来源的模型行。路径按原来源优先级最后合并。
+    let mut paths = Vec::new();
+    let mut merge = |source: &str, result: Result<ProjectSnapshot, String>| match result {
+        Ok(snapshot) => paths.extend(merge_project_snapshot(&mut projects, source, snapshot, &pricing.usd)),
+        Err(e) => eprintln!("[projects] {source} 项目查询失败（本次跳过）: {e}"),
+    };
+    merge("codex", codex::query_project_snapshot(from_ms, to_ms));
+    merge("claude", claude::query_project_snapshot(from_ms, to_ms));
+    for (source, result) in local_agents::project_snapshots(local_agents::all(), from_ms, to_ms) {
+        merge(source, result);
     }
-
-    // 会话数（COUNT(DISTINCT session_id)，项目粒度）
-    let fixed_session_counts = [
-        ("codex", codex::query_project_session_counts(from_ms, to_ms)),
-        ("claude", claude::query_project_session_counts(from_ms, to_ms)),
-    ];
-    let registry_session_counts =
-        local_agents::project_session_counts(local_agents::all(), from_ms, to_ms);
-    for (source, counts) in fixed_session_counts
-        .into_iter()
-        .chain(registry_session_counts.into_iter())
-    {
-        match counts {
-            Ok(counts) => {
-                for (key, count) in counts {
-                    let acc = projects.entry(key).or_default();
-                    let agent = acc.by_agent.entry(source.to_string()).or_default();
-                    agent.sessions += count.max(0) as u32;
-                }
-            }
-            Err(e) => eprintln!("[projects] {source} 项目会话数查询失败（本次跳过）: {e}"),
-        }
-    }
-
-    // 展示路径（原始形态 cwd，保留大小写）
-    let fixed_display_paths = [
-        ("codex", codex::query_project_display_paths()),
-        ("claude", claude::query_project_display_paths()),
-    ];
-    let registry_display_paths = local_agents::project_display_paths(local_agents::all());
-    for (source, paths) in fixed_display_paths
-        .into_iter()
-        .chain(registry_display_paths.into_iter())
-    {
-        match paths {
-            Ok(paths) => merge_display_paths(&mut projects, paths),
-            Err(e) => eprintln!("[projects] {source} 展示路径查询失败（本次跳过）: {e}"),
-        }
-    }
+    merge_display_paths(&mut projects, paths);
 
     // zcode（列探测：无 cwd 类列时整体聚合进未知项目，sessions=0）
     accumulate_zcode(&mut projects, from_ms, to_ms, &pricing.usd);
@@ -1425,6 +1409,54 @@ pub async fn get_project_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_snapshot_preserves_layout_totals_and_history() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage(session_id, model_id, project_key, cwd, started_at,
+             input_tokens, output_tokens, cache_read_input_tokens, computed_total_tokens);
+             INSERT INTO model_usage VALUES
+             ('s','m','demo','/demo',10,1,2,3,6),
+             ('s','n','demo','/demo',11,4,5,6,15),
+             ('t','m','demo','/demo',12,7,8,9,24),
+             ('u','m','',NULL,13,1,1,1,3),
+             ('v','m','demo','/Demo',14,100,100,100,300);
+             CREATE TABLE session_meta AS SELECT DISTINCT session_id,project_key,cwd
+             FROM model_usage WHERE project_key != '';
+             ATTACH DATABASE ':memory:' AS zs;
+             CREATE TABLE zs.session_meta AS SELECT * FROM session_meta;"
+        ).unwrap();
+        for layout in [ProjectLayout::Inline, ProjectLayout::SessionMeta, ProjectLayout::Zcode] {
+            let result = project_snapshot_at(&conn, layout, 10, 14).unwrap();
+            assert_eq!(result.models.len(), 3);
+            let row = result.models.iter()
+                .find(|r| r.project_key == "demo" && r.model_id == "m").unwrap();
+            assert_eq!((row.requests, row.total_tokens, row.cache_read_tokens), (2, 30, 12));
+            assert!(result.counts.contains(&("demo".into(), 2)));
+            assert!(result.counts.contains(&(UNKNOWN_PROJECT.into(), 1)));
+            assert_eq!(result.paths, vec![("demo".to_string(), "/Demo".to_string())]);
+            let empty = project_snapshot_at(&conn, layout, 20, 30).unwrap();
+            assert!(empty.models.is_empty() && empty.counts.is_empty());
+            assert_eq!(empty.paths, result.paths);
+            assert!(conn.is_autocommit());
+        }
+    }
+
+    #[test]
+    fn project_snapshot_keeps_usage_when_optional_columns_are_missing() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage(model_id,project_key,started_at,input_tokens,
+             output_tokens,cache_read_input_tokens,computed_total_tokens);
+             INSERT INTO model_usage VALUES ('m',NULL,1,1,2,3,6);"
+        ).unwrap();
+        let result = project_snapshot_at(&conn, ProjectLayout::Inline, 0, 2).unwrap();
+        assert_eq!(result.models[0].project_key, UNKNOWN_PROJECT);
+        assert!(result.counts.is_empty() && result.paths.is_empty());
+        assert!(project_snapshot_at(&conn, ProjectLayout::Zcode, 0, 2).is_err());
+        assert!(conn.is_autocommit());
+    }
 
     #[test]
     fn project_page_matches_full_sort_with_ties_and_deep_offsets() {

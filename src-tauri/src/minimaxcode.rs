@@ -1801,121 +1801,13 @@ pub(crate) fn query_window_sessions_at(
     })
 }
 
-/// 按项目 × 模型聚合 [from_ms, to_ms) 的用量（SQL 侧 GROUP BY，不逐行加载）。
-/// project_key 为 NULL/空串（默认工作区、合成工作区或无目录）归入 unknown 哨兵键。
-pub fn query_project_model_rows(
+pub(crate) fn query_project_snapshot(
     from_ms: i64,
     to_ms: i64,
-) -> Result<Vec<crate::projects::ProjectModelRow>, String> {
+) -> Result<crate::projects::ProjectSnapshot, String> {
     import_incremental()?;
     let conn = open_minimaxcode_db()?;
-    query_project_model_rows_at(&conn, from_ms, to_ms)
-}
-
-/// `query_project_model_rows` 的纯查询内核（连接注入版，供单元测试）。
-pub(crate) fn query_project_model_rows_at(
-    conn: &Connection,
-    from_ms: i64,
-    to_ms: i64,
-) -> Result<Vec<crate::projects::ProjectModelRow>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(NULLIF(project_key, ''), ?1),
-                    model_id,
-                    COUNT(*),
-                    COALESCE(SUM(input_tokens),0),
-                    COALESCE(SUM(output_tokens),0),
-                    COALESCE(SUM(cache_read_input_tokens),0),
-                    COALESCE(SUM(computed_total_tokens),0)
-             FROM model_usage
-             WHERE started_at >= ?2 AND started_at < ?3
-             GROUP BY 1, 2",
-        )
-        .map_err(|e| format!("准备 MiniMax Code 项目聚合查询失败: {e}"))?;
-    let rows = stmt
-        .query_map(
-            rusqlite::params![crate::projects::UNKNOWN_PROJECT, from_ms, to_ms],
-            |row| {
-                Ok(crate::projects::ProjectModelRow {
-                    project_key: row.get(0)?,
-                    model_id: row.get(1)?,
-                    requests: row.get(2)?,
-                    input_tokens: row.get(3)?,
-                    output_tokens: row.get(4)?,
-                    cache_read_tokens: row.get(5)?,
-                    total_tokens: row.get(6)?,
-                })
-            },
-        )
-        .map_err(|e| format!("读取 MiniMax Code 项目聚合失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 MiniMax Code 项目聚合失败: {e}"))?;
-    Ok(rows)
-}
-
-/// 按项目统计 [from_ms, to_ms) 内的会话数（COUNT(DISTINCT session_id)）。
-pub fn query_project_session_counts(
-    from_ms: i64,
-    to_ms: i64,
-) -> Result<Vec<(String, i64)>, String> {
-    import_incremental()?;
-    let conn = open_minimaxcode_db()?;
-    query_project_session_counts_at(&conn, from_ms, to_ms)
-}
-
-/// `query_project_session_counts` 的纯查询内核（连接注入版，供单元测试）。
-pub(crate) fn query_project_session_counts_at(
-    conn: &Connection,
-    from_ms: i64,
-    to_ms: i64,
-) -> Result<Vec<(String, i64)>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(NULLIF(project_key, ''), ?1), COUNT(DISTINCT session_id)
-             FROM model_usage
-             WHERE started_at >= ?2 AND started_at < ?3
-             GROUP BY 1",
-        )
-        .map_err(|e| format!("准备 MiniMax Code 项目会话统计失败: {e}"))?;
-    let rows = stmt
-        .query_map(
-            rusqlite::params![crate::projects::UNKNOWN_PROJECT, from_ms, to_ms],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|e| format!("读取 MiniMax Code 项目会话统计失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 MiniMax Code 项目会话统计失败: {e}"))?;
-    Ok(rows)
-}
-
-/// 项目键 → 原始形态 cwd（保留大小写，取字典序最小者做代表）。
-pub fn query_project_display_paths() -> Result<Vec<(String, String)>, String> {
-    import_incremental()?;
-    let conn = open_minimaxcode_db()?;
-    query_project_display_paths_at(&conn)
-}
-
-/// `query_project_display_paths` 的纯查询内核（连接注入版，供单元测试）。
-pub(crate) fn query_project_display_paths_at(
-    conn: &Connection,
-) -> Result<Vec<(String, String)>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT project_key, MIN(cwd)
-             FROM model_usage
-             WHERE project_key IS NOT NULL AND project_key != ?1
-               AND cwd IS NOT NULL AND cwd != ''
-             GROUP BY project_key",
-        )
-        .map_err(|e| format!("准备 MiniMax Code 项目路径查询失败: {e}"))?;
-    let rows = stmt
-        .query_map(rusqlite::params![crate::projects::UNKNOWN_PROJECT], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .map_err(|e| format!("读取 MiniMax Code 项目路径失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 MiniMax Code 项目路径失败: {e}"))?;
-    Ok(rows)
+    crate::projects::project_snapshot_at(&conn, crate::projects::ProjectLayout::Inline, from_ms, to_ms)
 }
 
 /// 分页查询指定项目的会话明细（按会话最后活跃时间降序）。
@@ -3151,15 +3043,17 @@ mod tests {
             && r.avg_tps > 0.0));
 
         // 项目维度：ses_a 是合成工作区（无项目），ses_b 是真实目录 → unknown + 1 个键
-        let projects = query_project_model_rows_at(&derived, 0, i64::MAX).expect("项目聚合失败");
+        let snapshot = crate::projects::project_snapshot_at(
+            &derived, crate::projects::ProjectLayout::Inline, 0, i64::MAX,
+        ).expect("项目聚合失败");
+        let projects = snapshot.models;
         let keys: Vec<&str> = projects.iter().map(|p| p.project_key.as_str()).collect();
         assert!(keys.contains(&crate::projects::UNKNOWN_PROJECT));
         let other = crate::projects::normalize_cwd("C:/work/other").unwrap();
         assert!(keys.contains(&other.as_str()));
-        let counts =
-            query_project_session_counts_at(&derived, 0, i64::MAX).expect("项目会话数失败");
+        let counts = snapshot.counts;
         assert_eq!(counts.iter().map(|(_, n)| *n).sum::<i64>(), 2);
-        let display = query_project_display_paths_at(&derived).expect("项目路径失败");
+        let display = snapshot.paths;
         assert_eq!(display.len(), 1);
         let (total, session_rows) =
             query_project_sessions_at(&derived, &other, 0, i64::MAX, 0, 10)
@@ -3284,15 +3178,12 @@ mod tests {
         let window = query_window_sessions_at(&empty, 0, 10).expect("空库会话窗口失败");
         assert_eq!(window.total_active, 0);
         assert!(window.sessions.is_empty());
-        assert!(query_project_model_rows_at(&empty, 0, i64::MAX)
-            .expect("空库项目聚合失败")
-            .is_empty());
-        assert!(query_project_session_counts_at(&empty, 0, i64::MAX)
-            .expect("空库项目会话统计失败")
-            .is_empty());
-        assert!(query_project_display_paths_at(&empty)
-            .expect("空库项目路径失败")
-            .is_empty());
+        let snapshot = crate::projects::project_snapshot_at(
+            &empty, crate::projects::ProjectLayout::Inline, 0, i64::MAX,
+        ).expect("空库项目查询失败");
+        assert!(snapshot.models.is_empty());
+        assert!(snapshot.counts.is_empty());
+        assert!(snapshot.paths.is_empty());
         let (total, sessions) = query_project_sessions_at(
             &empty,
             crate::projects::UNKNOWN_PROJECT,

@@ -2477,95 +2477,13 @@ pub fn query_period_buckets(
 
 // ===== 项目/会话维度查询（项目浏览器用，cwd 归一化见 projects.rs）=====
 
-/// 按项目 × 模型聚合 [from_ms, to_ms) 的用量（SQL 侧 GROUP BY，不逐行加载）。
-/// project_key 为 NULL/空串（未回填或无 cwd）归入 unknown 哨兵键。
-pub fn query_project_model_rows(
+pub(crate) fn query_project_snapshot(
     from_ms: i64,
     to_ms: i64,
-) -> Result<Vec<crate::projects::ProjectModelRow>, String> {
+) -> Result<crate::projects::ProjectSnapshot, String> {
     import_incremental()?;
     let conn = open_claude_db()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(NULLIF(project_key, ''), ?1),
-                    model_id,
-                    COUNT(*),
-                    COALESCE(SUM(input_tokens),0),
-                    COALESCE(SUM(output_tokens),0),
-                    COALESCE(SUM(cache_read_input_tokens),0),
-                    COALESCE(SUM(computed_total_tokens),0)
-             FROM model_usage
-             WHERE started_at >= ?2 AND started_at < ?3
-             GROUP BY 1, 2",
-        )
-        .map_err(|e| format!("准备 Claude 项目聚合查询失败: {e}"))?;
-    let rows = stmt
-        .query_map(
-            rusqlite::params![crate::projects::UNKNOWN_PROJECT, from_ms, to_ms],
-            |row| {
-                Ok(crate::projects::ProjectModelRow {
-                    project_key: row.get(0)?,
-                    model_id: row.get(1)?,
-                    requests: row.get(2)?,
-                    input_tokens: row.get(3)?,
-                    output_tokens: row.get(4)?,
-                    cache_read_tokens: row.get(5)?,
-                    total_tokens: row.get(6)?,
-                })
-            },
-        )
-        .map_err(|e| format!("读取 Claude 项目聚合失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 Claude 项目聚合失败: {e}"))?;
-    Ok(rows)
-}
-
-/// 按项目统计 [from_ms, to_ms) 内的会话数（COUNT(DISTINCT session_id)）。
-pub fn query_project_session_counts(
-    from_ms: i64,
-    to_ms: i64,
-) -> Result<Vec<(String, i64)>, String> {
-    import_incremental()?;
-    let conn = open_claude_db()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT COALESCE(NULLIF(project_key, ''), ?1), COUNT(DISTINCT session_id)
-             FROM model_usage
-             WHERE started_at >= ?2 AND started_at < ?3
-             GROUP BY 1",
-        )
-        .map_err(|e| format!("准备 Claude 项目会话统计失败: {e}"))?;
-    let rows = stmt
-        .query_map(
-            rusqlite::params![crate::projects::UNKNOWN_PROJECT, from_ms, to_ms],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|e| format!("读取 Claude 项目会话统计失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 Claude 项目会话统计失败: {e}"))?;
-    Ok(rows)
-}
-
-/// 项目键 → 原始形态 cwd（保留大小写，取字典序最小者做代表）。
-pub fn query_project_display_paths() -> Result<Vec<(String, String)>, String> {
-    let conn = open_claude_db()?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT project_key, MIN(cwd)
-             FROM model_usage
-             WHERE project_key IS NOT NULL AND project_key != ?1
-               AND cwd IS NOT NULL AND cwd != ''
-             GROUP BY project_key",
-        )
-        .map_err(|e| format!("准备 Claude 项目路径查询失败: {e}"))?;
-    let rows = stmt
-        .query_map(rusqlite::params![crate::projects::UNKNOWN_PROJECT], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .map_err(|e| format!("读取 Claude 项目路径失败: {e}"))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("读取 Claude 项目路径失败: {e}"))?;
-    Ok(rows)
+    crate::projects::project_snapshot_at(&conn, crate::projects::ProjectLayout::Inline, from_ms, to_ms)
 }
 
 /// 分页查询指定项目的会话明细（按会话最后活跃时间降序）。

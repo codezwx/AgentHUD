@@ -480,7 +480,9 @@ mod tests {
         assert_eq!(trend[0].total_tokens, 260);
         assert_eq!(trend[0].by_model[0].provider_id, "google");
         assert_eq!(stats_at(&db, 0, at).unwrap().overall.requests, 0);
-        let projects = crate::opencode::query_project_model_rows_at(&db, 0, i64::MAX).unwrap();
+        let projects = crate::projects::project_snapshot_at(
+            &db, crate::projects::ProjectLayout::Inline, 0, i64::MAX,
+        ).unwrap().models;
         assert_eq!(projects[0].total_tokens, 260);
         let prices = std::collections::BTreeMap::from([(
             "gemini-2.5-pro".into(),

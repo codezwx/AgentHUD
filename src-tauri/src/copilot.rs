@@ -488,7 +488,9 @@ mod tests {
         let sessions = crate::opencode::query_window_sessions_at(&db, 0, 20).unwrap();
         assert_eq!(sessions.total_active, 1);
         assert_eq!(sessions.sessions[0].session_id, "owner");
-        let projects = crate::opencode::query_project_model_rows_at(&db, 0, i64::MAX).unwrap();
+        let projects = crate::projects::project_snapshot_at(
+            &db, crate::projects::ProjectLayout::Inline, 0, i64::MAX,
+        ).unwrap().models;
         assert!(projects
             .iter()
             .any(|p| p.project_key == "/example/project" && p.total_tokens == 115));

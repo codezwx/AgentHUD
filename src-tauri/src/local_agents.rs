@@ -6,7 +6,7 @@
 //! `~/.agenthud/<agent>.sqlite` → 主面板 / 悬浮窗 / 项目页 / 对比页 / 价格页从这里取数。
 //! 每条这样的链路过去要在这十来个集成面里各改一处：
 //!
-//! - `projects.rs`：来源白名单、默认来源列表、4 个项目维度查询的分发、回填；
+//! - `projects.rs`：来源白名单、默认来源列表、项目列表与会话明细分发、回填；
 //! - `session_hud.rs`：agent 组标识常量、固定序、分组列表、今日 stats、速度口径分支；
 //! - `lib.rs`：`list_models`（价格页清单）、`collect_relevant_models`（价格检查主体）、
 //!   `get_compare_tokens_for_agent`（对比页分发）、`pending_upload_count`（待上传计数）、
@@ -47,7 +47,7 @@
 //! `kimi` / `dsh` 那样按 `Generation` 展示，见其模块头说明）。
 
 use crate::db;
-use crate::projects::{ProjectModelRow, ProjectSessionModelRow};
+use crate::projects::{ProjectSessionModelRow, ProjectSnapshot};
 use crate::session_hud::{AgentWindowSessions, HudModelSpeed};
 use crate::sync::SyncConfig;
 use crate::token_speed::SpeedQuality;
@@ -67,7 +67,7 @@ pub const MINIMAXCODE: &str = "minimaxcode";
 /// 方法一律**转发**到各 agent 模块的既有公开函数——本 trait 只负责「找到实现」，
 /// 不负责改口径，故各模块的函数签名与行为完全不变（不牵动同步与前端）。
 ///
-/// 默认实现只给「对个别来源确实无意义」的方法：项目维度四查询（没有项目维度的
+/// 默认实现只给「对个别来源确实无意义」的方法：项目列表与会话明细（没有项目维度的
 /// 来源不必写样板）、`sync_cursor` / `pending_rows`（没有上传通道的来源）、
 /// `speed_quality`（默认请求平均口径）、`backfill_dimensions`（无需存量回填）。
 // 四个方法（has_local_data / query_trend / query_since / query_revised_since）
@@ -216,29 +216,9 @@ pub trait LocalAgentSource: Sync {
 
     // ===== 项目维度（没有项目维度的来源用默认空实现，不必写样板）=====
 
-    /// 按项目 × 模型聚合 [from_ms, to_ms) 的用量。
-    fn query_project_model_rows(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<ProjectModelRow>, String> {
-        let _ = (from_ms, to_ms);
-        Ok(Vec::new())
-    }
-
-    /// 按项目统计 [from_ms, to_ms) 内的会话数。
-    fn query_project_session_counts(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<(String, i64)>, String> {
-        let _ = (from_ms, to_ms);
-        Ok(Vec::new())
-    }
-
-    /// 项目键 → 原始形态 cwd（保留大小写）。
-    fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-        Ok(Vec::new())
+    /// 项目列表的模型用量、独立会话计数和展示路径来自同一份读取结果。
+    fn query_project_snapshot(&self, _from_ms: i64, _to_ms: i64) -> Result<ProjectSnapshot, String> {
+        Ok(ProjectSnapshot::default())
     }
 
     /// 指定项目的会话明细分页。
@@ -368,24 +348,8 @@ impl LocalAgentSource for KimiSource {
         crate::kimi::query_window_model_speeds(window_start_ms, limit)
     }
 
-    fn query_project_model_rows(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<ProjectModelRow>, String> {
-        crate::kimi::query_project_model_rows(from_ms, to_ms)
-    }
-
-    fn query_project_session_counts(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<(String, i64)>, String> {
-        crate::kimi::query_project_session_counts(from_ms, to_ms)
-    }
-
-    fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-        crate::kimi::query_project_display_paths()
+    fn query_project_snapshot(&self, from_ms: i64, to_ms: i64) -> Result<ProjectSnapshot, String> {
+        crate::kimi::query_project_snapshot(from_ms, to_ms)
     }
 
     fn query_project_sessions(
@@ -502,24 +466,8 @@ impl LocalAgentSource for DshSource {
         crate::dsh::query_window_model_speeds(window_start_ms, limit)
     }
 
-    fn query_project_model_rows(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<ProjectModelRow>, String> {
-        crate::dsh::query_project_model_rows(from_ms, to_ms)
-    }
-
-    fn query_project_session_counts(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<(String, i64)>, String> {
-        crate::dsh::query_project_session_counts(from_ms, to_ms)
-    }
-
-    fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-        crate::dsh::query_project_display_paths()
+    fn query_project_snapshot(&self, from_ms: i64, to_ms: i64) -> Result<ProjectSnapshot, String> {
+        crate::dsh::query_project_snapshot(from_ms, to_ms)
     }
 
     fn query_project_sessions(
@@ -627,24 +575,8 @@ impl LocalAgentSource for OpencodeSource {
         crate::opencode::query_window_model_speeds(window_start_ms, limit)
     }
 
-    fn query_project_model_rows(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<ProjectModelRow>, String> {
-        crate::opencode::query_project_model_rows(from_ms, to_ms)
-    }
-
-    fn query_project_session_counts(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<(String, i64)>, String> {
-        crate::opencode::query_project_session_counts(from_ms, to_ms)
-    }
-
-    fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-        crate::opencode::query_project_display_paths()
+    fn query_project_snapshot(&self, from_ms: i64, to_ms: i64) -> Result<ProjectSnapshot, String> {
+        crate::opencode::query_project_snapshot(from_ms, to_ms)
     }
 
     fn query_project_sessions(
@@ -753,24 +685,8 @@ impl LocalAgentSource for MinimaxcodeSource {
         crate::minimaxcode::query_window_model_speeds(window_start_ms, limit)
     }
 
-    fn query_project_model_rows(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<ProjectModelRow>, String> {
-        crate::minimaxcode::query_project_model_rows(from_ms, to_ms)
-    }
-
-    fn query_project_session_counts(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<(String, i64)>, String> {
-        crate::minimaxcode::query_project_session_counts(from_ms, to_ms)
-    }
-
-    fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-        crate::minimaxcode::query_project_display_paths()
+    fn query_project_snapshot(&self, from_ms: i64, to_ms: i64) -> Result<ProjectSnapshot, String> {
+        crate::minimaxcode::query_project_snapshot(from_ms, to_ms)
     }
 
     fn query_project_sessions(
@@ -867,39 +783,13 @@ pub(crate) fn window_model_speeds(
         .collect()
 }
 
-/// 遍历：各来源的项目 × 模型聚合行。失败项**保留 Err 返回**，由调用方按各自
-/// 既有口径打印日志后跳过（日志前缀在 projects.rs，不搬到这里）。
-pub(crate) fn project_model_rows(
-    sources: &[&'static dyn LocalAgentSource],
+/// 逐个读取，调用方消费完上一个来源后再打开下一个来源。
+pub(crate) fn project_snapshots<'a>(
+    sources: &'a [&'static dyn LocalAgentSource],
     from_ms: i64,
     to_ms: i64,
-) -> Vec<(&'static str, Result<Vec<ProjectModelRow>, String>)> {
-    sources
-        .iter()
-        .map(|s| (s.source(), s.query_project_model_rows(from_ms, to_ms)))
-        .collect()
-}
-
-/// 遍历：各来源的项目会话数（失败项保留 Err，同上）。
-pub(crate) fn project_session_counts(
-    sources: &[&'static dyn LocalAgentSource],
-    from_ms: i64,
-    to_ms: i64,
-) -> Vec<(&'static str, Result<Vec<(String, i64)>, String>)> {
-    sources
-        .iter()
-        .map(|s| (s.source(), s.query_project_session_counts(from_ms, to_ms)))
-        .collect()
-}
-
-/// 遍历：各来源的项目展示路径（失败项保留 Err，同上）。
-pub(crate) fn project_display_paths(
-    sources: &[&'static dyn LocalAgentSource],
-) -> Vec<(&'static str, Result<Vec<(String, String)>, String>)> {
-    sources
-        .iter()
-        .map(|s| (s.source(), s.query_project_display_paths()))
-        .collect()
+) -> impl ExactSizeIterator<Item = (&'static str, Result<ProjectSnapshot, String>)> + 'a {
+    sources.iter().map(move |s| (s.source(), s.query_project_snapshot(from_ms, to_ms)))
 }
 
 /// 单来源分发：指定项目的会话明细。`None` = 该来源名不在给定集合里
@@ -1063,32 +953,20 @@ mod tests {
             }])
         }
 
-        fn query_project_model_rows(
-            &self,
-            _from_ms: i64,
-            _to_ms: i64,
-        ) -> Result<Vec<ProjectModelRow>, String> {
-            Ok(vec![ProjectModelRow {
-                project_key: FAKE_PROJECT.into(),
-                model_id: FAKE_MODEL.into(),
-                requests: 3,
-                input_tokens: 30,
-                output_tokens: 7,
-                cache_read_tokens: 0,
-                total_tokens: 37,
-            }])
-        }
-
-        fn query_project_session_counts(
-            &self,
-            _from_ms: i64,
-            _to_ms: i64,
-        ) -> Result<Vec<(String, i64)>, String> {
-            Ok(vec![(FAKE_PROJECT.into(), 7)])
-        }
-
-        fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-            Ok(vec![(FAKE_PROJECT.into(), "C:/fake".into())])
+        fn query_project_snapshot(&self, _: i64, _: i64) -> Result<ProjectSnapshot, String> {
+            Ok(ProjectSnapshot {
+                models: vec![crate::projects::ProjectModelRow {
+                    project_key: FAKE_PROJECT.into(),
+                    model_id: FAKE_MODEL.into(),
+                    requests: 3,
+                    input_tokens: 30,
+                    output_tokens: 7,
+                    cache_read_tokens: 0,
+                    total_tokens: 37,
+                }],
+                counts: vec![(FAKE_PROJECT.into(), 7)],
+                paths: vec![(FAKE_PROJECT.into(), "C:/fake".into())],
+            })
         }
 
         fn query_project_sessions(
@@ -1297,37 +1175,23 @@ mod tests {
     }
 
     /// 「注册表加一行」的等价验证：把假来源放进同一个遍历辅助函数（生产调用
-    /// 方传 `all()`），四个项目维度查询与对比页分发都必须路由到它。
+    /// 方传 `all()`），项目列表及会话查询与对比页分发都必须路由到它。
     #[test]
-    fn 注册表_四个项目查询与对比分发路由到新来源() {
+    fn 注册表_项目查询与对比分发路由到新来源() {
         let sources: &[&'static dyn LocalAgentSource] = &[&FAKE];
 
-        // 1) 项目 × 模型聚合
-        let rows = project_model_rows(sources, 0, 100);
-        assert_eq!(rows.len(), 1, "每个注册来源产出一项");
-        assert_eq!(rows[0].0, "fake-agent", "结果带来源名（日志/归属用）");
-        let rows = rows[0].1.as_ref().expect("假来源不该失败");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].project_key, FAKE_PROJECT);
-        assert_eq!(rows[0].model_id, FAKE_MODEL);
+        let mut snapshots = project_snapshots(sources, 0, 100);
+        assert_eq!(snapshots.len(), 1);
+        let (name, snapshot) = snapshots.next().unwrap();
+        assert_eq!(name, "fake-agent");
+        let snapshot = snapshot.unwrap();
+        assert_eq!(snapshot.models.len(), 1);
+        assert_eq!(snapshot.models[0].project_key, FAKE_PROJECT);
+        assert_eq!(snapshot.models[0].model_id, FAKE_MODEL);
+        assert_eq!(snapshot.counts, vec![(FAKE_PROJECT.to_string(), 7)]);
+        assert_eq!(snapshot.paths, vec![(FAKE_PROJECT.to_string(), "C:/fake".to_string())]);
 
-        // 2) 项目会话数
-        let counts = project_session_counts(sources, 0, 100);
-        assert_eq!(counts[0].0, "fake-agent");
-        assert_eq!(
-            counts[0].1.as_ref().unwrap(),
-            &vec![(FAKE_PROJECT.to_string(), 7)]
-        );
-
-        // 3) 项目展示路径
-        let paths = project_display_paths(sources);
-        assert_eq!(paths[0].0, "fake-agent");
-        assert_eq!(
-            paths[0].1.as_ref().unwrap(),
-            &vec![(FAKE_PROJECT.to_string(), "C:/fake".to_string())]
-        );
-
-        // 4) 项目会话明细（单来源分发，入参 project_key 原样透传）
+        // 项目会话明细（单来源分发，入参 project_key 原样透传）
         let page = project_sessions(sources, "fake-agent", FAKE_PROJECT, 0, 100, 0, 20)
             .expect("注册来源必须能分发");
         let (total, items) = page.expect("假来源不该失败");
@@ -1389,7 +1253,7 @@ mod tests {
         let fake_only: &[&'static dyn LocalAgentSource] = &[&FAKE];
         assert!(find_in(fake_only, DSH).is_none());
         assert!(find_in(fake_only, "fake-agent").is_some());
-        assert_eq!(project_model_rows(fake_only, 0, 1).len(), 1);
-        assert_eq!(project_model_rows(all(), 0, 1).len(), all().len());
+        assert_eq!(project_snapshots(fake_only, 0, 1).len(), 1);
+        assert_eq!(project_snapshots(all(), 0, 1).len(), all().len());
     }
 }

@@ -193,23 +193,14 @@ impl LocalAgentSource for SessionSource {
     ) -> Result<crate::session_hud::AgentWindowSessions, String> {
         crate::opencode::query_window_sessions_at(&(self.open)()?, start, limit)
     }
-    fn query_project_model_rows(
+    fn query_project_snapshot(
         &self,
         from: i64,
         to: i64,
-    ) -> Result<Vec<projects::ProjectModelRow>, String> {
-        crate::opencode::query_project_model_rows_at(&(self.open)()?, from, to)
+    ) -> Result<projects::ProjectSnapshot, String> {
+        projects::project_snapshot_at(&(self.open)()?, projects::ProjectLayout::Inline, from, to)
     }
-    fn query_project_session_counts(
-        &self,
-        from: i64,
-        to: i64,
-    ) -> Result<Vec<(String, i64)>, String> {
-        crate::opencode::query_project_session_counts_at(&(self.open)()?, from, to)
-    }
-    fn query_project_display_paths(&self) -> Result<Vec<(String, String)>, String> {
-        crate::opencode::query_project_display_paths_at(&(self.open)()?)
-    }
+
     fn query_project_sessions(
         &self,
         key: &str,
