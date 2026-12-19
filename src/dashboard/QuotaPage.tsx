@@ -124,16 +124,16 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
   const data = state.data;
   const series = data?.series ?? [];
   const cursorLoginPeriod = data?.displayedPeriods.cursor ?? null;
-  const summary = summarizeCockpit(series, nowMs, {
-    cursorLoginPeriod,
-    weeklyPairing,
-  });
+  const summary = useMemo(
+    () => summarizeCockpit(series, nowMs, { cursorLoginPeriod, weeklyPairing }),
+    [series, nowMs, cursorLoginPeriod, weeklyPairing]
+  );
   const pairingChoices = summary.weeklyPairing.choices;
   const activeWeeklyPairing = summary.weeklyPairing.active;
   useEffect(() => {
-    if (!data || !weeklyPairing || activeWeeklyPairing) return;
+    if (state.loading || !data || !weeklyPairing || activeWeeklyPairing) return;
     setWeeklyPairing(null);
-  }, [data, weeklyPairing, activeWeeklyPairing]);
+  }, [state.loading, data, weeklyPairing, activeWeeklyPairing]);
   // 仪表阵列与趋势下拉共用「最紧的在前」顺序：默认聚焦最需要处理的系列
   const orderedSeries = useMemo(
     () => sortSeriesByRisk(series, nowMs),
@@ -396,7 +396,7 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
               </div>
 
               {/* 无历史数据的来源：紧凑胶囊行（不逐源渲染空卡片） */}
-              {emptySources.length > 0 && (
+              {!state.loading && emptySources.length > 0 && (
                 <div className="db-qc-empty-sources">
                   <span className="db-qc-empty-sources__label">
                     {t("dashboard.quota.sourcesEmptyLabel")}

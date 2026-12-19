@@ -244,7 +244,7 @@ export interface QuotaSample {
 }
 
 /** 升序样本中第一个严格晚于 ts 的位置，同毫秒取末条。 */
-export function quotaUpperBound(points: QuotaSample[], ts: number): number {
+export function quotaUpperBound(points: readonly { ts: number }[], ts: number): number {
   let low = 0;
   let high = points.length;
   while (low < high) {

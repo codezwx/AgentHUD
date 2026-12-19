@@ -956,22 +956,21 @@ export interface RemainingPoint {
 /** 某系列某窗口的 90 天剩余曲线数据 */
 export function remainingPointsOf(
   series: CockpitSeries,
-  windowKey: string
+  windowKey: string,
+  limit?: number
 ): RemainingPoint[] {
   const win = series.windows.find((w) => w.key === windowKey);
   if (!win) return [];
-  return win.samples.map((s) => ({ ts: s.ts, remaining: 100 - s.usedPct }));
+  const samples = limit == null ? win.samples : decimateRemainingPoints(win.samples, limit);
+  return samples.map((s) => ({ ts: s.ts, remaining: 100 - s.usedPct }));
 }
 
 /** 绘图用降采样：等间隔保留 limit 个点（含真实首尾），避免 90 天全量
  *  采样生成超长 SVG path（仪表卡迷你曲线 / 趋势折线共用）。
  *  只影响绘制密度，统计数字仍由调用方用原序列计算。 */
-export function decimateRemainingPoints(
-  points: RemainingPoint[],
-  limit: number
-): RemainingPoint[] {
+export function decimateRemainingPoints<T>(points: T[], limit: number): T[] {
   if (limit < 2 || points.length <= limit) return points;
-  const out: RemainingPoint[] = [];
+  const out: T[] = [];
   const step = (points.length - 1) / (limit - 1);
   for (let index = 0; index < limit; index += 1) {
     out.push(points[Math.round(index * step)]);

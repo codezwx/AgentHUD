@@ -31,7 +31,6 @@ import {
 import {
   currentGrokMonthlyOf,
   currentRowsInOrderOf,
-  decimateRemainingPoints,
   latestSampleAtOf,
   primaryWindowOf,
   remainingPointsOf,
@@ -115,16 +114,11 @@ export function InstrumentCard({
   const resetDisplay = useResetDisplay();
   // 曲线数据按 series 身份缓存：页面每 30s 只更新 nowMs，不该为此重新映射
   // 整个 90 天采样序列（可能上万点 × 每张卡）
-  const primaryPoints = useMemo(
-    () => remainingPointsOf(series, primaryKey),
+  const sparkPoints = useMemo(
+    () => remainingPointsOf(series, primaryKey, 96),
     [series, primaryKey]
   );
-  // 迷你曲线最多画 96 个点：避免 90 天全量采样撑大 SVG
-  const sparkPoints = useMemo(
-    () => decimateRemainingPoints(primaryPoints, 96),
-    [primaryPoints]
-  );
-  const primaryLatest = primaryPoints[primaryPoints.length - 1]?.remaining ?? worst;
+  const primaryLatest = sparkPoints[sparkPoints.length - 1]?.remaining ?? worst;
   const latestAt = latestSampleAtOf(series);
   // 超过 24h 未采样的卡在页头元信息里转琥珀色并标注「数据较旧」：
   // 仪表读数仍然照常展示，但用户不该把陈旧读数当成实时状态

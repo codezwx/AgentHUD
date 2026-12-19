@@ -239,7 +239,7 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
   }, [scope]);
 
   /** 纯本地读取：三路历史 + 账号列表并行，各路独立容错 */
-  const loadLocal = useCallback(async () => {
+  const loadLocal = useCallback(async (preview = false) => {
     const reqId = ++loadReqId.current;
     const isCurrent = () => reqId === loadReqId.current;
     setRefreshing(false);
@@ -248,28 +248,72 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
     setCodexAnalysis(null);
     setCodexAnalysisStatus(!scope.cli.includes("codex") ? "hidden" : "loading");
 
-    const [zaiRes, agentRes, providerRes, accountsRes] = await Promise.allSettled([
-      scope.zai ? getQuotaHistory(true, fromMs) : [],
-      scope.cli.length ? getAgentQuotaHistory(fromMs, nowMs + 1) : [],
-      scope.providers.length ? getProviderQuotaHistory(fromMs, nowMs + 1) : [],
-      scope.zai ? listAccounts() : null,
-    ]);
-    if (!isCurrent()) return;
-
-    const zai = zaiRes.status === "fulfilled" ? zaiRes.value : [];
-    const agent = agentRes.status === "fulfilled"
-      ? agentRes.value.filter(row => scope.cli.includes(row.source)) : [];
-    const provider = providerRes.status === "fulfilled"
-      ? providerRes.value.filter(row => scope.providers.includes(row.source as QuotaCockpitSource)) : [];
-    const accounts = accountsRes.status === "fulfilled" ? accountsRes.value : null;
-    // History is ordered oldest first. Use the latest sample as the plan guard.
-    codexReading.current = undefined;
+    // 三路独立聚合，同一批历史只构建一次。Z.ai 必须等账号归属核对完毕。
+    let zaiSeries: CockpitSeries[] = [];
+    let cliSeries: CockpitSeries[] = [];
+    let providerSeries: CockpitSeries[] = [];
+    const providerSources = new Set<QuotaCockpitSource>();
     const displayedPeriods: QuotaCockpitRaw["displayedPeriods"] = {};
-    for (const row of agent) {
-      if (row.source === "codex") codexReading.current = row;
-      if (row.login_period) displayedPeriods[row.source] = row.login_period;
-    }
-    loadCodex(reqId);
+    const publish = () => {
+      const series = [...zaiSeries, ...cliSeries, ...providerSeries];
+      const sourcesWithData = new Set(series.map(item => item.source));
+      historySourcesRef.current = new Set([...sourcesWithData, ...providerSources]);
+      setData({ series, sourcesWithData, displayedPeriods: { ...displayedPeriods } });
+    };
+    // 首次加载合并短时间内完成的查询，后台重读保留现有完整视图。
+    let timer: number | undefined;
+    const ready = (rows: CockpitSeries[]) => {
+      if (!preview || !rows.length || timer !== undefined) return;
+      timer = window.setTimeout(() => {
+        if (isCurrent()) publish();
+      }, 60);
+    };
+    const readZai = async () => {
+      if (!scope.zai) return;
+      const [zai, accounts] = await Promise.all([
+        getQuotaHistory(true, fromMs), listAccounts().catch(() => null),
+      ]);
+      if (!isCurrent()) return;
+      zaiSeries = buildCockpitSeries({
+        zai, agent: [], provider: [],
+        accounts: accounts?.accounts ?? null,
+        currentFingerprint: accounts?.current?.fingerprint ?? null,
+      });
+      ready(zaiSeries);
+    };
+    const readCli = async () => {
+      const source = scope.cli.length === 1 ? scope.cli[0] as AgentQuotaSnapshot["source"] : undefined;
+      const rows = scope.cli.length
+        ? await getAgentQuotaHistory(fromMs, nowMs + 1, "all", source) : [];
+      if (!isCurrent()) return;
+      const agent = rows.filter(row => scope.cli.includes(row.source));
+      for (const row of agent) {
+        if (row.source === "codex") codexReading.current = row;
+        if (row.login_period) displayedPeriods[row.source] = row.login_period;
+      }
+      loadCodex(reqId);
+      cliSeries = buildCockpitSeries({ agent, zai: [], provider: [], accounts: null });
+      ready(cliSeries);
+    };
+    const readProviders = async () => {
+      if (!scope.providers.length) return;
+      const rows = await getProviderQuotaHistory(fromMs, nowMs + 1);
+      if (!isCurrent()) return;
+      const provider = rows.filter(row => scope.providers.includes(row.source as QuotaCockpitSource));
+      // 即使最近一次采样失败，手动刷新仍须核对该来源。
+      for (const row of provider) providerSources.add(row.source as QuotaCockpitSource);
+      providerSeries = localizeCockpitSeries(
+        buildCockpitSeries({ provider, zai: [], agent: [], accounts: null }), t
+      );
+      ready(providerSeries);
+    };
+    codexReading.current = undefined;
+    const [zaiRes, agentRes, providerRes] = await Promise.allSettled([
+      readZai(), readCli(), readProviders(),
+    ]);
+    window.clearTimeout(timer);
+    if (!isCurrent()) return;
+    if (agentRes.status === "rejected") setCodexAnalysisStatus("error");
     // Skipped channels cannot hide a failure of the only enabled channel.
     const channels = [
       { active: scope.zai, result: zaiRes, name: t("dashboard.quota.channelZai") },
@@ -288,21 +332,7 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
     }
     setError(null);
 
-    const series = localizeCockpitSeries(
-      buildCockpitSeries({
-        zai, agent, provider,
-        accounts: accounts?.accounts ?? null,
-        currentFingerprint: accounts?.current?.fingerprint ?? null,
-      }),
-      t
-    );
-    const sourcesWithData = new Set<QuotaCockpitSource>(series.map((s) => s.source));
-    // A failed last sample hides the gauge, but must not prevent the next retry.
-    historySourcesRef.current = new Set(sourcesWithData);
-    for (const row of provider) {
-      historySourcesRef.current.add(row.source as QuotaCockpitSource);
-    }
-    setData({ series, sourcesWithData, displayedPeriods });
+    publish();
     setLoading(false);
   }, [scope, t, loadCodex]);
 
@@ -350,29 +380,28 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
         run: () => queryProvider("gemini", hadReading("gemini")),
       });
     }
-    const { targets, failed } = await providerRefreshTargets(scope, historySourcesRef.current);
-    if (reqId !== loadReqId.current) return;
-    failures.push(...failed.map(sourceLabelOf));
-    for (const { source, expected } of targets) {
-      tasks.push({
-        name: sourceLabelOf(source),
-        run: () => queryProvider(source, expected),
+    // CLI 与 Z.ai 不依赖凭证探测，直接并行启动。凭证型来源仍须先核对权限。
+    const runTask = async ({ name, run }: typeof tasks[number]) => {
+      try {
+        if (!await run()) failures.push(name);
+      } catch {
+        failures.push(name);
+      }
+    };
+    const providers = providerRefreshTargets(scope, historySourcesRef.current)
+      .then(async ({ targets, failed }) => {
+        if (reqId !== loadReqId.current) return;
+        failures.push(...failed.map(sourceLabelOf));
+        await Promise.all(targets.map(({ source, expected }) => runTask({
+          name: sourceLabelOf(source),
+          run: () => queryProvider(source, expected),
+        })));
       });
-    }
-
-    await Promise.all(
-      tasks.map(async ({ name, run }) => {
-        try {
-          if (!await run()) failures.push(name);
-        } catch {
-          failures.push(name); // 单源失败不阻塞其他源
-        }
-      })
-    );
+    await Promise.all([providers, ...tasks.map(runTask)]);
     if (reqId !== loadReqId.current) return;
     setRefreshFailures(failures.length > 0 ? failures : null);
     // 历史表已被 live 查询自然更新：重读本地（loadReqId 再 +1，本轮作废）
-    await loadLocal();
+    await loadLocal(true);
   }, [loadLocal, scope]);
 
   // A live reading is held back until late request settlements can arrive.
@@ -395,7 +424,7 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
     setLoading(true);
     setRefreshFailures(null);
     setPartialFailures(null);
-    void loadLocal();
+    void loadLocal(true);
   }, [loadLocal]);
 
   useLayoutEffect(() => {

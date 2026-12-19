@@ -3266,6 +3266,13 @@ try {
   assert.deepEqual(cockpit.map((s) => s.windows.map((w) => w.key)), [["codex_30d"], ["cursor_total"]]);
   const timelines = compare.buildQuotaTimelines([], mixed, ["codex", "cursor"], null);
   assert.deepEqual(timelines.map((s) => s.samples.map((v) => v.usedPct)), [[0, 15], [20, 25]]);
+  const denseSeries = { windows: [{ key: "weekly", samples: Array.from({ length: 5000 },
+    (_, ts) => ({ ts, usedPct: ts % 100 })) }] };
+  const fullPoints = model.remainingPointsOf(denseSeries, "weekly");
+  const spark = model.remainingPointsOf(denseSeries, "weekly", 96);
+  assert.deepEqual(spark, model.decimateRemainingPoints(fullPoints, 96));
+  assert.deepEqual(spark.at(-1), fullPoints.at(-1));
+  assert.equal(fullPoints[compare.quotaUpperBound(fullPoints, 77.5) - 1].remaining, 23);
   const samples = [10, 20, 20, 30].map(ts => ({ ts }));
   assert.equal(compare.quotaUpperBound([], 0), 0);
   assert.deepEqual([9, 10, 19, 20, 30, 31].map(ts => compare.quotaUpperBound(samples, ts)),

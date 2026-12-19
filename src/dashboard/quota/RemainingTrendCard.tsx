@@ -12,11 +12,11 @@
  * 悬停取值为「阶梯语义」——显示该时刻之前最近一次采样值（额度是采样量，
  * 两点之间沿用上一次读数才是真实含义，不做线性插值），与对比页一致。
  */
-import { useId, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { quotaPercentText, formatResetStamp } from "../../format";
 import { useI18n } from "../../i18n";
 import { Skeleton } from "../primitives";
-import { dateLabel } from "../compare/model";
+import { dateLabel, quotaUpperBound } from "../compare/model";
 import { decimateRemainingPoints, type RemainingPoint } from "./model";
 
 // 画布常量：viewBox 固定尺寸，实际显示宽度由 CSS 撑满卡片（与对比页同款）
@@ -33,6 +33,9 @@ const GRID_PCTS = [0, 25, 50, 75, 100];
 const DOT_LIMIT = 60;
 /** 折线绘制点数上限：90 天全量采样可能上万点，等间隔抽稀后路径仍保留形态 */
 const DRAW_LIMIT = 800;
+
+const yOf = (pct: number) =>
+  PAD_T + (1 - Math.min(Math.max(pct, 0), 100) / 100) * PLOT_H;
 
 export function RemainingTrendCard({
   points,
@@ -69,20 +72,29 @@ export function RemainingTrendCard({
     return new Date(fromMs).toDateString() === new Date(toMs).toDateString()
       ? time : `${dateLabel(ts)} ${time}`;
   };
-  const xOf = (ts: number) => PAD_L + ((ts - fromMs) / span) * PLOT_W;
-  const yOf = (pct: number) =>
-    PAD_T + (1 - Math.min(Math.max(pct, 0), 100) / 100) * PLOT_H;
-
+  const xOf = useCallback((ts: number) => PAD_L + ((ts - fromMs) / span) * PLOT_W, [fromMs, span]);
   const hoverTs = hoverRatio == null ? null : fromMs + hoverRatio * span;
   // 阶梯取值：该时刻之前最近一次采样（无则 null，不做事后回填）。
-  // 用抽稀后的序列做悬停查找，避免上万点序列在每次 mousemove 上线性扫描。
-  let hoverPoint: RemainingPoint | null = null;
-  if (hoverTs != null) {
-    for (const point of drawPoints) {
-      if (point.ts > hoverTs) break;
-      hoverPoint = point;
-    }
-  }
+  // 抽稀仅用于绘制，悬停从完整序列定位，保留被抽掉的峰值与重置。
+  const hoverPoint = hoverTs == null ? null : points[quotaUpperBound(points, hoverTs) - 1] ?? null;
+  const { path, areaPath } = useMemo(() => {
+    if (!drawPoints.length) return { path: "", areaPath: "" };
+    const path = drawPoints
+      .map(
+        (point, index) =>
+          `${index === 0 ? "M" : "L"}${xOf(point.ts).toFixed(1)} ${yOf(
+            point.remaining
+          ).toFixed(1)}`
+      )
+      .join(" ");
+    const last = drawPoints[drawPoints.length - 1];
+    const areaPath = `${path} L ${xOf(last.ts).toFixed(1)} ${(
+      PAD_T + PLOT_H
+    ).toFixed(1)} L ${xOf(drawPoints[0].ts).toFixed(1)} ${(
+      PAD_T + PLOT_H
+    ).toFixed(1)} Z`;
+    return { path, areaPath };
+  }, [drawPoints, xOf]);
 
   if (pending && points.length === 0) {
     // 本地历史未就绪：卡片内骨架（形状与折线图近似，减少布局跳动）
@@ -100,20 +112,7 @@ export function RemainingTrendCard({
     return <div className="db-empty">{t("dashboard.quota.trendEmpty")}</div>;
   }
 
-  const path = drawPoints
-    .map(
-      (point, index) =>
-        `${index === 0 ? "M" : "L"}${xOf(point.ts).toFixed(1)} ${yOf(
-          point.remaining
-        ).toFixed(1)}`
-    )
-    .join(" ");
   const last = drawPoints[drawPoints.length - 1];
-  const areaPath = `${path} L ${xOf(last.ts).toFixed(1)} ${(
-    PAD_T + PLOT_H
-  ).toFixed(1)} L ${xOf(drawPoints[0].ts).toFixed(1)} ${(
-    PAD_T + PLOT_H
-  ).toFixed(1)} Z`;
 
   return (
     <div className="db-linechart db-qc-linechart">

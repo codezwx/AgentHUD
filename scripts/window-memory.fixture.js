@@ -250,7 +250,6 @@ mockIPC(async (cmd, args) => {
     const delay = delayNextHistory;
     delayNextHistory = 0;
     if (delay) await pause(delay);
-    if (args.req.source) return cli.filter(row => row.source === args.req.source);
     const now = Date.now();
     const weeklyReset = now + 3 * 86400000;
     const cursorWindows = cursorHistoryMode === "weekly"
@@ -270,10 +269,11 @@ mockIPC(async (cmd, args) => {
               { key: "cursor_auto", used_pct: 20, reset_at: now + 86400000 },
             ]
           : [{ key: "cursor_total", used_pct: 25, reset_at: now + 86400000 }];
-    return cursorPeriod ? [{
+    const history = cursorPeriod ? [{
       source: "cursor", ts: now - 10, login_period: cursorPeriod, plan_type: "pro",
       windows: cursorWindows,
     }, ...cli] : cli;
+    return args.req.source ? history.filter(row => row.source === args.req.source) : history;
   }
   if (cmd === "get_provider_quota_history") return providerHistory;
   if (cmd === "get_agent_quota_periods") return {
@@ -2113,6 +2113,8 @@ async function checkCursorRefresh(shell) {
   shell.querySelector(".db-qc-header .db-btn").click();
   await pause(500);
   assert(cursorQueries.join() === "refresh_cursor_quota", "Cockpit should refresh only the plan");
+  assert(scopedHistory.at(-1)?.source === "cursor" && !scopedHistory.at(-1).latest_per_source,
+    "Cursor-only cockpit should request full history for Cursor alone");
   assert(shell.textContent.includes("75%"), "Missing Cursor quota");
   cursorPeriod = null;
   window.dispatchEvent(new Event("focus"));
