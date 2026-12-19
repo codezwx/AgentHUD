@@ -333,7 +333,14 @@ export const agentAssets = {
   "dashboard.agentAssets.batch.summaryFiles": "总文件数：{n} 个",
   "dashboard.agentAssets.batch.listSeparator": "、",
   "dashboard.agentAssets.batch.uploadActionSummary":
-    "预计处理：更新 {update} · 新建 {create} · 同名多个将跳过 {multi}",
+    "预计处理：更新 {update} · 新建 {create} · 同名多个将跳过 {multi} · 待核对 {unknown}",
+  "dashboard.agentAssets.batch.matchFailed": "{n} 项远端查询失败。上传前会重新查询，仍失败的项不会上传。",
+  "dashboard.agentAssets.batch.localFailure": "本地预检失败",
+  "dashboard.agentAssets.batch.remoteFailure": "远端查询失败",
+  "dashboard.agentAssets.batch.searchDetails": "搜索名称、ID、工具或原因",
+  "dashboard.agentAssets.batch.filterDetails": "筛选明细",
+  "dashboard.agentAssets.batch.allDetails": "全部明细",
+  "dashboard.agentAssets.batch.noDetails": "没有匹配的明细。",
   "dashboard.agentAssets.batch.uploadUpdateNote":
     "同名远端资源将被更新为新版本；存在多个同名远端资源时将跳过。",
   "dashboard.agentAssets.batch.excludedExport":
@@ -345,7 +352,7 @@ export const agentAssets = {
   "dashboard.agentAssets.batch.planFailedHint":
     "{n} 项在预检时失败，执行时将记为失败。",
   "dashboard.agentAssets.batch.precheckFailedTitle":
-    "预检失败 {n} 项（将不处理）：",
+    "本地预检失败 {n} 项，已排除。",
   "dashboard.agentAssets.batch.largeCountWarning":
     "本次共匹配 {count} 项资源（超过 {n} 项），逐个处理可能需要较长时间，请确认后继续。",
   "dashboard.agentAssets.batch.sensitiveWarningTitle":
@@ -732,7 +739,14 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.batch.summaryFiles": "Total files: {n}",
   "dashboard.agentAssets.batch.listSeparator": ", ",
   "dashboard.agentAssets.batch.uploadActionSummary":
-    "Planned: update {update} · create {create} · skip multiple matches {multi}",
+    "Planned: update {update} · create {create} · skip multiple matches {multi} · unverified {unknown}",
+  "dashboard.agentAssets.batch.matchFailed": "Remote lookup failed for {n} assets. Upload will check again and exclude any that still fail.",
+  "dashboard.agentAssets.batch.localFailure": "Local check failed",
+  "dashboard.agentAssets.batch.remoteFailure": "Remote lookup failed",
+  "dashboard.agentAssets.batch.searchDetails": "Search name, ID, tool or reason",
+  "dashboard.agentAssets.batch.filterDetails": "Filter details",
+  "dashboard.agentAssets.batch.allDetails": "All details",
+  "dashboard.agentAssets.batch.noDetails": "No matching details.",
   "dashboard.agentAssets.batch.uploadUpdateNote":
     "Matching remote assets will be updated to a new version; assets with multiple remote matches will be skipped.",
   "dashboard.agentAssets.batch.excludedExport":
@@ -744,7 +758,7 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.batch.planFailedHint":
     "{n} assets failed pre-check and will be marked failed.",
   "dashboard.agentAssets.batch.precheckFailedTitle":
-    "{n} items failed pre-check (will not be processed):",
+    "Excluded {n} assets that failed local checks.",
   "dashboard.agentAssets.batch.largeCountWarning":
     "{count} assets matched (over {n}). Processing items one by one may take a while; please confirm before continuing.",
   "dashboard.agentAssets.batch.sensitiveWarningTitle":

@@ -47,7 +47,7 @@ try {
     assert.equal(config.usd["model|x"].input, 2);
   }
   {
-    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews } =
+    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews, filterBatchDetails } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -106,6 +106,25 @@ try {
     assert.equal(before[2].matchCount, null);
     assert.deepEqual(after.map(i => i.requestId), ["0", "1", "2"]);
     assert.deepEqual(counts, [{ current: 0, total: 2 }, { current: 2, total: 2 }]);
+
+    const lookupFailure = await prepareUploadPreviews(input, null, before, new AbortController().signal,
+      () => {}, async () => [{ Err: { code: "NOT_FOUND", message: "missing" } }],
+      () => async () => { throw { code: "NETWORK_ERROR", message: "offline" }; });
+    assert.equal(lookupFailure[2].matchError.code, "NETWORK_ERROR");
+    const summary = summarizePreviews([...lookupFailure,
+      { ...after[0], matchCount: 1 }, { ...after[0], matchCount: 3 }]);
+    assert.deepEqual(summary.counts, { create: 1, update: 1, multi: 1, unknown: 1 });
+    assert.equal(summary.ready.length, 4);
+    assert.deepEqual(summary.issues.map(i => i.category), ["local", "remote"]);
+    const recovered = await prepareUploadPreviews(input, null, lookupFailure, new AbortController().signal,
+      () => {}, async () => [{ Ok: { plan: {}, baseline: {} } }], () => async () => []);
+    assert.equal(recovered[2].matchError, null);
+    assert.equal(summarizePreviews(recovered).issues.length, 0);
+    const rows = [{ category: "remote", search: "Codex A 查询失败" },
+      { category: "local", search: "Codex B 本地失败" }];
+    assert.deepEqual(filterBatchDetails(rows, "remote", "  CODEX  失败 "), [rows[0]]);
+    assert.deepEqual(filterBatchDetails(rows, "local", "查询"), []);
+    assert.equal(filterBatchDetails(rows, "", " "), rows);
 
     const controller = new AbortController();
     const pending = [], cancelled = [], updates = [];

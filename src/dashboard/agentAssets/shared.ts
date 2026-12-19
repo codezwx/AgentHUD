@@ -331,6 +331,39 @@ export interface UploadPrepItem {
   planError: AssetErrorInfo | null;
   /** 阶段 1 预查的同名远端资源数（null 表示查询失败，不影响执行）。 */
   matchCount: number | null;
+  matchError: AssetErrorInfo | null;
+}
+
+export function summarizePreviews(items: UploadPrepItem[]) {
+  const ready: UploadPrepItem[] = [];
+  const issues: { item: UploadPrepItem; category: "local" | "remote" }[] = [];
+  const counts = { create: 0, update: 0, multi: 0, unknown: 0 };
+  for (const item of items) {
+    if (item.planError || !item.plan || !item.baseline) {
+      issues.push({ item, category: "local" });
+      continue;
+    }
+    ready.push(item);
+    if (item.matchCount == null) {
+      counts.unknown++;
+      issues.push({ item, category: "remote" });
+    } else if (item.matchCount === 0) counts.create++;
+    else if (item.matchCount === 1) counts.update++;
+    else counts.multi++;
+  }
+  return { ready, issues, counts };
+}
+
+export function filterBatchDetails<T extends { category: string; search: string }>(
+  rows: T[], category: string, query: string,
+) {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length && !category) return rows;
+  return rows.filter(row => {
+    if (category && row.category !== category) return false;
+    const text = row.search.toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
 }
 
 export function needsPreviewRetry(item: UploadPrepItem) {
@@ -379,8 +412,8 @@ export async function prepareUploadPreviews(
           const requestId = previous[i]?.asset === asset ? previous[i].requestId : newRequestId();
           const result = results[offset];
           prepared[i] = result && "Ok" in result
-            ? { asset, requestId, ...result.Ok, planError: null, matchCount: null }
-            : { asset, requestId, plan: null, baseline: null, matchCount: null,
+            ? { asset, requestId, ...result.Ok, planError: null, matchCount: null, matchError: null }
+            : { asset, requestId, plan: null, baseline: null, matchCount: null, matchError: null,
                 planError: result?.Err ?? toAssetError(new Error("Missing preview result")) };
         });
       }
@@ -389,9 +422,9 @@ export async function prepareUploadPreviews(
         if (prepared[i].planError) continue;
         try {
           const matches = await findMatches(assets[i]);
-          prepared[i] = { ...prepared[i], matchCount: matches.length };
-        } catch {
-          // 查询失败仍可执行，正式上传前会重新匹配。
+          prepared[i] = { ...prepared[i], matchCount: matches.length, matchError: null };
+        } catch (error) {
+          prepared[i] = { ...prepared[i], matchCount: null, matchError: toAssetError(error) };
         }
       }
       return indices.length;

@@ -37,7 +37,9 @@ import {
   collectRemoteAssets,
   createRemoteMatcher,
   prepareUploadPreviews,
-  needsPreviewRetry,
+  summarizePreviews,
+  filterBatchDetails,
+  selectClass,
   type UploadPrepItem,
   inputClass,
   installableScopes,
@@ -101,6 +103,44 @@ const STATUS_SORT_RANK: Record<ItemStatus, number> = {
   skipped: 1,
   success: 2,
 };
+
+/** 只筛选展示明细，执行和重试保持完整队列。 */
+function BatchDetails<T extends { category: string; search: string }>({
+  rows, labels, children,
+}: {
+  rows: T[];
+  labels: Record<string, string>;
+  children: (row: T) => React.ReactNode;
+}) {
+  const { t } = useI18n();
+  const [category, setCategory] = useState("");
+  const [query, setQuery] = useState("");
+  const visible = useMemo(() => filterBatchDetails(rows, category, query), [rows, category, query]);
+  const hint = t("dashboard.agentAssets.batch.searchDetails");
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <select className={selectClass} value={category} onChange={e => setCategory(e.target.value)}
+          aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
+          <option value="">{t("dashboard.agentAssets.batch.allDetails")}</option>
+          {Object.entries(labels).map(([key, label]) => (
+            <option key={key} value={key}>{label}</option>
+          ))}
+        </select>
+        <input type="search" className={inputClass + " min-w-0 flex-1"} value={query}
+          placeholder={hint} aria-label={hint} onChange={e => setQuery(e.target.value)} />
+        <span className="num text-[11px]" style={dimText} aria-live="polite">
+          {visible.length} / {rows.length}
+        </span>
+      </div>
+      <div className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
+        {visible.length ? visible.map(children) : (
+          <p className="p-2 text-[12px]" style={dimText}>{t("dashboard.agentAssets.batch.noDetails")}</p>
+        )}
+      </div>
+    </>
+  );
+}
 
 export function BatchDialog({
   mode,
@@ -259,23 +299,20 @@ export function BatchDialog({
   }, [prepareNonce]);
 
   // ===== 阶段 1 派生汇总信息（统一基于快照 snap） =====
-  const readyUploadItems = useMemo(
-    () =>
-      uploadItems.filter(
-        (item) => item.planError == null && item.baseline != null
-      ),
-    [uploadItems]
+  const { ready: readyUploadItems, issues, counts: uploadMatchSummary } = useMemo(
+    () => summarizePreviews(uploadItems), [uploadItems]
   );
-
-  const failedPrepUploadItems = useMemo(
-    () =>
-      uploadItems.filter(
-        (item) => item.planError != null || item.baseline == null
-      ),
-    [uploadItems]
-  );
-
-  const retryCount = useMemo(() => uploadItems.filter(needsPreviewRetry).length, [uploadItems]);
+  const retryCount = issues.length;
+  const issueRows = useMemo(() => issues.map(({ item, category }) => {
+    const { asset } = item;
+    const error = category === "local" ? item.planError : item.matchError;
+    const reason = error ? errorText(t, error) : t("dashboard.agentAssets.server.unknown");
+    const context = [toolDisplayName(asset.tool), kindLabel(t, asset.kind), scopeLabel(t, asset.scope)].join(" / ");
+    return {
+      item, category, reason, context,
+      search: [asset.display_name, asset.native_id, asset.tool, context, error?.code, reason].join(" "),
+    };
+  }), [issues, t]);
 
   const uploadTotalFiles = useMemo(
     () =>
@@ -285,26 +322,6 @@ export function BatchDialog({
       ),
     [readyUploadItems]
   );
-
-  const uploadMatchSummary = useMemo(() => {
-    if (snap.mode !== "upload" || readyUploadItems.length === 0) return null;
-    if (readyUploadItems.some((item) => item.matchCount == null)) {
-      return { update: "—", create: "—", multi: "—" };
-    }
-    let update = 0;
-    let create = 0;
-    let multi = 0;
-    for (const item of readyUploadItems) {
-      if (item.matchCount === 1) update += 1;
-      else if (item.matchCount === 0) create += 1;
-      else if ((item.matchCount ?? 0) >= 2) multi += 1;
-    }
-    return {
-      update: String(update),
-      create: String(create),
-      multi: String(multi),
-    };
-  }, [readyUploadItems, snap.mode]);
 
   const sensitiveGroups = useMemo(
     () =>
@@ -881,6 +898,11 @@ export function BatchDialog({
       .filter((entry): entry is { item: BatchItemResult; idx: number } =>
         Boolean(entry)
       )
+      .map(({ item, idx }) => ({
+        item, idx, category: item.status,
+        search: [item.displayName, item.nativeId, item.tool, toolDisplayName(item.tool),
+          item.detail, item.backupDir, ...item.warnings].join(" "),
+      }))
       .sort(
         (a, b) =>
           STATUS_SORT_RANK[a.item.status] - STATUS_SORT_RANK[b.item.status] ||
@@ -1071,12 +1093,13 @@ export function BatchDialog({
                     </span>
                   )}
                 </div>
-                {snap.mode === "upload" && uploadMatchSummary && (
+                {snap.mode === "upload" && readyUploadItems.length > 0 && (
                   <p className="mt-1 text-[11px]" style={dimText}>
                     {t("dashboard.agentAssets.batch.uploadActionSummary", {
                       update: uploadMatchSummary.update,
                       create: uploadMatchSummary.create,
                       multi: uploadMatchSummary.multi,
+                      unknown: uploadMatchSummary.unknown,
                     })}
                   </p>
                 )}
@@ -1096,27 +1119,35 @@ export function BatchDialog({
                 )}
               </div>
 
-              {/* 预检失败项（单独列出且不进入阶段 2 执行） */}
-              {snap.mode === "upload" && failedPrepUploadItems.length > 0 && (
-                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-600">
-                  <div className="font-semibold">
-                    {t("dashboard.agentAssets.batch.precheckFailedTitle", {
-                      n: failedPrepUploadItems.length,
-                    })}
-                  </div>
-                  <ul className="mt-1 max-h-32 list-disc space-y-0.5 overflow-y-auto break-words pl-4">
-                    {failedPrepUploadItems.map((item) => (
-                      <li key={`${item.asset.tool}:${item.asset.native_id}`}>
-                        <span className="font-medium">
-                          {item.asset.display_name}
-                        </span>{" "}
-                        <span className="num db-mono opacity-80">
-                          ({item.asset.native_id})
-                        </span>
-                        ：{item.planError ? errorText(t, item.planError) : "—"}
-                      </li>
-                    ))}
-                  </ul>
+              {issueRows.length > 0 && (
+                <div className="flex flex-col gap-2 text-[11px]">
+                  {retryCount > uploadMatchSummary.unknown && (
+                    <p className="font-semibold text-rose-600">
+                      {t("dashboard.agentAssets.batch.precheckFailedTitle", {
+                        n: retryCount - uploadMatchSummary.unknown,
+                      })}
+                    </p>
+                  )}
+                  {uploadMatchSummary.unknown > 0 && (
+                    <p className="font-semibold text-amber-600">
+                      {t("dashboard.agentAssets.batch.matchFailed", { n: uploadMatchSummary.unknown })}
+                    </p>
+                  )}
+                  <BatchDetails rows={issueRows} labels={{
+                    local: t("dashboard.agentAssets.batch.localFailure"),
+                    remote: t("dashboard.agentAssets.batch.remoteFailure"),
+                  }}>
+                    {({ item, category, reason, context }) => (
+                      <div key={item.requestId} className="break-words border-b px-3 py-2 last:border-b-0">
+                        <strong>{item.asset.display_name}</strong>{" "}
+                        <span style={dimText}>{item.asset.native_id} · {context}</span>
+                        <p className={category === "local" ? "text-rose-600" : "text-amber-600"}>
+                          {category === "local" ? t("dashboard.agentAssets.batch.localFailure")
+                            : t("dashboard.agentAssets.batch.remoteFailure")} · {reason}
+                        </p>
+                      </div>
+                    )}
+                  </BatchDetails>
                 </div>
               )}
 
@@ -1412,11 +1443,12 @@ export function BatchDialog({
             </span>
           </div>
 
-          <div
-            className="max-h-72 overflow-y-auto rounded-xl border"
-            style={{ borderColor: "var(--db-border)" }}
-          >
-            {sortedResults.map(({ item, idx }) => {
+          <BatchDetails rows={sortedResults} labels={{
+            failed: t("dashboard.agentAssets.batch.statusFailed"),
+            skipped: t("dashboard.agentAssets.batch.statusSkipped"),
+            success: t("dashboard.agentAssets.batch.statusSuccess"),
+          }}>
+            {({ item, idx }) => {
               const badgeClass =
                 item.status === "success"
                   ? "bg-emerald-500/15 text-emerald-700"
@@ -1481,8 +1513,8 @@ export function BatchDialog({
                   </span>
                 </div>
               );
-            })}
-          </div>
+            }}
+          </BatchDetails>
         </div>
       )}
     </Modal>
