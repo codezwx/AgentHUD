@@ -52,7 +52,7 @@ try {
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
       groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations,
       checkSingleDestination, installTargetProbe, checkInstallTargets, resolveInstallChoices,
-      buildInstallReview, nextPendingGroup } =
+      buildInstallReview, nextPendingGroup, initialInstallEdits, installEditTargets, applyInstallEdit } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -427,6 +427,58 @@ try {
     assert.equal(restoredReview.byAsset.get(installList[5]).action, "skip");
     assert.equal(restoredReview.byAsset.get(installList[0]).selected, false);
     assert.equal(restoredReview.executionIndices.length, installList.length);
+
+    // An adjustment spans all matching pages, but never silently selects a conflicting source.
+    const editStart = initialInstallEdits();
+    const choose = (state, i) => applyInstallEdit(state,
+      { type: "choose", group: groupOf(i), asset: installList[i] });
+    const withPicks = choose(choose(editStart, 0), 2);
+    const editReview = state => buildInstallReview(reviewAssets, targetsChecked,
+      resolveInstallChoices(targetsChecked, state.choices, state.excluded), false);
+    const pickedRows = editReview(withPicks).rows;
+    assert.equal(installEditTargets(pickedRows).exclude.length, installList.length);
+    const firstGroup = pickedRows.filter(row => row.group === groupOf(0));
+    const withoutGroup = applyInstallEdit(withPicks, { type: "exclude", rows: firstGroup });
+    assert.equal(withoutGroup.choices.has(groupOf(0)), false);
+    assert.equal(withoutGroup.choices.get(groupOf(2)), installList[2]);
+    assert.equal(withPicks.excluded.size, 0);
+    assert.equal(choose(withoutGroup, 0), withoutGroup);
+    assert.equal(editReview(withoutGroup).excludedCount, 3);
+    const undone = applyInstallEdit(withoutGroup, { type: "undo" });
+    assert.equal(undone.choices.get(groupOf(0)), installList[0]);
+    assert.equal(undone.excluded.size, 0);
+    assert.equal(applyInstallEdit(undone, { type: "undo" }), undone);
+    const restoreGroup = applyInstallEdit(withoutGroup, { type: "restore", rows: firstGroup });
+    assert.equal(restoreGroup.excluded.size, 0);
+    assert.equal(restoreGroup.choices.has(groupOf(0)), false);
+    const refreshed = applyInstallEdit(withoutGroup, { type: "recheck" });
+    assert.equal(refreshed.excluded.size, 3);
+    assert.equal(refreshed.choices.size, 0);
+    assert.equal(refreshed.previous, undefined);
+
+    const editRows = Array.from({ length: 121 }, (_, i) => ({
+      category: ["ready"], search: i % 2 ? "keep" : "match " + i,
+      asset: { asset_id: String(i) }, source: {}, excluded: i === 0,
+    }));
+    const matchesForEdit = filterBatchDetails(editRows, "ready", "MATCH");
+    const edits = installEditTargets(matchesForEdit);
+    assert.deepEqual([edits.exclude.length, edits.restore.length], [60, 1]);
+    const withOne = applyInstallEdit(editStart, { type: "exclude", rows: [editRows[0]] });
+    const acrossPages = applyInstallEdit(withOne, { type: "exclude", rows: edits.exclude });
+    assert.equal(acrossPages.excluded.size, 61);
+    assert.ok(acrossPages.excluded.has(editRows[120].asset));
+    assert.ok(!acrossPages.excluded.has(editRows[119].asset));
+    assert.equal(applyInstallEdit(acrossPages, { type: "exclude", rows: edits.exclude }), acrossPages);
+    assert.deepEqual(applyInstallEdit(acrossPages, { type: "undo" }).excluded, withOne.excluded);
+    const bulkRestore = applyInstallEdit(acrossPages, { type: "restore", rows: matchesForEdit });
+    assert.equal(bulkRestore.excluded.size, 0);
+    assert.equal(applyInstallEdit(bulkRestore, { type: "undo" }).excluded.size, 61);
+    const actionMarkup = renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(DetailList, { rows: matchesForEdit,
+        filteredActions: rows => createElement("span", { "data-count": rows.length }) },
+      row => createElement("span", { key: row.asset.asset_id, "data-edit-row": true }))));
+    assert.ok(actionMarkup.includes('data-count="61"'));
+    assert.equal((actionMarkup.match(/data-edit-row=/g) ?? []).length, 50);
     const retriedIds = [], retryProgress = [];
     const rechecked = await checkInstallTargets(installList, "user", "", () => false,
       done => retryProgress.push(done), cachedManifests, fetchManifest, async m => {

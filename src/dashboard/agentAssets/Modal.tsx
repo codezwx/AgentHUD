@@ -87,9 +87,9 @@ export function Modal({
   );
 }
 
-/** 只筛选展示明细，执行和重试保持完整队列。 */
+/** 筛选仅改变展示。可选操作栏接收分页前的全部匹配项，搜索更新期间隐藏。 */
 export function DetailList<T extends DetailRow>({
-  rows, labels, children, searchHint, allLabel, wrap,
+  rows, labels, children, searchHint, allLabel, wrap, filteredActions,
 }: {
   rows: T[];
   labels?: Record<string, string>;
@@ -97,6 +97,7 @@ export function DetailList<T extends DetailRow>({
   allLabel?: string;
   children: (row: T) => ReactNode;
   wrap?: (content: ReactNode) => ReactNode;
+  filteredActions?: (matches: T[], filtered: boolean) => ReactNode;
 }) {
   const { t } = useI18n();
   const [category, setCategory] = useState("");
@@ -127,6 +128,7 @@ export function DetailList<T extends DetailRow>({
           {visible.length} / {rows.length}
         </span>
       </div>
+      {query === deferredQuery && filteredActions?.(visible, !!category || !!query.trim())}
       <div key={JSON.stringify([page, category, deferredQuery])} aria-busy={query !== deferredQuery}
         className="max-h-56 overflow-y-auto rounded-lg border" style={{ borderColor: "var(--db-border)" }}>
         {visible.length ? (wrap ? wrap(content) : content) : (

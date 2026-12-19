@@ -12,7 +12,7 @@
  *   - 成功 / 跳过 / 失败计数 + 按「失败 → 跳过 → 成功」排序的逐项明细（含 backup_dir 与 warnings）
  *     + 仅重试失败项（排除预检失败与内容已修改项）
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { AlertBanner } from "../../layout";
 import {
@@ -55,6 +55,10 @@ import {
   checkInstallTargets,
   resolveInstallChoices,
   buildInstallReview,
+  applyInstallEdit,
+  initialInstallEdits,
+  installEditTargets,
+  type InstallEdit,
   nextPendingGroup,
   type InstallSnapshot,
   remoteScopeLabel,
@@ -112,11 +116,10 @@ function revisionFingerprint(asset: RemoteAsset) {
   };
 }
 
-function InstallReview({ review, onChoose, onExclude, onRestoreAll }: {
-  onExclude: (asset: RemoteAsset) => void;
-  onRestoreAll: () => void;
+function InstallReview({ review, onEdit, canUndo }: {
   review: ReturnType<typeof buildInstallReview>;
-  onChoose: (group: number, asset: RemoteAsset) => void;
+  onEdit: (edit: InstallEdit) => void;
+  canUndo: boolean;
 }) {
   const { t } = useI18n();
   const [focus, setFocus] = useState<number | null>(null);
@@ -157,15 +160,47 @@ function InstallReview({ review, onChoose, onExclude, onRestoreAll }: {
       <p className="font-semibold" aria-live="polite">
         {t("dashboard.agentAssets.review.summary", counts)}
       </p>
-      {review.excludedCount > 0 && (
+      {(review.excludedCount > 0 || canUndo) && (
         <div className="flex flex-wrap items-center gap-2">
-          <span>{t("dashboard.agentAssets.review.excludedCount", { n: review.excludedCount })}</span>
-          <button type="button" className="db-linkbtn" onClick={onRestoreAll}>
-            {t("dashboard.agentAssets.review.restoreAll")}
-          </button>
+          {review.excludedCount > 0 && (
+            <>
+              <span>{t("dashboard.agentAssets.review.excludedCount", { n: review.excludedCount })}</span>
+              <button type="button" className="db-linkbtn"
+                onClick={() => onEdit({ type: "restore", rows: review.rows })}>
+                {t("dashboard.agentAssets.review.restoreAll")}
+              </button>
+            </>
+          )}
+          {canUndo && (
+            <button type="button" className="db-btn db-btn--sm" onClick={() => onEdit({ type: "undo" })}>
+              {t("dashboard.agentAssets.review.undo")}
+            </button>
+          )}
         </div>
       )}
       <DetailList key={focus ?? "all"} rows={rows} searchHint={t("dashboard.agentAssets.targets.search")}
+        filteredActions={(matches, filtered) => {
+          if (!filtered && focus == null) return null;
+          const { exclude, restore } = installEditTargets(matches);
+          if (!exclude.length && !restore.length) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              <span style={dimText}>{t("dashboard.agentAssets.review.allPages")}</span>
+              {exclude.length > 0 && (
+                <button type="button" className="db-btn db-btn--sm"
+                  onClick={() => onEdit({ type: "exclude", rows: exclude })}>
+                  {t("dashboard.agentAssets.review.excludeMatches", { n: exclude.length })}
+                </button>
+              )}
+              {restore.length > 0 && (
+                <button type="button" className="db-btn db-btn--sm"
+                  onClick={() => onEdit({ type: "restore", rows: restore })}>
+                  {t("dashboard.agentAssets.review.restoreMatches", { n: restore.length })}
+                </button>
+              )}
+            </div>
+          );
+        }}
         labels={{
           ...(focus == null && review.rows.some(row => row.group != null) ? {
             pending: t("dashboard.agentAssets.review.pending"),
@@ -178,50 +213,53 @@ function InstallReview({ review, onChoose, onExclude, onRestoreAll }: {
           existing: t("dashboard.agentAssets.targets.existing"),
           scope: t("dashboard.agentAssets.review.scope"),
         }}>
-        {({ asset, group, source, selected, action, excluded }) => (
-          <div key={asset.asset_id} className="break-all border-b p-2 last:border-b-0">
-            <strong>{toolDisplayName(asset.tool)} · {asset.display_name} · {asset.native_id}</strong>
-            <span className={action === "create" ? "ml-2" : "ml-2 text-amber-600"}>
-              {excluded ? t("dashboard.agentAssets.review.excluded") : actions[action]}
-            </span>
-            {(source || excluded) && (
-              <button type="button" className="db-linkbtn ml-2" onClick={() => onExclude(asset)}>
-                {excluded ? t("dashboard.agentAssets.review.restore") : t("dashboard.agentAssets.review.exclude")}
-              </button>
-            )}
-            {!source && <span> · {t("dashboard.agentAssets.review.scope")}</span>}
-            {source?.preview?.exists && <span> · {t("dashboard.agentAssets.targets.existing")}</span>}
-            {group != null && (
-              <div className="my-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  {focus == null && (
-                    <button type="button" className="db-linkbtn" onClick={() => setFocus(group)}>
-                      {t("dashboard.agentAssets.review.focus", { n: group })}
+        {row => {
+          const { asset, group, source, selected, action, excluded } = row;
+          return (
+            <div key={asset.asset_id} className="break-all border-b p-2 last:border-b-0">
+              <strong>{toolDisplayName(asset.tool)} · {asset.display_name} · {asset.native_id}</strong>
+              <span className={action === "create" ? "ml-2" : "ml-2 text-amber-600"}>
+                {excluded ? t("dashboard.agentAssets.review.excluded") : actions[action]}
+              </span>
+              {(source || excluded) && (
+                <button type="button" className="db-linkbtn ml-2" onClick={() => onEdit({ type: excluded ? "restore" : "exclude", rows: [row] })}>
+                  {excluded ? t("dashboard.agentAssets.review.restore") : t("dashboard.agentAssets.review.exclude")}
+                </button>
+              )}
+              {!source && <span> · {t("dashboard.agentAssets.review.scope")}</span>}
+              {source?.preview?.exists && <span> · {t("dashboard.agentAssets.targets.existing")}</span>}
+              {group != null && (
+                <div className="my-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {focus == null && (
+                      <button type="button" className="db-linkbtn" onClick={() => setFocus(group)}>
+                        {t("dashboard.agentAssets.review.focus", { n: group })}
+                      </button>
+                    )}
+                    <button type="button" className="db-btn db-btn--sm" disabled={excluded} aria-pressed={selected}
+                      onClick={() => onEdit({ type: "choose", group, asset })}>
+                      {selected ? t("dashboard.agentAssets.targets.chosen") : t("dashboard.agentAssets.targets.choose")}
                     </button>
-                  )}
-                  <button type="button" className="db-btn db-btn--sm" disabled={excluded} aria-pressed={selected}
-                    onClick={() => onChoose(group, asset)}>
-                    {selected ? t("dashboard.agentAssets.targets.chosen") : t("dashboard.agentAssets.targets.choose")}
-                  </button>
+                  </div>
+                  <p style={dimText}>
+                    {remoteScopeLabel(t, asset.origin_scope)} · v{asset.latest_version} · {asset.updated_by_device}
+                  </p>
+                  <p className="num db-mono" title={asset.latest_bundle_sha256}>
+                    ID {asset.asset_id} · SHA-256 {shortHash(asset.latest_bundle_sha256)}
+                  </p>
                 </div>
-                <p style={dimText}>
-                  {remoteScopeLabel(t, asset.origin_scope)} · v{asset.latest_version} · {asset.updated_by_device}
+              )}
+              {source?.preview && (
+                <p className="num db-mono">
+                  {t(source.preview.directory ? "dashboard.agentAssets.targets.installDir"
+                    : "dashboard.agentAssets.targets.installFile")} · {source.preview.path}
                 </p>
-                <p className="num db-mono" title={asset.latest_bundle_sha256}>
-                  ID {asset.asset_id} · SHA-256 {shortHash(asset.latest_bundle_sha256)}
-                </p>
-              </div>
-            )}
-            {source?.preview && (
-              <p className="num db-mono">
-                {t(source.preview.directory ? "dashboard.agentAssets.targets.installDir"
-                  : "dashboard.agentAssets.targets.installFile")} · {source.preview.path}
-              </p>
-            )}
-            {source?.preview?.shared && <p className="text-amber-600">{t("dashboard.agentAssets.targets.shared")}</p>}
-            {source?.error && <p className="text-rose-600">{errorText(t, source.error)}</p>}
-          </div>
-        )}
+              )}
+              {source?.preview?.shared && <p className="text-amber-600">{t("dashboard.agentAssets.targets.shared")}</p>}
+              {source?.error && <p className="text-rose-600">{errorText(t, source.error)}</p>}
+            </div>
+          );
+        }}
       </DetailList>
     </>
   );
@@ -506,7 +544,8 @@ export function BatchDialog({
   );
   const hasSensitive = sensitive.assets > 0;
 
-  const [excludedAssets, setExcludedAssets] = useState<Set<RemoteAsset>>(() => new Set());
+  const [edits, dispatchEdit] = useReducer(applyInstallEdit, undefined, initialInstallEdits);
+  const excludedAssets = edits.excluded;
   const queuedItems = useMemo(() => snap.mode === "install" && excludedAssets.size
     ? remoteItems.filter(asset => !excludedAssets.has(asset)) : remoteItems,
     [snap.mode, remoteItems, excludedAssets]);
@@ -575,7 +614,6 @@ export function BatchDialog({
   const [installResult, setInstallResult] = useState<{
     request: typeof installRequest;
     checks: NonNullable<Awaited<ReturnType<typeof checkInstallTargets>>>;
-    choices: Map<number, RemoteAsset>;
   }>();
   const installChecks = installResult?.request === installRequest ? installResult?.checks : undefined;
   useEffect(() => {
@@ -586,14 +624,17 @@ export function BatchDialog({
       const { eligible, targetScope, installProjectRoot } = installRequest;
       void checkInstallTargets(eligible, targetScope, installProjectRoot, () => stale,
         setCheckedCount, manifests.current, undefined, undefined, installRequest.installRound.previous).then(checks => {
-        if (!stale && checks) setInstallResult({ request: installRequest, checks, choices: new Map() });
+        if (!stale && checks) {
+          dispatchEdit({ type: "recheck" });
+          setInstallResult({ request: installRequest, checks });
+        }
       });
     }, 300);
     return () => { stale = true; clearTimeout(timer); };
   }, [installRequest]);
-  const installSelection = useMemo(() => installChecks && installResult
-    ? resolveInstallChoices(installChecks, installResult.choices, excludedAssets) : null,
-    [installChecks, installResult, excludedAssets]);
+  const installSelection = useMemo(() => installChecks
+    ? resolveInstallChoices(installChecks, edits.choices, excludedAssets) : null,
+    [installChecks, edits.choices, excludedAssets]);
   const installCount = installSelection?.allowed.size ?? 0;
   const installReview = useMemo(() => installChecks && installSelection
     ? buildInstallReview(remoteItems, installChecks, installSelection, overwrite) : null,
@@ -601,33 +642,9 @@ export function BatchDialog({
   const checkTotal = installRound.previous
     ? installRound.previous.checks.filter(check => !check.preview).length : eligible.length;
 
-  function toggleExclusion(asset: RemoteAsset) {
+  function editInstallReview(edit: InstallEdit) {
     setOverwrite(false);
-    setExcludedAssets(previous => {
-      const next = new Set(previous);
-      if (!next.delete(asset)) next.add(asset);
-      return next;
-    });
-    // 排除已选来源后不自动改选，也不在恢复时复活旧选择。
-    setInstallResult(current => {
-      const group = current?.checks.byAsset.get(asset)?.group;
-      if (!current || group == null || current.choices.get(group) !== asset) return current;
-      const choices = new Map(current.choices);
-      choices.delete(group);
-      return { ...current, choices };
-    });
-  }
-
-  function chooseSource(group: number, asset: RemoteAsset) {
-    if (excludedAssets.has(asset)) return;
-    setOverwrite(false);
-    setInstallResult(current => {
-      if (!current || current.request !== installRequest) return current;
-      const choices = new Map(current.choices);
-      if (choices.get(group) === asset) choices.delete(group);
-      else choices.set(group, asset);
-      return { ...current, choices };
-    });
+    dispatchEdit(edit);
   }
 
   const hasUnverifiedInstallTool = useMemo(() => {
@@ -1725,13 +1742,7 @@ export function BatchDialog({
                             )}
                           </p>
                           {installReview && (
-                            <InstallReview review={installReview} onChoose={chooseSource}
-                              onExclude={toggleExclusion}
-                              onRestoreAll={() => {
-                                setOverwrite(false);
-                                setExcludedAssets(new Set());
-                              }}
-                            />
+                            <InstallReview review={installReview} canUndo={!!edits.previous} onEdit={editInstallReview} />
                           )}
                           {!!installSelection?.existing && (
                             <label className="flex items-center gap-2 text-amber-600">

@@ -397,6 +397,59 @@ export function buildInstallReview(
     byAsset: new Map(rows.map(row => [row.asset, row])) };
 }
 
+type ReviewRow = ReturnType<typeof buildInstallReview>["rows"][number];
+type InstallSelection = {
+  excluded: Set<RemoteAsset>;
+  choices: Map<number, RemoteAsset>;
+};
+type InstallEdits = InstallSelection & { previous?: InstallSelection };
+export type InstallEdit =
+  | { type: "choose"; group: number; asset: RemoteAsset }
+  | { type: "exclude" | "restore"; rows: ReviewRow[] }
+  | { type: "undo" }
+  | { type: "recheck" };
+
+export function initialInstallEdits(): InstallEdits {
+  return { excluded: new Set(), choices: new Map() };
+}
+
+export function installEditTargets(rows: ReviewRow[]) {
+  const exclude: ReviewRow[] = [];
+  const restore: ReviewRow[] = [];
+  for (const row of rows) {
+    if (row.excluded) restore.push(row);
+    else if (row.source) exclude.push(row);
+  }
+  return { exclude, restore };
+}
+
+// 一个批量动作保存一份快照，不保留覆盖授权。重查可能改变冲突组编号。
+export function applyInstallEdit(state: InstallEdits, edit: InstallEdit): InstallEdits {
+  const { excluded, choices } = state;
+  if (edit.type === "recheck") return { excluded, choices: new Map() };
+  if (edit.type === "undo") return state.previous ?? state;
+  const previous = { excluded, choices };
+  const nextChoices = new Map(choices);
+  if (edit.type === "choose") {
+    if (excluded.has(edit.asset)) return state;
+    if (choices.get(edit.group) === edit.asset) nextChoices.delete(edit.group);
+    else nextChoices.set(edit.group, edit.asset);
+    return { previous, excluded, choices: nextChoices };
+  }
+
+  const next = new Set(excluded);
+  for (const { asset, source, group } of edit.rows) {
+    if (edit.type === "restore") {
+      next.delete(asset);
+    } else if (source) {
+      next.add(asset);
+      if (group != null && choices.get(group) === asset) nextChoices.delete(group);
+    }
+  }
+  if (next.size === excluded.size) return state;
+  return { previous, excluded: next, choices: nextChoices };
+}
+
 export function nextPendingGroup(pending: number[], current: number | null) {
   return pending.find(id => id > (current ?? 0)) ?? pending[0] ?? null;
 }
