@@ -7,6 +7,7 @@ import { sourceLabel } from "../logs/model";
 import { costOf } from "../overview/derive";
 import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { ToolActivity } from "./ToolActivity";
+import { ProjectCosts } from "./ProjectCosts";
 import { TaskRanking } from "./TaskRanking";
 import { TaskComparison } from "./TaskComparison";
 import { TaskCosts } from "./TaskCosts";
@@ -159,6 +160,8 @@ export function TaskTimeline({
     });
   };
   return (<>
+    <ProjectCosts groups={groups} currency={currency} onView={viewRanked}
+      onPick={(group, session, request) => pickRequest(group.key, session, request)} />
     <TaskRanking groups={groups} currency={currency} pair={pair} onView={viewRanked}
       onPair={(group, next) => {
         setPair(next);

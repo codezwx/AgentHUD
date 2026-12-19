@@ -191,6 +191,33 @@ try {
       { ...root, input_tokens: 100, cache_read_tokens: 80, task_models: [model("a", 2, 1)] },
       { ...first, input_tokens: 900, cache_read_tokens: 180, task_models: [model("b", 2, 2)] },
     ];
+    const { projectCosts } = await server.ssrLoadModule("/src/dashboard/sessions/ProjectCosts.tsx");
+    const grouped = groupTasks([
+      samples[0],
+      { ...samples[1], project: "/other/project", cost_usd: 2, cost_cny: 14 },
+      { ...sameId, project: "/other/project", task_models: [model("a", 2, 1, 1)], unpriced_requests: 1 },
+      { ...parallel, parent_session_id: null, project: null, task_models: [model("ignored", 1, 1)] },
+      { ...nested, parent_session_id: null, task_models: [model("a", 2, 1)] },
+    ]);
+    for (const currency of ["usd", "cny"]) {
+      const factor = currency === "usd" ? 1 : 7;
+      const projects = projectCosts(grouped, currency);
+      assert.equal(projects.length, 3);
+      const [main, unknown, other] = projects;
+      assert.equal(main.path, root.project);
+      assert.equal(main.tasks.length, 2);
+      assert.equal(main.amount, 4 * factor);
+      assert.equal(main.tokens, 1200);
+      assert.equal(main.agents.amount, 2 * factor);
+      assert.equal(main.models.get("a").requests, 4);
+      assert.equal(main.models.get("b").amount, 2 * factor);
+      assert.equal(unknown.path, "");
+      assert.equal(unknown.incomplete, 1);
+      assert.equal(unknown.models.size, 0);
+      assert.equal(other.missing, 1);
+      assert.equal(other.agents.amount, 0);
+      assert.equal(projects.reduce((sum, p) => sum + p.amount, 0), 6 * factor);
+    }
     const side = compareSide(groupTasks(samples)[0]);
     const { rankingData, rankTasks } =
       await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");

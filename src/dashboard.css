@@ -11376,21 +11376,33 @@ body.card-resizing * {
   margin-top: 5px;
 }
 
-.db-ranking { font-size: 12px; color: var(--db-text-dim); margin-bottom: 12px; }
-.db-ranking summary { color: var(--db-accent); cursor: pointer; font-weight: 600; }
+:is(.db-ranking, .db-project-cost) { font-size: 12px; color: var(--db-text-dim); margin-bottom: 12px; }
+:is(.db-ranking, .db-project-cost) summary { color: var(--db-accent); cursor: pointer; font-weight: 600; }
+.db-project-cost input {
+  background: var(--db-bg); color: var(--db-text); border: 1px solid var(--db-border);
+  border-radius: 5px; padding: 5px 8px; font: inherit; max-width: 100%;
+}
+.db-project-cost :is(th, td):first-child {
+  text-align: left; width: 100%; min-width: 140px; white-space: normal; overflow-wrap: anywhere;
+}
+.db-project-cost [aria-expanded="true"] { font-weight: 700; text-decoration: underline; }
+.db-project-detail { overflow-wrap: anywhere; border-left: 2px solid var(--db-accent); padding: 4px 10px; }
+.db-project-detail .db-ranking__scroll { max-height: 240px; }
+.db-project-task { padding: 7px 0; border-bottom: 1px solid var(--db-border); }
+.db-project-task button { text-align: left; }
 .db-ranking__filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0; }
 .db-ranking__filters select {
   min-width: 0; max-width: min(260px, 100%); background: var(--db-bg); color: var(--db-text);
   font: inherit; border: 1px solid var(--db-border); border-radius: 5px; padding: 4px;
 }
-.db-ranking p { margin: 5px 0; overflow-wrap: anywhere; }
+:is(.db-ranking, .db-project-cost) p { margin: 5px 0; overflow-wrap: anywhere; }
 .db-ranking__scroll { overflow-x: auto; margin: 8px 0; border: 1px solid var(--db-border); border-radius: 8px; }
-.db-ranking table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
-.db-ranking th, .db-ranking td { padding: 5px 8px; white-space: nowrap; }
-.db-ranking td { border-top: 1px solid var(--db-border); color: var(--db-text); }
+:is(.db-ranking, .db-project-cost) table { width: 100%; text-align: right; font-variant-numeric: tabular-nums; }
+:is(.db-ranking, .db-project-cost) :is(th, td) { padding: 5px 8px; white-space: nowrap; }
+:is(.db-ranking, .db-project-cost) td { border-top: 1px solid var(--db-border); color: var(--db-text); }
 .db-ranking :is(th, td):nth-child(2) { text-align: left; width: 100%; min-width: 150px; white-space: normal; }
-.db-ranking td .db-linkbtn { text-align: left; overflow-wrap: anywhere; }
-.db-ranking small { display: block; color: var(--db-text-dim); font-size: 11px; }
+:is(.db-ranking, .db-project-cost) td .db-linkbtn { text-align: left; overflow-wrap: anywhere; }
+:is(.db-ranking, .db-project-cost) small { display: block; color: var(--db-text-dim); font-size: 11px; }
 .db-ranking .db-btn[aria-pressed="true"] { color: var(--db-accent); border-color: currentColor; opacity: 1; }
 .db-ranking .db-btn + .db-btn { margin-left: 4px; }
 

@@ -19,7 +19,7 @@ const { outputFiles } = await build({
         const model_id = i === 7 ? "child-model" : "root-model";
         const request = { ...totals, ts, row_key: "r"+i, model_id, retry_count: 2, status: "completed" };
         return { ...totals, session_id: "task"+i, parent_session_id: i === 7 ? "task0" : null,
-          source: i === 5 ? "claude" : "codex", project: i === 5 ? "/two" : "/one", started_at: ts, last_at: ts, input_tokens: 100, cache_read_tokens: i ? 20 : 80,
+          source: i === 5 ? "claude" : "codex", project: i === 7 ? "/agent" : i === 5 ? "/two" : "/one", started_at: ts, last_at: ts, input_tokens: 100, cache_read_tokens: i ? 20 : 80,
           task_models: [{ ...totals, model_id }], recent_requests: [request], top_requests: [request],
           retry_stats: totals };
       });
@@ -100,10 +100,37 @@ try {
     await rows.first().locator("td .db-linkbtn").click();
     assert.match(await page.locator("h3.db-sessions__detail-title").innerText(), /task0/);
     assert.equal(await change.innerText(), "−$2.00");
+    const projects = page.locator(".db-project-cost");
+    await projects.locator("summary").click();
+    const search = projects.getByRole("searchbox");
+    await search.fill("/agent");
+    await projects.locator("[role=status]").waitFor();
+    await search.fill("ONE");
+    const project = projects.locator("tbody tr").first();
+    assert.deepEqual(await project.locator("td").allInnerTexts(), ["/one", "6", "700", "$8.00", "$2.00"]);
+    await project.locator("button").click();
+    const detail = projects.locator(".db-project-detail");
+    assert.equal(await detail.locator(".db-project-task").count(), 6);
+    assert.deepEqual(await detail.locator("tbody tr").first().locator("td").allInnerTexts(),
+      ["root-model", "6", "600", "$6.00"]);
+    await detail.getByRole("button", { name: /task1/ }).click();
+    assert.match(await page.locator("h3.db-sessions__detail-title").innerText(), /task1/);
+    await page.evaluate(() => { window.call = null; });
+    await detail.getByRole("button", { name: /child-model/ }).click();
+    await selected.locator("button").click();
+    await selected.locator("[role=status]").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.call),
+      ["get_task_request_log", { source: "codex", rowKey: "r7", startedAt: 193, sessionId: "task7" }]);
+    await search.fill("/two");
+    assert.equal(await detail.count(), 0);
+    await project.locator("button").click();
+    await page.evaluate(() => window.showTasks(4));
+    await projects.locator("[role=status]").waitFor();
+    assert.equal(await detail.count(), 0);
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log("Task comparison selection, swap, request navigation and expiry passed.");
+  console.log("Task comparison, ranking, project costs, request navigation and expiry passed.");
 } finally {
   await browser.close();
 }
