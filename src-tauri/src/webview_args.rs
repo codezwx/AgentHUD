@@ -89,7 +89,7 @@ pub(crate) fn sync_visibility(window: &tauri::WebviewWindow) {
     });
 }
 
-/// Only the dashboard and panel opt in. The native minimize/restore path
+/// Dashboard, panel, pet and session HUD opt in. The native minimize/restore path
 /// delivers WM_SIZE even when there is no matching focus transition.
 #[cfg(windows)]
 pub(crate) fn track_visibility(window: &tauri::WebviewWindow) {

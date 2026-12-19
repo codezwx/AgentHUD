@@ -89,6 +89,7 @@ mod tray_menu;
 // WebView2 建窗参数统一辅助：所有窗口共用 --process-per-site 合并渲染
 // 进程（内存压降专项，见模块注释）
 mod webview_args;
+mod window_feed;
 mod zai;
 mod zcode_crypto;
 mod zcode_sessions;
@@ -4237,6 +4238,7 @@ pub fn run() {
             agent_theme::set_agent_wallpaper_dir,
             agent_theme::restart_target_app,
             agent_theme::restart_zcode,
+            pet::pet_visibility,
             pet::get_pet_config,
             pet::set_pet_config,
             speed_hud::get_speed_hud_config,

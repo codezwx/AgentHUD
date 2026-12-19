@@ -386,6 +386,63 @@ async function checkSessionSettings() {
   }
 }
 
+async function checkPetWindow() {
+  const root = document.body.appendChild(document.createElement("div"));
+  root.id = "pet-root";
+  const visibility = [];
+  let reads = 0, destroys = 0, style = "custom:initial";
+  petFixture = async (cmd, args) => {
+    if (cmd === "get_pet_config") return { style, size: 3 };
+    if (cmd === "get_custom_pet_asset") {
+      reads++;
+      if (args.id === "slow") await pause(300);
+      return { id: args.id };
+    }
+    if (cmd === "pet_visibility") visibility.push(args.visible);
+  };
+  window.ZBarPet = {
+    create(container, params) {
+      const canvas = container.appendChild(document.createElement("canvas"));
+      canvas.title = params.customAsset.id;
+      return {
+        heartbeat() {}, feed() {},
+        setParams(next) { canvas.title = next.customAsset.id; },
+        destroy() { destroys++; canvas.remove(); },
+      };
+    },
+  };
+  const showPet = async value => {
+    visible = value;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await pause(80);
+  };
+  try {
+    visible = false;
+    await import("../src/pet-main");
+    await pause(120);
+    assert(!reads && !root.childElementCount, "Hidden pet loaded assets");
+    await showPet(true);
+    assert(root.firstChild?.title === "initial", "Pet did not start");
+    await emit("zbar://pet-params", { style: "custom:slow", size: 100 });
+    await emit("zbar://pet-params", { style: "custom:new", size: 100 });
+    await pause(350);
+    assert(root.firstChild?.title === "new", "Late pet load replaced selected asset");
+    await emit("zbar://pet-params", { style: "custom:slow", size: 100 });
+    await showPet(false);
+    const before = reads;
+    style = "custom:restored";
+    await emit("zbar://pet-params", { style, size: 90 });
+    await pause(300);
+    assert(reads === before && !root.childElementCount && destroys === 1, "Hidden pet retained or rebuilt canvas");
+    await showPet(true);
+    assert(root.firstChild?.title === "restored" && visibility.join() === "true,false,true", "Pet resume failed");
+  } finally {
+    root.remove();
+    petFixture = null;
+    delete window.ZBarPet;
+  }
+}
+
 async function checkSessionHud() {
   const host = document.body.appendChild(document.createElement("div"));
   host.id = "hud-root";
@@ -4046,7 +4103,10 @@ async function run() {
   }
   await checkCopilotLogin(shell);
   if (!dashboard) await checkPanelIdleRelease(shell);
-  else await checkSessionHud();
+  else {
+    await checkSessionHud();
+    await checkPetWindow();
+  }
 }
 const report = document.querySelector("#report");
 run().then(

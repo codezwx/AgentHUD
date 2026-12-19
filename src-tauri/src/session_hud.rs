@@ -56,7 +56,6 @@ use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::thread;
 use std::time::Duration;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
@@ -992,7 +991,6 @@ fn ensure_session_hud_window(app: &AppHandle, cfg: &SessionHudConfig) -> Result<
         return Ok(());
     }
 
-    HUD_HIDDEN.store(false, Ordering::Release);
     // 建窗初始尺寸：用户拖拽过（height 已持久化）→ 按用户尺寸恢复；
     // 自适应模式 → 高度沿用最后已知高度（关后再开恢复原列表高度），
     // 无记录时空态最小高（首帧即"暂无活跃会话"，2 秒内数据到达后由
@@ -1061,6 +1059,8 @@ fn ensure_session_hud_window(app: &AppHandle, cfg: &SessionHudConfig) -> Result<
             .map_err(|e| format!("创建会话悬浮窗失败: {e}"))?;
         let _ = win.set_size(LogicalSize::new(w, h));
         let _ = win.show();
+        #[cfg(windows)]
+        crate::webview_args::track_visibility(&win);
     }
     remember_size((w, h));
     // 新窗口诞生即递增代数：feed 线程（含被复用的旧线程）下一拍清空
@@ -1313,54 +1313,27 @@ fn persist_hud_size(size: (f64, f64)) {
 // 独立轮询器（普通 thread + flag 模式，沿用 pet.rs / usage_feed 惯例）
 // ============================================================
 
-static FEED_STOP: AtomicBool = AtomicBool::new(false);
-static FEED_HANDLE: OnceLock<Mutex<Option<thread::JoinHandle<()>>>> = OnceLock::new();
+static FEED: crate::window_feed::WindowFeed = crate::window_feed::WindowFeed::new();
 
-fn feed_handle() -> &'static Mutex<Option<thread::JoinHandle<()>>> {
-    FEED_HANDLE.get_or_init(|| Mutex::new(None))
-}
-
-/// 启动轮询线程（悬浮窗开启挂点调用）。已在运行时为幂等 no-op。
-/// 启动失败仅放弃本功能（不 panic 不阻塞调用方），下次开窗可重试。
 pub fn start_feed(app: AppHandle) {
-    let mut guard = match feed_handle().lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if guard.as_ref().is_some_and(|h| !h.is_finished()) {
-        FEED_STOP.store(false, Ordering::Relaxed);
-        return;
-    }
-    FEED_STOP.store(false, Ordering::Relaxed);
-    if let Ok(h) = thread::Builder::new()
-        .name("zbar-session-hud-feed".into())
-        .spawn(move || feed_loop(app))
-    {
-        *guard = Some(h);
-    }
+    FEED.start("zbar-session-hud-feed", Duration::from_millis(FEED_TICK_MS), move || {
+        make_tick(app.clone())
+    });
 }
 
-/// 停止轮询线程（悬浮窗关闭挂点调用）。仅置位停止标记，不 join；
-/// 线程完成当前查询周期（含 DB busy 等待）后退出。
 pub fn stop_feed() {
-    FEED_STOP.store(true, Ordering::Relaxed);
+    FEED.stop();
 }
 
-static HUD_HIDDEN: AtomicBool = AtomicBool::new(false);
-
-/// 页面订阅完成或恢复显示后重新发送首帧，避免初次推送早于监听器注册。
 #[tauri::command]
 pub fn session_hud_visibility(window: tauri::WebviewWindow, visible: bool) {
-    if window.label() != SESSION_HUD_WINDOW_LABEL {
-        return;
+    if window.label() == SESSION_HUD_WINDOW_LABEL {
+        FEED.visible(visible);
+        crate::webview_args::set_idle(&window, !visible);
     }
-    if visible {
-        bump_window_epoch();
-    }
-    HUD_HIDDEN.store(!visible, Ordering::Release);
 }
 
-fn feed_loop(app: AppHandle) {
+fn make_tick(app: AppHandle) -> impl FnMut() {
     // 变化检测缓存（快照序列化字节）与最后同步的窗口逻辑尺寸
     let mut cache: Option<String> = None;
     let mut last_size: Option<(f64, f64)> = None;
@@ -1378,19 +1351,7 @@ fn feed_loop(app: AppHandle) {
     let mut last_fallback: BTreeMap<String, Option<SpeedSnapshot>> = BTreeMap::new();
     // 拍交替标志：首拍必为 DB 拍（速度拍依赖已有快照）
     let mut db_tick = false;
-    loop {
-        if FEED_STOP.load(Ordering::Relaxed) {
-            return;
-        }
-        if HUD_HIDDEN.load(Ordering::Acquire) {
-            if last_snapshot.take().is_some() {
-                monitor = RolloutMonitor::default();
-                last_fallback.clear();
-                cache = None;
-            }
-            thread::sleep(Duration::from_millis(FEED_TICK_MS));
-            continue;
-        }
+    move || {
         let now_epoch = window_epoch();
         if now_epoch != epoch {
             epoch = now_epoch;
@@ -1426,13 +1387,6 @@ fn feed_loop(app: AppHandle) {
                 &mut last_snapshot,
                 &last_fallback,
             );
-        }
-        // 分段睡眠：sleep 期间可及时感知 stop（拍内处理期间不响应）
-        for _ in 0..(FEED_TICK_MS / 100) {
-            if FEED_STOP.load(Ordering::Relaxed) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(100));
         }
     }
 }

@@ -109,57 +109,61 @@ const main = async () => {
   const root = document.getElementById("pet-root");
   if (!root || !window.ZBarPet) return; // 核心未加载（异常环境）静默退出
 
-  // 初始参数：窗口由 Rust 侧创建（尺寸/位置已按配置就位），此处只取
-  // 形象与边长渲染宠物本体；读取失败按核心默认（内置智谱娘 / 档 3）
-  // 渲染（DEFAULT_PET_STYLE 与 Rust 侧同源；V8 起合法值恒为 custom:*）。
-  // 配置的 size 为档位（1~5），渲染前按本窗口所在屏幕逻辑高换算成 px
-  // （window.screen.height 为 webview 逻辑像素，与 Rust 侧建窗换算同
-  // 口径；取不到时 petSizePx 内部兜底 1080）。后续参数变化经
-  // zbar://pet-params 事件接收，其 size 已由 Rust 侧换算为 px
+  const factory = window.ZBarPet;
+  let pet: ZBarPetInstance | null = null;
   let style = DEFAULT_PET_STYLE;
-  let size = 70; /* 档 3 @1080 兜底观感 */
-  try {
-    const cfg = await invoke<PetConfigPayload>("get_pet_config");
-    style = cfg.style || style;
-    if (cfg.size) size = petSizePx(cfg.size, window.screen?.height ?? 0);
-  } catch {
-    /* 静默：保持默认参数 */
-  }
-  const asset = await fetchCustomAsset(style);
-  const pet = window.ZBarPet.create(root, { style, size, customAsset: asset });
-  if (!pet) return; // 画布不可用（极端环境）静默退出
-  markDragRegion(root);
+  let size = 70;
+  let revision = 0;
+  let visible = false;
 
-  // 数据流：独立轮询器推送的 usage-data.js 同构摘要（v/ts/la/turns/runs）。
-  // 事件到达本身即"数据源存活"的信号——每收到一次就喂一次心跳
-  //（heartbeat），核心陈旧判定据此感知 AgentHUD/轮询器退出（事件停流 →
-  // 心跳停滞 → 沉睡）；查询失败时轮询器静默跳过不推事件，天然降级。
-  try {
-    await listen("zbar://pet-usage", (e) => {
-      pet.heartbeat(Date.now());
-      pet.feed(e.payload);
-    });
-  } catch {
-    /* 监听失败保持沉睡观感（无数据则宠物自然入睡） */
-  }
+  // 同 id 重新导入也需刷新资产。慢请求不得覆盖后来的切换或在隐藏后重建画布。
+  const refresh = async (readConfig: boolean) => {
+    const id = ++revision;
+    if (readConfig) {
+      try {
+        const cfg = await invoke<PetConfigPayload>("get_pet_config");
+        if (id !== revision) return;
+        style = cfg.style || style;
+        if (cfg.size) size = petSizePx(cfg.size, window.screen?.height ?? 0);
+      } catch { /* 使用最后已知配置 */ }
+    }
+    const customAsset = await fetchCustomAsset(style);
+    if (id !== revision || !visible) return;
+    const params = { style, size, customAsset };
+    if (pet) pet.setParams(params);
+    else {
+      pet = factory.create(root, params);
+      if (pet) void invoke("pet_visibility", { visible: true }).catch(() => {});
+    }
+    markDragRegion(root);
+  };
 
-  // 参数流：设置页改形象/大小时 Rust 侧推送（窗口尺寸由 Rust 侧同步调整）。
-  // custom:* 形象每次都重取资产（导入替换后 Rust 会重推参数事件）
-  try {
-    await listen<{ style?: string; size?: number }>(
-      "zbar://pet-params",
-      (e) => {
-        const nextStyle = e.payload?.style;
-        void (async () => {
-          const customAsset = await fetchCustomAsset(nextStyle ?? "");
-          pet.setParams({ ...e.payload, customAsset });
-          markDragRegion(root); // 形象热切换重建画布后补挂拖动属性
-        })();
-      }
-    );
-  } catch {
-    /* 静默：参数保持初始值 */
-  }
+  await Promise.allSettled([
+    listen("zbar://pet-usage", (e) => {
+      pet?.heartbeat(Date.now());
+      pet?.feed(e.payload);
+    }),
+    listen<{ style?: string; size?: number }>("zbar://pet-params", (e) => {
+      style = e.payload.style || style;
+      size = e.payload.size || size;
+      if (visible) void refresh(false);
+    }),
+  ]);
+
+  const syncVisibility = () => {
+    if (visible === !document.hidden) return;
+    visible = !document.hidden;
+    if (visible) {
+      void refresh(true);
+    } else {
+      revision++;
+      pet?.destroy();
+      pet = null;
+      void invoke("pet_visibility", { visible: false }).catch(() => {});
+    }
+  };
+  document.addEventListener("visibilitychange", syncVisibility);
+  syncVisibility();
 };
 
 void main();

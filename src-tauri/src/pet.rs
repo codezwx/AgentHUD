@@ -38,9 +38,8 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
-use std::thread;
 use std::time::Duration;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
@@ -616,6 +615,8 @@ fn ensure_pet_window(app: &AppHandle, cfg: &PetConfig) -> Result<(), String> {
             .map_err(|e| format!("创建宠物窗口失败: {e}"))?;
         let _ = win.set_size(LogicalSize::new(size as f64, win_h));
         let _ = win.show();
+        #[cfg(windows)]
+        crate::webview_args::track_visibility(&win);
     }
     Ok(())
 }
@@ -757,58 +758,32 @@ fn persist_pet_pos(pos: (f64, f64)) {
 }
 
 // ============================================================
-// 独立状态轮询器（普通 thread + flag 模式，沿用 usage_feed 惯例）
+// 独立状态轮询器（监听页面可见性，隐藏时释放本轮缓存并等待唤醒）
 // ============================================================
 
-static FEED_STOP: AtomicBool = AtomicBool::new(false);
-static FEED_HANDLE: OnceLock<Mutex<Option<thread::JoinHandle<()>>>> = OnceLock::new();
+static FEED: crate::window_feed::WindowFeed = crate::window_feed::WindowFeed::new();
 
-fn feed_handle() -> &'static Mutex<Option<thread::JoinHandle<()>>> {
-    FEED_HANDLE.get_or_init(|| Mutex::new(None))
-}
-
-/// 启动轮询线程（宠物窗口开启挂点调用）。已在运行时为幂等 no-op。
-/// 启动失败仅放弃本功能（不 panic 不阻塞调用方），下次开窗可重试。
 pub fn start_feed(app: AppHandle) {
-    let mut guard = match feed_handle().lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if guard.as_ref().is_some_and(|h| !h.is_finished()) {
-        FEED_STOP.store(false, Ordering::Relaxed);
-        return;
-    }
-    FEED_STOP.store(false, Ordering::Relaxed);
-    if let Ok(h) = thread::Builder::new()
-        .name("zbar-pet-feed".into())
-        .spawn(move || feed_loop(app))
-    {
-        *guard = Some(h);
-    }
+    FEED.start("zbar-pet-feed", Duration::from_millis(FEED_INTERVAL_MS), move || {
+        make_tick(app.clone())
+    });
 }
 
-/// 停止轮询线程（宠物窗口关闭挂点调用）。仅置位停止标记，不 join；
-/// 线程完成当前查询周期（含 DB busy 等待，最长约 3 秒余）后退出。
 pub fn stop_feed() {
-    FEED_STOP.store(true, Ordering::Relaxed);
+    FEED.stop();
 }
 
-fn feed_loop(app: AppHandle) {
-    // 变化检测缓存：(turns+runs 序列化字节, 上轮 ts)
-    let mut cache: Option<(String, i64)> = None;
-    loop {
-        if FEED_STOP.load(Ordering::Relaxed) {
-            return;
-        }
-        poll_once(&app, &mut cache);
-        // 分段睡眠：sleep 期间可及时感知 stop（poll_once 期间不响应）
-        for _ in 0..(FEED_INTERVAL_MS / 100) {
-            if FEED_STOP.load(Ordering::Relaxed) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(100));
-        }
+#[tauri::command]
+pub fn pet_visibility(window: tauri::WebviewWindow, visible: bool) {
+    if window.label() == PET_WINDOW_LABEL {
+        FEED.visible(visible);
+        crate::webview_args::set_idle(&window, !visible);
     }
+}
+
+fn make_tick(app: AppHandle) -> impl FnMut() {
+    let mut cache = None;
+    move || poll_once(&app, &mut cache)
 }
 
 /// 单轮轮询：读库 → 构造摘要 → emit 给宠物窗口。任何失败静默跳过本轮
@@ -1730,20 +1705,6 @@ mod tests {
         assert!(out.is_none(), "无 turn_usage 表应返回 None（宠物沉睡）");
         drop(conn);
         let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn 轮询器_启停标志与幂等() {
-        // stop 置位后 is_running 线程退出标志可观测：这里只验证标志语义
-        // （真实线程生命周期由 start_feed 的句柄复用逻辑保证，同
-        // usage_feed 模式，无 AppHandle 无法在单测中起线程）
-        FEED_STOP.store(false, Ordering::Relaxed);
-        assert!(!FEED_STOP.load(Ordering::Relaxed));
-        stop_feed();
-        assert!(FEED_STOP.load(Ordering::Relaxed));
-        // 重新置回运行态（模拟 start_feed 的清位路径）
-        FEED_STOP.store(false, Ordering::Relaxed);
-        assert!(!FEED_STOP.load(Ordering::Relaxed));
     }
 
     #[test]
