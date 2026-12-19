@@ -328,6 +328,85 @@ mockIPC(async (cmd, args) => {
   throw Error("No fixture for " + cmd);
 }, { shouldMockEvents: true });
 
+async function checkWallpaperPreviews() {
+  const { requestWallpaperThumb, peekWallpaperThumb } = await import("../src/dashboard/wallpaperThumb");
+  const { WallpaperThumbPreview } = await import("../src/dashboard/WallpaperThumbPreview");
+  const { I18nProvider } = await import("../src/i18n");
+  const { createElement: h } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const original = window.__TAURI_INTERNALS__.convertFileSrc;
+  const { fetch, IntersectionObserver } = window;
+  const entries = Array.from({length: 120}, (_, i) => ({
+    previewPath: "fixture-" + i, kind: "image", fileName: i + ".jpg",
+  }));
+  const targets = new Set();
+  let notify, observers = 0, reads = 0, size = 12;
+  try {
+    window.IntersectionObserver = class {
+      constructor(cb) { notify = cb; observers++; }
+      observe(el) { targets.add(el); }
+      unobserve(el) { targets.delete(el); }
+      disconnect() { observers--; }
+    };
+    window.__TAURI_INTERNALS__.convertFileSrc = () =>
+      "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"/>') + "#";
+    window.fetch = async () => {
+      reads++;
+      return new Response(null, { headers: { "Content-Length": String(size) } });
+    };
+    const requests = entries.map(requestWallpaperThumb);
+    const duplicate = requestWallpaperThumb(entries[119]);
+    duplicate.cancel();
+    duplicate.cancel();
+    const results = await Promise.all(requests.map(r => r.promise));
+    assert(results.every(r => r?.state === "ready") && reads === 120, "Shared thumbnail cancelled or decoded twice");
+    const cached = entries.filter(e => peekWallpaperThumb(e.previewPath));
+    assert(cached.length === 96, "Unbounded thumbnail cache");
+    size++;
+    await requestWallpaperThumb(cached[0]).promise;
+    assert(reads === 121, "Replaced wallpaper triggered duplicate HEAD");
+    const before = visible;
+    visible = true;
+    // 复用已缓存的封面，只检查悬停和卸载，不依赖环境视频编码支持。
+    const cards = [...entries.slice(0, -1), { ...entries[119], kind: "video" }];
+    const render = hover => root.render(h(I18nProvider, null, cards.map(entry =>
+      h(WallpaperThumbPreview, { entry, label: entry.fileName, key: entry.previewPath, hovered: hover && entry.kind === "video" }))));
+    render(false);
+    await pause(200);
+    assert(observers === 1 && targets.size === 120 && !host.querySelector("img"), "Offscreen previews mounted");
+    const near = Array.from(targets).slice(-6).map(target => ({ target, isIntersecting: true }));
+    notify(near.slice(0, -1));
+    await pause(250);
+    assert(host.querySelectorAll("img").length === 5, "Visible previews missing");
+    size--;
+    notify(near.slice(-1));
+    await pause(160);
+    render(true);
+    await pause(55);
+    assert(!host.querySelector("video"), "Brief hover started video");
+    await pause(180);
+    const video = host.querySelector("video");
+    assert(video?.hasAttribute("src"), "Hover preview missing");
+    notify(near.slice(-1).map(item => ({ ...item, isIntersecting: false })));
+    await pause(80);
+    assert(!video.isConnected && !video.hasAttribute("src"), "Offscreen video retained its source");
+    visible = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await pause(100);
+    assert(!host.querySelector("img"), "Hidden previews retained images");
+    visible = before;
+  } finally {
+    root.unmount();
+    host.remove();
+    window.IntersectionObserver = IntersectionObserver;
+    window.fetch = fetch;
+    window.__TAURI_INTERNALS__.convertFileSrc = original;
+  }
+  assert(!observers && !targets.size, "Preview observer leaked");
+}
+
 async function checkQuotaAnchors() {
   const { calculateAgentQuotaDeltas, latestQuotaAnchors } = await import("../src/agentQuota");
   const sample = (ts, key, used_pct, reset_at) => ({
@@ -3578,6 +3657,7 @@ async function checkVisibleInterval() {
 
 async function run() {
   await checkVisibleInterval();
+  if (dashboard) await checkWallpaperPreviews();
   if (dashboard) await import("../src/dashboard-main");
   else await import("../src/main");
   await pause(2600);

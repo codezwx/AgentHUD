@@ -5,7 +5,7 @@
  * - 上下文开关：WallpaperThumbModeContext（默认 false）。ThemePanel 是
  *   共用组件，目前只有主窗口皮肤页挂载（SkinPage 包 Provider 置 true）；
  *   未包 Provider 的场景拿默认值，预览保持原有 <img>/<video> 形态；
- * - 缓存两层：内存 Map（窗口会话内一直有效，切走再切回不重新生成；条目
+ * - 缓存两层：内存 Map（按最近访问顺序淘汰，超出预算后可从持久层恢复；条目
  *   记住生成时的文件大小，卡片每次挂载 / 列表刷新时入队做一次 HEAD 校验，
  *   文件在同一路径被替换或损坏时跟着刷新）+ IndexedDB 持久层（库
  *   agenthud-wallpaper-thumbs，记录 {src,size,at}，以 HEAD 的 content-length
@@ -86,11 +86,44 @@ const THUMB_CONCURRENCY = 3;
 /** 内存层条目：结果 + 生成时的文件大小（HEAD content-length；未知记 -1），
  *  供卡片每次挂载 / 列表刷新时的会话内校验比对 */
 interface MemThumbEntry {
-  result: WallpaperThumbResult;
+  result: Extract<WallpaperThumbResult, { state: "ready" }>;
   size: number;
 }
 
+// 同时限制条数与编码字符串总长度，避免透明 PNG 挤占过多内存。
+const MAX_THUMBS = 96;
+const MAX_CHARS = 6 * 1024 * 1024;
 const memCache = new Map<string, MemThumbEntry>();
+let cachedChars = 0;
+
+function forgetThumb(key: string) {
+  const old = memCache.get(key);
+  if (!old) return;
+  cachedChars -= old.result.src.length;
+  memCache.delete(key);
+}
+
+function rememberThumb(key: string, item: MemThumbEntry) {
+  forgetThumb(key);
+  const length = item.result.src.length;
+  if (length > MAX_CHARS) return;
+  while (memCache.size >= MAX_THUMBS || cachedChars + length > MAX_CHARS) {
+    const oldest = memCache.keys().next();
+    if (oldest.done) break;
+    forgetThumb(oldest.value);
+  }
+  memCache.set(key, item);
+  cachedChars += length;
+}
+
+function recentThumb(key: string) {
+  const item = memCache.get(key);
+  if (item) {
+    memCache.delete(key);
+    memCache.set(key, item);
+  }
+  return item;
+}
 
 /** direct 全局标记：一旦确认本环境读不了像素，后续所有条目直接走 direct */
 let directSession = false;
@@ -103,7 +136,7 @@ function markDirect(): void {
 
 /** 同步读内存缓存（供预览组件首帧渲染直接出 <img>，不经过骨架） */
 export function peekWallpaperThumb(key: string): WallpaperThumbResult | null {
-  return memCache.get(key)?.result ?? null;
+  return recentThumb(key)?.result ?? null;
 }
 
 /* ---------- IndexedDB 持久层 ---------- */
@@ -310,7 +343,11 @@ function encodeThumbnail(
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL(mime, quality);
+    try {
+      return canvas.toDataURL(mime, quality);
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
   } catch {
     return null;
   }
@@ -572,10 +609,10 @@ async function captureImage(
 /** 单键取缩略图：内存未命中时并行 HEAD + 读持久层；持久记录的 size 与
  *  HEAD 的 content-length 一致才采用；否则生成并回写两层缓存。取帧地址
  *  按文件大小追加查询串（mediaUrl），绕开 WebKit 对 asset URL 的内存缓存 */
-async function loadThumb(entry: WallpaperEntry): Promise<WallpaperThumbResult> {
+async function loadThumb(entry: WallpaperEntry, knownSize?: number): Promise<WallpaperThumbResult> {
   const key = entry.previewPath;
   const url = convertFileSrc(key);
-  const [headLen, record] = await Promise.all([headSize(url), idbGet(key)]);
+  const [headLen, record] = await Promise.all([knownSize ?? headSize(url), idbGet(key)]);
   // 持久记录有效性防御（IndexedDB 里可能存了损坏值）：src 必须是图片
   // data URL、size 必须是数字，不满足当没有记录
   const validRecord =
@@ -599,7 +636,7 @@ async function loadThumb(entry: WallpaperEntry): Promise<WallpaperThumbResult> {
       w: 0,
       h: 0,
     };
-    memCache.set(key, { result: hit, size: headLen });
+    rememberThumb(key, { result: hit, size: headLen });
     return hit;
   }
   // 取帧地址追加按文件大小区分的查询串：asset 协议的响应没有
@@ -619,7 +656,7 @@ async function loadThumb(entry: WallpaperEntry): Promise<WallpaperThumbResult> {
   // 对象、组件重新请求即自动重试；真正损坏的文件每次挂载多花一次生成开销，
   // 可接受）；direct 由会话级标记兜底，无需逐键缓存
   if (result.state === "ready") {
-    memCache.set(key, {
+    rememberThumb(key, {
       result,
       size: typeof headLen === "number" ? headLen : -1,
     });
@@ -633,7 +670,7 @@ async function loadThumb(entry: WallpaperEntry): Promise<WallpaperThumbResult> {
   } else if (result.state === "failed") {
     // 生成失败：清内存条目（重新生成路径可能压着旧条目）+ 删持久记录，
     // 避免坏图残留
-    memCache.delete(key);
+    forgetThumb(key);
     idbDelete(key);
   }
   return result;
@@ -651,18 +688,20 @@ async function revalidateThumb(
   entry: WallpaperEntry,
 ): Promise<WallpaperThumbResult> {
   const key = entry.previewPath;
-  const cached = memCache.get(key);
+  const cached = recentThumb(key);
   if (!cached) return loadThumb(entry);
   const head = await headSize(convertFileSrc(key));
   if (head === null || head === "unknown") return cached.result;
   if (head === "missing") {
-    memCache.delete(key);
+    forgetThumb(key);
+    idbDelete(key);
     return { state: "failed" };
   }
   if (head === cached.size) return cached.result;
+  forgetThumb(key);
   // 环境已确认取不了帧时不反复尝试媒体加载，直接 direct
   if (directSession) return { state: "direct" };
-  return loadThumb(entry);
+  return loadThumb(entry, head);
 }
 
 /* ---------- 并发队列（并发 3，先进先出，支持取消排队） ---------- */
@@ -749,6 +788,20 @@ function releaseInflight(key: string, slot: InflightSlot): boolean {
   return cancelledNow;
 }
 
+// 观察器退出、组件卸载可能连续取消同一个句柄，每个订阅只释放一次。
+function subscribe(key: string, slot: InflightSlot): QueuedThumbRequest {
+  slot.refs++;
+  let released = false;
+  return {
+    promise: slot.req.promise,
+    cancel() {
+      if (released) return false;
+      released = true;
+      return releaseInflight(key, slot);
+    },
+  };
+}
+
 function immediateRequest(
   result: WallpaperThumbResult,
 ): QueuedThumbRequest {
@@ -766,37 +819,28 @@ export function requestWallpaperThumb(
   entry: WallpaperEntry,
 ): QueuedThumbRequest {
   const key = entry.previewPath;
-  const cached = memCache.get(key);
+  const cached = recentThumb(key);
   // 已有 ready 条目优先于 direct 会话标记（已拿到的是真实成果，只需校验）
   if (!cached && directSession) return immediateRequest(DIRECT_RESULT);
   const slot = inflight.get(key);
-  if (slot) {
-    slot.refs += 1;
-    return {
-      promise: slot.req.promise,
-      cancel: () => releaseInflight(key, slot),
-    };
-  }
+  if (slot) return subscribe(key, slot);
   // 内存命中也要再校验一次（每挂载 / 每列表刷新一次）：文件被替换或损坏
   // 时会话内跟着刷新；校验在并发队列里执行，保持懒加载与并发上限
   const req = enqueue(
     cached ? () => revalidateThumb(entry) : () => loadThumb(entry),
   );
-  const fresh: InflightSlot = { req, refs: 1 };
+  const fresh: InflightSlot = { req, refs: 0 };
   inflight.set(key, fresh);
   void req.promise.then(() => {
     // 结算（完成或取消）后清理合并槽，避免拦住后续新请求
     if (inflight.get(key) === fresh) inflight.delete(key);
   });
-  return {
-    promise: req.promise,
-    cancel: () => releaseInflight(key, fresh),
-  };
+  return subscribe(key, fresh);
 }
 
 /* ---------- 挂载登记与持久层清理 ---------- */
 
-const mountedKeys = new Set<string>();
+const mountedKeys = new Map<string, number>();
 let pruneTimer = 0;
 let prunedRound = false;
 
@@ -807,7 +851,7 @@ let prunedRound = false;
  */
 export function registerThumbMount(key: string): () => void {
   const firstOfRound = mountedKeys.size === 0;
-  mountedKeys.add(key);
+  mountedKeys.set(key, (mountedKeys.get(key) ?? 0) + 1);
   if (firstOfRound) prunedRound = false;
   if (pruneTimer) window.clearTimeout(pruneTimer);
   pruneTimer = window.setTimeout(() => {
@@ -816,9 +860,15 @@ export function registerThumbMount(key: string): () => void {
     if (prunedRound || mountedKeys.size === 0) return;
     prunedRound = true;
     // 传拷贝：事务回调异步执行时集合可能已变（组件卸载），避免误删
-    void idbPrune(new Set(mountedKeys));
+    void idbPrune(new Set(mountedKeys.keys()));
   }, PRUNE_DELAY_MS);
   return () => {
-    mountedKeys.delete(key);
+    const count = mountedKeys.get(key) ?? 0;
+    if (count > 1) mountedKeys.set(key, count - 1);
+    else mountedKeys.delete(key);
+    if (!mountedKeys.size) {
+      window.clearTimeout(pruneTimer);
+      pruneTimer = 0;
+    }
   };
 }
