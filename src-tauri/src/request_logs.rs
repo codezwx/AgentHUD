@@ -2902,7 +2902,7 @@ pub fn collect_model_usage(
                 }
             }
         });
-        let Some(conn) = remote_source.or(local.as_ref()) else { continue };
+        let Some(conn) = remote_source.map(|stage| &stage.conn).or(local.as_ref()) else { continue };
         if let (Some(prev), Some((prev_from, prev_to))) = (&mut prev_summary, prev_window) {
             match previous_usage(conn, source, prev_from, prev_to, &pricing.usd) {
                 Ok(totals) => {

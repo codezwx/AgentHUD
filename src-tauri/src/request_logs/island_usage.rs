@@ -1,6 +1,13 @@
 use super::*;
 use crate::sync::{RemoteUsageRecord, RemoteUsageRecords, RemoteUsageRecordsRequest};
 
+pub(super) struct RemoteStage {
+    pub(super) conn: Connection,
+    sources: std::collections::BTreeSet<String>,
+    speed_from_ms: Option<i64>,
+    local_attached: std::cell::Cell<bool>,
+}
+
 /// 同步服务的明细分页写入临时 SQLite 库，供本机/远端复用同一套聚合 SQL。
 /// 「全部」可能有很长的历史，临时库随连接释放，单次网络响应最多 5000 行。
 pub(super) fn load_remote_usage(
@@ -8,7 +15,7 @@ pub(super) fn load_remote_usage(
     to_ms: i64,
     device: Option<&str>,
     speed_from_ms: Option<i64>,
-) -> Result<Connection, String> {
+) -> Result<RemoteStage, String> {
     let cfg = crate::sync::load_sync_config()?;
     let request = remote_usage_request(&cfg, from_ms, to_ms, device)?;
     load_remote_usage_with(request, speed_from_ms, |req| {
@@ -37,7 +44,7 @@ fn load_remote_usage_with(
     mut req: RemoteUsageRecordsRequest,
     speed_from_ms: Option<i64>,
     mut fetch: impl FnMut(RemoteUsageRecordsRequest) -> Result<RemoteUsageRecords, String>,
-) -> Result<Connection, String> {
+) -> Result<RemoteStage, String> {
     let mut conn = Connection::open("").map_err(|e| e.to_string())?;
     conn.execute_batch(
         "CREATE TABLE remote_usage (
@@ -45,39 +52,58 @@ fn load_remote_usage_with(
             model_id TEXT, provider_id TEXT, input_tokens INTEGER, output_tokens INTEGER,
             cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER,
             computed_total_tokens INTEGER, duration_ms REAL, time_to_first_token_ms REAL,
-            status TEXT, service_tier TEXT, session_id TEXT, usage_project TEXT, speed_row TEXT,
+            status TEXT, service_tier TEXT, session_id TEXT, usage_project TEXT,
+            evidence TEXT, reasoning_tokens INTEGER, project_key TEXT, project_display TEXT,
+            raw_status TEXT, error_code TEXT, retry_count INTEGER, timing_estimated INTEGER,
             PRIMARY KEY (device_id, source, local_rowid)
         );",
     )
     .map_err(|e| e.to_string())?;
 
+    let mut sources = std::collections::BTreeSet::new();
+    let devices: Vec<_> = req.devices.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let excluded: Vec<_> = req.exclude_device.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
     while req.from_ms < req.to_ms {
         let page = fetch(req.clone())?;
         let Some(oldest) = page.rows.last().map(|row| row.started_at) else {
             break;
         };
+        if page.rows.iter().any(|row| row.started_at < req.from_ms || row.started_at >= req.to_ms) {
+            return Err("同步服务返回了范围外的用量明细".into());
+        }
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         {
             let mut insert = tx
                 .prepare_cached(
                     "INSERT OR REPLACE INTO remote_usage VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17, ?18
+                    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
                 )",
                 )
                 .map_err(|e| e.to_string())?;
             for row in &page.rows {
-                if !is_remote_source(&row.source) {
+                if !is_remote_source(&row.source)
+                    || if devices.is_empty() {
+                        excluded.contains(&row.device_id.as_str())
+                    } else {
+                        !devices.contains(&row.device_id.as_str())
+                    }
+                {
                     continue;
+                }
+                if !sources.contains(&row.source) {
+                    sources.insert(row.source.clone());
                 }
                 let project = row
                     .project_key
                     .as_deref()
                     .filter(|key| !key.trim().is_empty())
                     .or(row.project_display.as_deref());
-                let speed = speed_from_ms
-                    .filter(|from| row.started_at >= *from)
-                    .map(|_| serde_json::to_string(row))
+                // 常用字段直接复用聚合列。只为本期保留还原记录所需的附加字段。
+                let detail = speed_from_ms.is_some_and(|from| row.started_at >= from);
+                let evidence = row.speed_evidence.as_ref()
+                    .filter(|_| detail)
+                    .map(serde_json::to_string)
                     .transpose()
                     .map_err(|e| e.to_string())?;
                 insert
@@ -99,13 +125,20 @@ fn load_remote_usage_with(
                         row.service_tier,
                         row.session_id,
                         project,
-                        speed,
+                        evidence,
+                        detail.then_some(row.reasoning_tokens),
+                        row.project_key.as_deref().filter(|_| detail),
+                        row.project_display.as_deref().filter(|_| detail),
+                        row.status.as_deref().filter(|_| detail),
+                        row.error_code.as_deref().filter(|_| detail),
+                        detail.then_some(row.retry_count),
+                        row.timing_estimated.filter(|_| detail),
                     ])
                     .map_err(|e| e.to_string())?;
             }
         }
         tx.commit().map_err(|e| e.to_string())?;
-        if req.offset + page.rows.len() as i64 >= page.total {
+        if req.offset.saturating_add(page.rows.len() as i64) >= page.total {
             break;
         }
         // 只在同毫秒内使用 offset。较新的请求在翻页期间入库时不会推移整页。
@@ -116,11 +149,8 @@ fn load_remote_usage_with(
             .take_while(|row| row.started_at == oldest)
             .count() as i64;
         let next_to = oldest.saturating_add(1);
-        if next_to > req.to_ms {
-            return Err("同步服务返回了范围外的用量明细".into());
-        }
         req.offset = if next_to == req.to_ms {
-            req.offset + tied
+            req.offset.saturating_add(tied)
         } else {
             tied
         };
@@ -128,29 +158,22 @@ fn load_remote_usage_with(
     }
     conn.execute_batch("CREATE INDEX remote_usage_source_time ON remote_usage(source, started_at)")
         .map_err(|e| e.to_string())?;
-    Ok(conn)
+    Ok(RemoteStage { conn, sources, speed_from_ms, local_attached: std::cell::Cell::new(false) })
 }
 
 pub(super) fn select_source(
-    staging: &Connection,
+    stage: &RemoteStage,
     source: &'static str,
     local: Option<&Connection>,
 ) -> rusqlite::Result<bool> {
-    let has_remote = staging.query_row(
-        "SELECT EXISTS(SELECT 1 FROM remote_usage WHERE source = ?1)",
-        [source],
-        |row| row.get::<_, bool>(0),
-    )?;
-    if !has_remote {
+    if !stage.sources.contains(source) {
         return Ok(false);
     }
+    let staging = &stage.conn;
     staging.execute_batch("DROP VIEW IF EXISTS temp.model_usage")?;
-    if staging.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name = 'local_usage')",
-        [],
-        |row| row.get::<_, bool>(0),
-    )? {
+    if stage.local_attached.get() {
         staging.execute_batch("DETACH DATABASE local_usage")?;
+        stage.local_attached.set(false);
     }
     let local_select = if let Some(local) = local {
         let path = local
@@ -164,14 +187,17 @@ pub(super) fn select_source(
             "ATTACH DATABASE ?1 AS local_usage",
             [format!("file:{escaped}?mode=ro")],
         )?;
+        stage.local_attached.set(true);
+        let columns = local.prepare("SELECT * FROM model_usage LIMIT 0")?;
+        let has = |name: &str| columns.column_index(name).is_ok();
         let column = |name| {
-            if crate::db::has_column(local, "model_usage", name) {
+            if has(name) {
                 name
             } else {
                 "NULL"
             }
         };
-        let tokens = usage_token_sql(local, source);
+        let tokens = token_sql_for_columns(source, has);
         let input = &tokens.input;
         let output = &tokens.output;
         let read = &tokens.cache_read;
@@ -208,19 +234,51 @@ pub(super) fn select_source(
 }
 
 pub(super) fn speed_rows(
-    staging: &Connection,
+    stage: &RemoteStage,
     source: &str,
 ) -> Result<Vec<RemoteUsageRecord>, String> {
-    let mut stmt = staging
-        .prepare("SELECT speed_row FROM remote_usage WHERE source = ?1 AND speed_row IS NOT NULL")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([source], |row| row.get::<_, String>(0))
-        .map_err(|e| e.to_string())?;
-    rows.map(|row| {
-        serde_json::from_str(&row.map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-    })
-    .collect()
+    let Some(from) = stage.speed_from_ms else { return Ok(Vec::new()) };
+    let mut stmt = stage.conn.prepare(
+        "SELECT device_id, local_rowid, started_at, model_id, provider_id, input_tokens,
+                output_tokens, cache_read_input_tokens, cache_creation_input_tokens,
+                computed_total_tokens, duration_ms, time_to_first_token_ms, service_tier,
+                session_id, evidence, reasoning_tokens, project_key, project_display,
+                raw_status, error_code, retry_count, timing_estimated
+         FROM remote_usage WHERE source = ?1 AND started_at >= ?2"
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![source, from], |row| {
+        let evidence: Option<String> = row.get(14)?;
+        let speed_evidence = evidence.as_deref().map(serde_json::from_str).transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(
+                14, rusqlite::types::Type::Text, Box::new(e)
+            ))?;
+        Ok(RemoteUsageRecord {
+            device_id: row.get(0)?,
+            source: source.to_string(),
+            local_rowid: row.get(1)?,
+            started_at: row.get(2)?,
+            model_id: row.get(3)?,
+            provider_id: row.get(4)?,
+            input_tokens: row.get(5)?,
+            output_tokens: row.get(6)?,
+            cache_read_input_tokens: row.get(7)?,
+            cache_creation_input_tokens: row.get(8)?,
+            computed_total_tokens: row.get(9)?,
+            duration_ms: row.get(10)?,
+            time_to_first_token_ms: row.get(11)?,
+            service_tier: row.get(12)?,
+            session_id: row.get(13)?,
+            speed_evidence,
+            reasoning_tokens: row.get(15)?,
+            project_key: row.get(16)?,
+            project_display: row.get(17)?,
+            status: row.get(18)?,
+            error_code: row.get(19)?,
+            retry_count: row.get(20)?,
+            timing_estimated: row.get(21)?,
+        })
+    }).map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -300,24 +358,24 @@ mod tests {
         assert!(!select_source(&all, "claude", None).unwrap());
         let pricing = BTreeMap::new();
         let (models, _, _) =
-            query_source_model_usage(&all, "codex", from, now, &pricing, 1.0).unwrap();
+            query_source_model_usage(&all.conn, "codex", from, now, &pricing, 1.0).unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].total_tokens, 130);
         assert_eq!(models[0].requests, 4);
         assert_eq!(models[0].avg_duration_ms, Some(325.0));
         assert_eq!(
-            query_source_model_usage(&all, "codex", previous, from, &pricing, 1.0)
+            query_source_model_usage(&all.conn, "codex", previous, from, &pricing, 1.0)
                 .unwrap()
                 .0[0]
                 .total_tokens,
             30
         );
-        let fast = query_codex_modes(&all, from, now).unwrap();
+        let fast = query_codex_modes(&all.conn, from, now).unwrap();
         assert_eq!(fast.modes["fast"].total_tokens, 120);
         assert_eq!(fast.modes["standard"].total_tokens, 10);
         assert_eq!(speed_rows(&all, "codex").unwrap().len(), 3);
         let trends = query_source_model_usage_trend(
-            &all,
+            &all.conn,
             "codex",
             from,
             now,
@@ -330,7 +388,7 @@ mod tests {
             130
         );
         assert_eq!(
-            query_source_activity(&all, "codex", from, now, true)
+            query_source_activity(&all.conn, "codex", from, now, true)
                 .unwrap()
                 .heat
                 .iter()
@@ -340,7 +398,7 @@ mod tests {
         );
         let mut projects = BTreeMap::new();
         let mut sessions = BTreeMap::new();
-        query_source_groups(&all, "codex", from, now, &pricing, 1.0, &mut projects, &mut sessions).unwrap();
+        query_source_groups(&all.conn, "codex", from, now, &pricing, 1.0, &mut projects, &mut sessions).unwrap();
         assert_eq!(projects["/remote/project"].total_tokens, 120);
         assert_eq!(projects["/local/project"].total_tokens, 10);
         assert_eq!(sessions["session-remote"].total_tokens, 100);
@@ -349,7 +407,7 @@ mod tests {
         let selected = load(Some("remote"));
         assert!(select_source(&selected, "codex", None).unwrap());
         assert_eq!(
-            query_source_model_usage(&selected, "codex", from, now, &pricing, 1.0)
+            query_source_model_usage(&selected.conn, "codex", from, now, &pricing, 1.0)
                 .unwrap()
                 .0[0]
                 .total_tokens,
@@ -365,6 +423,62 @@ mod tests {
         drop(all);
         drop(local);
         std::fs::remove_file(local_path).unwrap();
+    }
+
+    #[test]
+    fn stage_round_trips_current_records_and_filters_mixed_pages() {
+        let record: RemoteUsageRecord = serde_json::from_value(serde_json::json!({
+            "device_id":"other", "source":"codex", "local_rowid":7, "started_at":100,
+            "model_id":"model", "provider_id":"provider", "input_tokens":18, "output_tokens":9,
+            "cache_read_input_tokens":4, "cache_creation_input_tokens":3,
+            "computed_total_tokens":27, "reasoning_tokens":6, "service_tier":"fast",
+            "project_key":"   ", "project_display":"/path", "duration_ms":355.5,
+            "time_to_first_token_ms":22.25, "session_id":"session", "status":"unknown",
+            "retry_count":2, "error_code":"timeout", "timing_estimated":false,
+            "speed_evidence":{"version":1,"span_ms":null,"quality":null}
+        })).unwrap();
+        let load = |device, start| {
+            let req = remote_records_request(&SOURCES, 1, 200, None, 100, device, "local");
+            load_remote_usage_with(req, start, |_| {
+                let mut duplicate = record.clone();
+                duplicate.output_tokens = 1;
+                let mut local = record.clone();
+                local.device_id = "local".into();
+                let mut previous = record.clone();
+                previous.started_at = 99;
+                previous.local_rowid = 8;
+                Ok(RemoteUsageRecords {
+                    total: 4, rows: vec![duplicate, record.clone(), local, previous],
+                    ..Default::default()
+                })
+            }).unwrap()
+        };
+        let all = load(None, Some(100));
+        let restored = speed_rows(&all, "codex").unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(serde_json::to_value(&restored[0]).unwrap(), serde_json::to_value(&record).unwrap());
+        assert!(select_source(&all, "codex", None).unwrap());
+        let projected: (i64, String, Option<String>) = all.conn.query_row(
+            "SELECT COUNT(*), MIN(usage_project), MAX(status) FROM model_usage", [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        ).unwrap();
+        assert_eq!(projected, (2, "/path".to_string(), None));
+        assert!(speed_rows(&load(None, None), "codex").unwrap().is_empty());
+        let missing = load(Some("third"), Some(1));
+        assert!(!select_source(&missing, "codex", None).unwrap());
+    }
+
+    #[test]
+    fn stage_rejects_out_of_range_final_page() {
+        let req = remote_records_request(&SOURCES, 1, 200, None, 100, None, "local");
+        let result = load_remote_usage_with(req, None, |_| Ok(RemoteUsageRecords {
+            total: 1,
+            rows: vec![serde_json::from_value(serde_json::json!({
+                "device_id":"other", "source":"codex", "started_at":200
+            })).unwrap()],
+            ..Default::default()
+        }));
+        assert!(result.is_err());
     }
 
     #[test]
