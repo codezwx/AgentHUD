@@ -1955,6 +1955,9 @@ pub(crate) fn query_project_sessions_at(
             |row| row.get(0),
         )
         .map_err(|e| format!("查询 MiniMax Code 项目会话总数失败: {e}"))?;
+    if limit == 0 || total <= i64::from(offset) {
+        return Ok((total.max(0) as u32, Vec::new()));
+    }
 
     let speed = db::session_speed_agg_columns(
         db::has_column(conn, "model_usage", "duration_ms"),
@@ -1979,7 +1982,7 @@ pub(crate) fn query_project_sessions_at(
                        WHERE started_at >= ?1 AND started_at < ?2
                          AND COALESCE(NULLIF(project_key, ''), ?3) = ?4
                        GROUP BY session_id
-                       ORDER BY MAX(started_at) DESC
+                       ORDER BY MAX(started_at) DESC, session_id COLLATE BINARY ASC
                        LIMIT ?5 OFFSET ?6
                    )
                )

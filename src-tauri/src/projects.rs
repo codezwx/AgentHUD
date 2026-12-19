@@ -23,7 +23,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
 
-use crate::pricing::{load_pricing, ModelPrice};
+use crate::pricing::{shared_pricing, ModelPrice};
 use crate::{claude, codex, db, local_agents, zcode_sessions, Billable};
 
 /// 未知项目的聚合键（无 cwd / 无项目维度的用量全部归入）
@@ -283,13 +283,26 @@ fn accumulate(
 ///
 /// 本地读取型 agent（kimi/dsh/opencode/未来新增）的回填走注册表遍历，
 /// 新增 agent 不必再改本函数；codex/claude 与 zcode 派生库形态独立，显式列出。
-fn backfill_projects_dimensions() {
-    let _ = codex::backfill_session_meta();
-    let _ = claude::backfill_project_keys();
-    local_agents::backfill_dimensions(local_agents::all());
+fn backfill_projects_dimensions(source: Option<&str>) {
+    if source.is_none() || source == Some("codex") {
+        let _ = codex::backfill_session_meta();
+    }
+    if source.is_none() || source == Some("claude") {
+        let _ = claude::backfill_project_keys();
+    }
+    match source {
+        None => local_agents::backfill_dimensions(local_agents::all()),
+        Some(name) => {
+            if let Some(agent) = local_agents::find(name) {
+                agent.backfill_dimensions();
+            }
+        }
+    }
     // zcode 派生库导入（rollout 镜像 + session 项目维度映射），失败静默：
     // 派生库无映射时 zcode 走旧回退路径
-    let _ = zcode_sessions::import_incremental();
+    if source.is_none() || source == Some("zcode") {
+        let _ = zcode_sessions::import_incremental();
+    }
 }
 
 // ===== ZCode 派生库路径（M5：主库行 + ATTACH 派生库映射）=====
@@ -545,6 +558,9 @@ fn zcode_project_sessions_with_derived(
             |row| row.get(0),
         )
         .map_err(|e| format!("查询 zcode 派生库项目会话总数失败: {e}"))?;
+    if limit == 0 || total <= i64::from(offset) {
+        return Ok((total.max(0) as u32, Vec::new()));
+    }
     // 速度聚合（B4）：速度走行级生成口径（fill_zcode_generation_speed），
     // SQL 只保留 TTFT 独立指标的 SUM/COUNT 片段。表达式引用的
     // duration_ms/time_to_first_token_ms 仅主库 model_usage（别名 mu）持有，
@@ -575,7 +591,7 @@ fn zcode_project_sessions_with_derived(
                            WHERE mu2.started_at >= ?1 AND mu2.started_at < ?2
                              AND COALESCE(sm2.project_key, ?3) = ?4
                            GROUP BY mu2.session_id
-                           ORDER BY MAX(mu2.started_at) DESC
+                           ORDER BY MAX(mu2.started_at) DESC, mu2.session_id COLLATE BINARY ASC
                            LIMIT ?5 OFFSET ?6
                        )
                    )
@@ -1010,8 +1026,8 @@ where
 /// 项目列表查询：各源 SQL 侧 GROUP BY 聚合 → Rust 侧按 key 合并跨源分组；
 /// 花费复用 cost_for 计费口径（缺价模型不计入 cost）。
 fn query_projects(from_ms: i64, to_ms: i64) -> Result<Vec<ProjectSummary>, String> {
-    backfill_projects_dimensions();
-    let pricing = load_pricing().unwrap_or_default();
+    backfill_projects_dimensions(None);
+    let pricing = shared_pricing().unwrap_or_default();
     let mut projects: HashMap<String, ProjectAcc> = HashMap::new();
 
     // codex / claude（形态自成一派，见 local_agents 模块头）与注册表内的
@@ -1214,9 +1230,48 @@ fn default_session_sources() -> Vec<&'static str> {
         .collect()
 }
 
-/// 项目会话分页查询。source 为 None 时跨源合并（各源取全部匹配行，
-/// Rust 侧按最后活跃时间排序后统一分页）；指定单源时 SQL 侧 LIMIT/OFFSET
-/// 分页。未知项目在 zcode 无会话维度时自然不返回 zcode 明细。
+// 单源直接分页。多源按同一顺序取前 K 条，某源第 K 条之后的会话不可能
+// 进入全局前 K 条。总数仍取各源未分页的独立会话计数。
+fn session_window(single: bool, offset: u32, limit: u32) -> (u32, u32) {
+    if single {
+        (offset, limit)
+    } else if limit == 0 {
+        (0, 0)
+    } else {
+        (0, offset.saturating_add(limit))
+    }
+}
+
+type SessionEntry = ((String, String), SessionBuild);
+
+fn session_order(a: &SessionEntry, b: &SessionEntry) -> std::cmp::Ordering {
+    let ((source_a, id_a), left) = a;
+    let ((source_b, id_b), right) = b;
+    right.last_at.cmp(&left.last_at)
+        .then_with(|| id_a.cmp(id_b))
+        .then_with(|| source_a.cmp(source_b))
+}
+
+// 只排序和构造要显示的页。单源已在查询时应用 offset，不能重复跳过。
+fn select_session_page(
+    mut rows: Vec<SessionEntry>,
+    offset: usize,
+    limit: usize,
+) -> impl Iterator<Item = SessionEntry> {
+    let offset = offset.min(rows.len());
+    if offset > 0 && offset < rows.len() && limit > 0 {
+        rows.select_nth_unstable_by(offset, session_order);
+    }
+    let tail = &mut rows[offset..];
+    let len = limit.min(tail.len());
+    if len > 0 && len < tail.len() {
+        tail.select_nth_unstable_by(len, session_order);
+    }
+    let page = &mut tail[..len];
+    page.sort_unstable_by(session_order);
+    rows.into_iter().skip(offset).take(len)
+}
+
 fn query_sessions(
     project_key: String,
     from_ms: i64,
@@ -1225,14 +1280,11 @@ fn query_sessions(
     offset: u32,
     limit: u32,
 ) -> Result<SessionsPage, String> {
-    backfill_projects_dimensions();
-    let pricing = load_pricing().unwrap_or_default();
-
     // 参与查询的源（非法源名返回空页，不报错）。默认集合 = 固定来源 + 注册表
     // 来源（顺序不影响结果：跨源合并在 Rust 侧按会话聚合后统一排序分页）。
     let sources: Vec<&str> = match source.as_deref() {
         Some(s) if !s.is_empty() => {
-            if !is_known_session_source(s) {
+            if s == "cursor" || !is_known_session_source(s) {
                 return Ok(SessionsPage {
                     total: 0,
                     items: Vec::new(),
@@ -1243,10 +1295,10 @@ fn query_sessions(
         _ => default_session_sources(),
     };
 
-    // 单源走 SQL 分页；多源各取全部匹配行（行数 = 会话 × 模型，量级可控）
     let single = sources.len() == 1;
-    let per_offset = if single { offset } else { 0 };
-    let per_limit = if single { limit } else { u32::MAX };
+    backfill_projects_dimensions(source.as_deref().filter(|s| !s.is_empty()));
+    let pricing = shared_pricing().unwrap_or_default();
+    let (per_offset, per_limit) = session_window(single, offset, limit);
 
     let mut builders: HashMap<(String, String), SessionBuild> = HashMap::new();
     let mut total: u32 = 0;
@@ -1255,8 +1307,6 @@ fn query_sessions(
             "codex" => codex::query_project_sessions(&project_key, from_ms, to_ms, per_offset, per_limit),
             "claude" => claude::query_project_sessions(&project_key, from_ms, to_ms, per_offset, per_limit),
             "zcode" => zcode_project_sessions(&project_key, from_ms, to_ms, per_offset, per_limit),
-            // cursor 无会话维度（纯内存聚合），会话列表不展示
-            "cursor" => Ok((0, Vec::new())),
             // 注册表内的本地读取型 agent（kimi/dsh/opencode/未来新增）：
             // 新增 agent 不必再改这里。来源名已在上方校验，未命中理论不可达，
             // 仍按「查询失败静默降级为空」处理以免未来改动把这里变成 panic。
@@ -1273,7 +1323,7 @@ fn query_sessions(
         };
         // 未安装对应 CLI / 查询失败静默降级为空，不阻断其他源
         let (t, rows) = result.unwrap_or((0, Vec::new()));
-        total += t;
+        total = total.saturating_add(t);
         for row in rows {
             let build = builders
                 .entry((src.to_string(), row.session_id.clone()))
@@ -1301,8 +1351,8 @@ fn query_sessions(
         }
     }
 
-    let mut items: Vec<SessionSummary> = builders
-        .into_iter()
+    let start = if single { 0 } else { offset as usize };
+    let items = select_session_page(builders.into_iter().collect(), start, limit as usize)
         .map(|((source, session_id), build)| {
             // 会话级速度与口径标记（生成口径优先，回落请求平均；见
             // session_speed doc）
@@ -1336,18 +1386,6 @@ fn query_sessions(
             }
         })
         .collect();
-    items.sort_by(|a, b| b.last_at.cmp(&a.last_at).then(a.session_id.cmp(&b.session_id)));
-
-    // 多源合并时在 Rust 侧统一分页
-    let items = if single {
-        items
-    } else {
-        items
-            .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
-            .collect()
-    };
     Ok(SessionsPage { total, items })
 }
 
@@ -1367,7 +1405,7 @@ pub async fn get_projects(from_ms: i64, to_ms: i64) -> Result<Vec<ProjectSummary
 /// get_project_sessions：分页返回指定项目的会话明细。
 /// source 可选过滤（"codex" | "claude" | "zcode" | "cursor" ∪ 注册表来源，
 /// 见 `is_known_session_source`）。
-/// 查询入口先走各源现成的增量导入（含 5 秒节流）与存量回填。
+/// 仅对参与查询的来源执行增量导入与存量回填。
 #[tauri::command]
 pub async fn get_project_sessions(
     project_key: String,
@@ -1387,6 +1425,63 @@ pub async fn get_project_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_page_matches_full_sort_with_ties_and_deep_offsets() {
+        let mut expected: Vec<(i64, String, String)> = Vec::new();
+        for source in ["kimi", "codex", "claude"] {
+            for n in 0..137 {
+                expected.push((-(n % 9), format!("s{n}"), source.to_owned()));
+            }
+        }
+        expected.sort();
+        for (offset, limit) in [(0, 50), (50, 50), (340, 50), (400, 50), (500, 50), (1, 0)] {
+            let (skip, take) = session_window(false, offset, limit);
+            assert_eq!(skip, 0);
+            let mut entries = Vec::new();
+            for source in ["kimi", "codex", "claude"] {
+                for (time, id, name) in expected.iter().filter(|row| row.2 == source).take(take as usize) {
+                    entries.push(((name.clone(), id.clone()), SessionBuild {
+                        last_at: -*time, ..Default::default()
+                    }));
+                }
+            }
+            entries.reverse();
+            let page = select_session_page(entries, offset as usize, limit as usize);
+            let actual: Vec<_> = page.map(|((source, id), row)| {
+                (-row.last_at, id, source)
+            }).collect();
+            let reference: Vec<_> = expected.iter().skip(offset as usize).take(limit as usize).cloned().collect();
+            assert_eq!(actual, reference);
+        }
+        assert_eq!(session_window(true, 50, 20), (50, 20));
+        assert_eq!(session_window(false, 50, 20), (0, 70));
+        assert_eq!(session_window(false, u32::MAX, 1), (0, u32::MAX));
+    }
+
+    #[test]
+    fn project_page_sql_counts_sessions_and_keeps_all_models() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage(session_id TEXT, model_id TEXT, started_at INTEGER,
+             project_key TEXT, input_tokens INTEGER, output_tokens INTEGER,
+             cache_read_input_tokens INTEGER, cache_creation_input_tokens INTEGER);
+             INSERT INTO model_usage VALUES
+             ('z','m',5,'p',1,0,0,0), ('a','m',5,'p',1,0,0,0),
+             ('a','n',3,'p',1,0,0,0), ('b','m',6,'p',1,0,0,0),
+             ('c','m',7,'p',1,0,0,0), ('d','m',6,'q',1,0,0,0);"
+        ).unwrap();
+        for read in [crate::opencode::query_project_sessions_at, crate::minimaxcode::query_project_sessions_at] {
+            for (offset, limit, ids) in [
+                (0, 1, vec!["b"]), (1, 1, vec!["a", "a"]), (2, 1, vec!["z"]),
+                (3, 1, vec![]), (0, 0, vec![]),
+            ] {
+                let (total, rows) = read(&conn, "p", 3, 7, offset, limit).unwrap();
+                assert_eq!(total, 3);
+                assert_eq!(rows.iter().map(|row| row.session_id.as_str()).collect::<Vec<_>>(), ids);
+            }
+        }
+    }
 
     /// zcode 会话行级生成速度聚合（B4）：共享判定 + 可加总分子分母 +
     /// 会话级合成（模拟 query_sessions 的 build 累加）。

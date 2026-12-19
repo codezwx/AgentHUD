@@ -2759,6 +2759,9 @@ pub fn query_project_sessions(
             |row| row.get(0),
         )
         .map_err(|e| format!("查询 Codex 项目会话总数失败: {e}"))?;
+    if limit == 0 || total <= i64::from(offset) {
+        return Ok((total.max(0) as u32, Vec::new()));
+    }
 
     // 速度 / TTFT 聚合片段按列探测（新库有计时列，老库降级占位 NULL/0 →
     // 会话级两指标为 None，前端隐藏）；仍走统一片段保持四源同构
@@ -2787,7 +2790,7 @@ pub fn query_project_sessions(
                        WHERE mu2.started_at >= ?1 AND mu2.started_at < ?2
                          AND COALESCE(sm2.project_key, ?3) = ?4
                        GROUP BY mu2.session_id
-                       ORDER BY MAX(mu2.started_at) DESC
+                       ORDER BY MAX(mu2.started_at) DESC, mu2.session_id COLLATE BINARY ASC
                        LIMIT ?5 OFFSET ?6
                    )
                )

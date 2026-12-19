@@ -1692,6 +1692,9 @@ pub fn query_project_sessions(
             |row| row.get(0),
         )
         .map_err(|e| format!("查询 Kimi 项目会话总数失败: {e}"))?;
+    if limit == 0 || total <= i64::from(offset) {
+        return Ok((total.max(0) as u32, Vec::new()));
+    }
 
     // 会话级速度聚合（口径与 query_stats 的面板统计完全一致；duration_ms 为
     // 事件时间差推算、无 TTFT 列 → ttft 恒 None；传 SUM/COUNT 供会话级跨模型
@@ -1722,7 +1725,7 @@ pub fn query_project_sessions(
                        WHERE mu2.started_at >= ?1 AND mu2.started_at < ?2
                          AND COALESCE(sm2.project_key, ?3) = ?4
                        GROUP BY mu2.session_id
-                       ORDER BY MAX(mu2.started_at) DESC
+                       ORDER BY MAX(mu2.started_at) DESC, mu2.session_id COLLATE BINARY ASC
                        LIMIT ?5 OFFSET ?6
                    )
                )
