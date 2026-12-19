@@ -1796,9 +1796,16 @@ def list_agent_assets():
         return _asset_validation_error("page 必须 ≥ 1")
     if page_size < 1 or page_size > 100:
         return _asset_validation_error("page_size 必须在 1–100 之间")
+    native_ids = request.args.getlist("native_id")
+    if len(native_ids) > 100 or any(not value or len(value) > 255 for value in native_ids):
+        return _asset_validation_error("native_id 最多 100 项，每项 1–255 字符")
+    # 旧 db.py 忽略新增筛选，客户端分页读取后仍按完整身份精确匹配。
+    options = {}
+    if native_ids and getattr(db, "AGENT_ASSET_NATIVE_FILTER", False):
+        options["native_ids"] = native_ids
     return jsonify(
         db.query_agent_assets(
-            tool=tool, kind=kind, scope=scope, q=q, page=page, page_size=page_size
+            tool=tool, kind=kind, scope=scope, q=q, page=page, page_size=page_size, **options
         )
     )
 
@@ -2067,6 +2074,15 @@ def get_agent_asset_bundle(asset_id, rev):
         return _asset_validation_error("版本号必须是整数")
     if not 1 <= version <= (1 << 63) - 1:
         return _asset_validation_error("版本号必须是有效正整数")
+    if request.args.get("view") == "manifest" and callable(getattr(db, "get_agent_asset_manifest", None)):
+        preview = db.get_agent_asset_manifest(asset_id, version)
+        if preview is None:
+            return _asset_error("NOT_FOUND", 404, "资源或版本不存在",
+                                {"asset_id": asset_id, "version": version})
+        response = jsonify(preview)
+        response.headers["X-AgentHUD-View"] = "manifest"
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
     # 鉴权、版本存在性检查优先。双指纹描述清单与文件，JSON 键序可能不同，
     # 因而使用弱 ETag。命中和 HEAD 都无需把完整信封读入 Python。
     matches = request.if_none_match.contains_weak

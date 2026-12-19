@@ -4534,6 +4534,7 @@ pub fn run() {
             agent_assets::agent_assets_update_remote,
             agent_assets::agent_assets_delete_remote,
             agent_assets::agent_assets_list_revisions,
+            agent_assets::agent_assets_preview_remote,
             agent_assets::agent_assets_fetch_bundle,
             agent_assets::agent_assets_export_to_disk,
             agent_assets::agent_assets_install,

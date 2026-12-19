@@ -2716,7 +2716,10 @@ def get_agent_asset(asset_id):
         conn.close()
 
 
-def query_agent_assets(tool=None, kind=None, scope=None, q=None, page=1, page_size=20):
+AGENT_ASSET_NATIVE_FILTER = True
+
+
+def query_agent_assets(tool=None, kind=None, scope=None, q=None, page=1, page_size=20, native_ids=None):
     """资源列表（契约 §8.2，仅元数据）。
 
     tool/kind/scope 精确匹配（None/空不过滤）；q 对 native_id / display_name
@@ -2735,6 +2738,10 @@ def query_agent_assets(tool=None, kind=None, scope=None, q=None, page=1, page_si
     if scope:
         clauses.append("origin_scope = ?")
         params.append(scope)
+    if native_ids:
+        placeholders = ",".join("?" for _ in native_ids)
+        clauses.append(f"native_id IN ({placeholders})")
+        params.extend(native_ids)
     if q:
         escaped = (
             q.lower()
@@ -2799,6 +2806,34 @@ def query_agent_asset_revisions(asset_id):
             (asset_id,),
         )
         return [_agent_asset_revision_to_dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def get_agent_asset_manifest(asset_id, version):
+    """版本详情只返回清单与双指纹，旧 SQLite 没有 JSON 扩展时用原信封。"""
+    conn = get_conn()
+    try:
+        try:
+            row = conn.execute(
+                """
+                SELECT json_extract(CAST(bundle_blob AS TEXT), '$.manifest'),
+                       manifest_sha256, bundle_sha256
+                FROM agent_asset_revisions WHERE asset_id = ? AND version = ?
+                """,
+                (asset_id, version),
+            ).fetchone()
+        except sqlite3.OperationalError as error:
+            if "no such function: json_extract" not in str(error):
+                raise
+            blob = get_agent_asset_bundle(asset_id, version)
+            if blob is None:
+                return None
+            bundle = json.loads(blob)
+            return {key: bundle[key] for key in ("manifest", "manifest_sha256", "bundle_sha256")}
+        if row is None:
+            return None
+        return {"manifest": json.loads(row[0]), "manifest_sha256": row[1], "bundle_sha256": row[2]}
     finally:
         conn.close()
 

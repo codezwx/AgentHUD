@@ -299,6 +299,7 @@ export const agentAssets = {
   "dashboard.agentAssets.transfer.close": "关闭",
 
   // ===== 统一错误提示（按 e.code 分支）=====
+  "dashboard.agentAssets.error.pageChanged": "远端列表已变化或不完整，请刷新后重试。",
   "dashboard.agentAssets.error.unauthorized":
     "设备凭证无效或已被撤销，请到「同步与设备」重新注册。",
   "dashboard.agentAssets.error.oldServer":
@@ -697,6 +698,7 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
     "The command required for this action is not available yet (install/export adapters are in development): {error}",
   "dashboard.agentAssets.transfer.close": "Close",
 
+  "dashboard.agentAssets.error.pageChanged": "Remote list changed or is incomplete. Refresh and try again.",
   "dashboard.agentAssets.error.unauthorized":
     "The device credential is invalid or revoked. Re-register on the Sync & Devices page.",
   "dashboard.agentAssets.error.oldServer":

@@ -382,7 +382,7 @@ pub async fn agent_assets_upload_local(
 #[serde(tag = "mode", rename_all = "lowercase")]
 pub enum ExportSource {
     Local { source: LocalSource },
-    Remote { asset_id: String, version: u64 },
+    Remote { asset_id: String, version: u64, baseline: Option<bundle::Fingerprint> },
 }
 
 #[tauri::command]
@@ -394,7 +394,9 @@ pub async fn agent_assets_export_source(
     tauri::async_runtime::spawn_blocking(move || {
         let envelope = match source {
             ExportSource::Local { source } => bundle::pack_plan(&source.plan()?)?,
-            ExportSource::Remote { asset_id, version } => transport::fetch_bundle(&asset_id, version)?,
+            ExportSource::Remote { asset_id, version, baseline } => {
+                fetch_confirmed(&asset_id, version, baseline)?
+            }
         };
         install::export_verified(
             bundle::parse_owned(envelope)?, std::path::Path::new(&dest_dir), overwrite,
@@ -405,15 +407,38 @@ pub async fn agent_assets_export_source(
 }
 
 #[tauri::command]
+pub async fn agent_assets_preview_remote(
+    asset_id: String,
+    version: u64,
+) -> Result<transport::PreviewResponse, AssetError> {
+    tauri::async_runtime::spawn_blocking(move || transport::preview_remote(&asset_id, version))
+        .await
+        .map_err(join_error)?
+}
+
+fn fetch_confirmed(
+    asset_id: &str,
+    version: u64,
+    baseline: Option<bundle::Fingerprint>,
+) -> Result<AssetBundle, AssetError> {
+    let envelope = transport::fetch_bundle(asset_id, version)?;
+    if let Some(expected) = baseline {
+        expected.check(&envelope)?;
+    }
+    Ok(envelope)
+}
+
+#[tauri::command]
 pub async fn agent_assets_install_remote(
     asset_id: String,
     version: u64,
     target_scope: Scope,
     project_root: Option<String>,
     overwrite: bool,
+    baseline: Option<bundle::Fingerprint>,
 ) -> Result<InstallResult, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let envelope = transport::fetch_bundle(&asset_id, version)?;
+        let envelope = fetch_confirmed(&asset_id, version, baseline)?;
         install::install_verified(
             bundle::parse_owned(envelope)?, target_scope,
             project_root.as_deref().map(std::path::Path::new), overwrite,

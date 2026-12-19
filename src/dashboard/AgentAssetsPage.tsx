@@ -10,8 +10,8 @@
  *    frontmatter 原文，二进制条目不预览内容）→ 打包预览 / 上传（先预览确认，
  *    断网重试复用同一 client_request_id）/ 导出到本机目录；
  * ④ 远端资源库（仅服务端 supported 时启用）：筛选分页 / 版本历史 / 下载
- *    （fetch_bundle → 指纹展示 → export_to_disk）/ 安装（fetch_bundle →
- *    install，目标作用域与项目根可选，installable=false 置灰）/
+ *    （预览清单 → 确认后下载并核对指纹）/ 安装（目标作用域与项目根可选，
+ *    installable=false 置灰）/
  *    删除（按资源 ID 与确认时的版本删除远端资源及全部版本）；
  * ⑤ 上传已有同名资源时走 update_remote：409 VERSION_CONFLICT 展示服务端
  *    current_version，并给「重新预览后再试」（重新 plan/pack）与「另存为新
@@ -35,13 +35,14 @@ import {
   deleteRemoteAgentAsset,
   discoverAgentAssets,
   exportAgentAssetBundleToDisk,
-  fetchAgentAssetBundle,
+  previewRemoteAsset,
   getAgentAssetCapabilities,
   getAgentAssetServerStatus,
   getProjects,
   importAgentAssetFiles,
   inspectAgentAsset,
   installAgentAssetBundle,
+  installRemoteAsset,
   listAgentAssetRevisions,
   listRemoteAgentAssets,
   exportAssetSource,
@@ -51,7 +52,7 @@ import {
   uploadLocalAsset,
 } from "../api";
 import type {
-  AssetBundle,
+  RemoteAssetPreview,
   UploadBaseline,
   AssetErrorInfo,
   AssetKind,
@@ -1063,7 +1064,7 @@ export function AgentAssetsPage() {
     [capabilities]
   );
 
-  /** 打开远端下载/安装弹层并取回资源包（指纹与文件清单展示的数据源）。 */
+  /** 打开远端下载/安装弹层，先读取指纹和清单。 */
   const openRemoteDialog = useCallback(
     async (
       asset: RemoteAsset,
@@ -1094,7 +1095,7 @@ export function AgentAssetsPage() {
         result: null,
       });
       try {
-        const bundle = await fetchAgentAssetBundle(asset.asset_id, version);
+        const bundle = await previewRemoteAsset(asset.asset_id, version);
         if (seq !== remoteDialogSeq.current) return;
         setRemoteDialog((current) =>
           current &&
@@ -1118,12 +1119,12 @@ export function AgentAssetsPage() {
     [installableScopes, projectRoot, scope]
   );
 
-  /** 重取资源包（下载/安装弹层内的失败重试）。 */
+  /** 重新获取远端预览。 */
   const retryRemoteFetch = useCallback(async (state: RemoteDialogState) => {
     const seq = ++remoteDialogSeq.current;
     setRemoteDialog({ ...state, fetching: true, fetchError: null });
     try {
-      const bundle = await fetchAgentAssetBundle(
+      const bundle = await previewRemoteAsset(
         state.asset.asset_id,
         state.version
       );
@@ -1140,7 +1141,7 @@ export function AgentAssetsPage() {
     }
   }, []);
 
-  /** 下载 = 取回的信封原样导出到目标目录（不执行内容）。 */
+  /** 确认后下载并复验指纹，旧服务端复用预览时返回的整包。 */
   const confirmRemoteDownload = useCallback(
     async (state: RemoteDialogState) => {
       if (!state.bundle) return;
@@ -1157,11 +1158,12 @@ export function AgentAssetsPage() {
       }
       setRemoteDialog({ ...state, busy: true, error: null });
       try {
-        const result = await exportAgentAssetBundleToDisk(
-          state.bundle,
-          destDir,
-          state.overwrite
-        );
+        const result = "contents" in state.bundle
+          ? await exportAgentAssetBundleToDisk(state.bundle, destDir, state.overwrite)
+          : await exportAssetSource({
+              mode: "remote", asset_id: state.asset.asset_id, version: state.version,
+              baseline: remoteFingerprint(state.bundle),
+            }, destDir, state.overwrite);
         lastDestDirRef.current = destDir;
         setRemoteDialog({
           ...state,
@@ -1195,12 +1197,12 @@ export function AgentAssetsPage() {
       }
       setRemoteDialog({ ...state, busy: true, error: null });
       try {
-        const result = await installAgentAssetBundle(
-          state.bundle,
-          state.targetScope,
-          root,
-          state.overwrite
-        );
+        const result = "contents" in state.bundle
+          ? await installAgentAssetBundle(state.bundle, state.targetScope, root, state.overwrite)
+          : await installRemoteAsset(
+              state.asset.asset_id, state.version, state.targetScope, root,
+              state.overwrite, remoteFingerprint(state.bundle)
+            );
         setRemoteDialog({ ...state, busy: false, error: null, result });
       } catch (e) {
         setRemoteDialog({ ...state, busy: false, error: toAssetError(e) });
@@ -2433,7 +2435,7 @@ interface RemoteDialogState {
   asset: RemoteAsset;
   version: number;
   mode: "download" | "install";
-  bundle: AssetBundle | null;
+  bundle: RemoteAssetPreview | null;
   fetching: boolean;
   fetchError: AssetErrorInfo | null;
   destDir: string;
@@ -3566,7 +3568,11 @@ function ExportDialog({
 
 // ===== 远端下载 / 安装弹层 =====
 
-function BundleDetails({ bundle }: { bundle: AssetBundle }) {
+function remoteFingerprint({ manifest_sha256, bundle_sha256 }: RemoteAssetPreview) {
+  return { manifest_sha256, bundle_sha256 };
+}
+
+function BundleDetails({ bundle }: { bundle: RemoteAssetPreview }) {
   const { t } = useI18n();
   return (
     <div className="flex flex-col gap-3">

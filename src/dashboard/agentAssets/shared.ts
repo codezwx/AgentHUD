@@ -15,6 +15,7 @@ import type {
   CapabilityEntry,
   DiscoveredAsset,
   RemoteAsset,
+  RemoteAssetQuery,
 } from "../../api";
 
 // ===== 工具、类型与作用域配置表 =====
@@ -224,6 +225,8 @@ export function toAssetError(e: unknown): AssetErrorInfo {
 export function errorText(t: TFn, err: AssetErrorInfo): string {
   const base = err.message;
   switch (err.code) {
+    case "ASSET_PAGE_CHANGED":
+      return t("dashboard.agentAssets.error.pageChanged");
     case "UNAUTHORIZED":
       return `${t("dashboard.agentAssets.error.unauthorized")} ${base}`;
     case "OLD_SERVER_UNSUPPORTED":
@@ -335,24 +338,74 @@ export async function runAssetPreviews(
   await Promise.all([worker(), worker()]);
 }
 
-/** 查同名远端资源（上传时判断走 POST 新建还是 PUT 更新）。 */
-export async function findRemoteMatches(
-  asset: DiscoveredAsset
+/** 批量操作只能使用完整列表。分页期间数据漂移时拒绝用残缺结果决定新建或覆盖。 */
+export async function collectRemoteAssets(
+  query: RemoteAssetQuery,
+  cancelled: () => boolean = () => false,
+  progress?: (current: number, total: number) => void,
 ): Promise<RemoteAsset[]> {
-  const page = await listRemoteAgentAssets({
-    tool: asset.tool,
-    kind: asset.kind,
-    scope: asset.scope,
-    q: asset.native_id,
-    pageSize: 100,
-  });
-  return page.items.filter(
-    (item) =>
-      item.tool === asset.tool &&
-      item.kind === asset.kind &&
-      item.native_id === asset.native_id &&
-      item.origin_scope === asset.scope
-  );
+  const items = new Map<string, RemoteAsset>();
+  let total: number | undefined;
+  const invalid = () => ({ code: "ASSET_PAGE_CHANGED", message: "Remote asset list changed" });
+  for (let page = 1; page <= 500; page++) {
+    if (cancelled()) throw invalid();
+    const result = await listRemoteAgentAssets({ ...query, page, pageSize: 100 });
+    if (cancelled() || result.page !== page || (total != null && result.total !== total)) throw invalid();
+    total = result.total;
+    for (const item of result.items) {
+      if (items.has(item.asset_id)) throw invalid();
+      items.set(item.asset_id, item);
+    }
+    if (items.size > total) throw invalid();
+    progress?.(items.size, total);
+    if (items.size === total) return [...items.values()];
+    if (!result.items.length || result.items.length < result.page_size) throw invalid();
+  }
+  throw invalid();
+}
+
+/** 同一轮按工具、类型、作用域分组。限制编码后查询长度，避免长中文 ID 撑爆 URL。 */
+export function createRemoteMatcher(assets: DiscoveredAsset[], cancelled?: () => boolean) {
+  type Group = { ids: string[]; length: number; pending?: Promise<Map<string, RemoteAsset[]>> };
+  const tails = new Map<string, Group>();
+  const byAsset = new Map<string, Group>();
+  for (const asset of assets) {
+    const key = assetKey(asset);
+    if (byAsset.has(key)) continue;
+    const scope = JSON.stringify([asset.tool, asset.kind, asset.scope]);
+    const length = encodeURIComponent(asset.native_id).length + 11;
+    let group = tails.get(scope);
+    if (!group || group.ids.length >= 100 || group.length + length > 5000) {
+      group = { ids: [], length: 0 };
+      tails.set(scope, group);
+    }
+    group.ids.push(asset.native_id);
+    group.length += length;
+    byAsset.set(key, group);
+  }
+  return async (asset: DiscoveredAsset) => {
+    const key = assetKey(asset);
+    const group = byAsset.get(key);
+    if (!group) throw new Error("Missing asset group");
+    group.pending ??= collectRemoteAssets({
+      tool: asset.tool, kind: asset.kind, scope: asset.scope, nativeIds: group.ids,
+    }, cancelled).then(items => {
+      const index = new Map<string, RemoteAsset[]>();
+      for (const item of items) {
+        // 旧版可能忽略 native_id，仍在本地按完整身份精确匹配。
+        if (item.tool !== asset.tool || item.kind !== asset.kind || item.origin_scope !== asset.scope) continue;
+        const list = index.get(item.native_id) ?? [];
+        list.push(item);
+        index.set(item.native_id, list);
+      }
+      return index;
+    });
+    return (await group.pending).get(asset.native_id) ?? [];
+  };
+}
+
+export function findRemoteMatches(asset: DiscoveredAsset) {
+  return createRemoteMatcher([asset])(asset);
 }
 
 /** 路径是否为绝对路径（Windows 盘符 X:\ 或 X:/、UNC \\server\share 或 Unix /）。 */

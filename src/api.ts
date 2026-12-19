@@ -1534,6 +1534,12 @@ export interface AssetBundleContent {
 }
 
 /** 传输信封（契约 §3.1 AssetBundle）：manifest 与 contents 同序一一对应。 */
+export type RemoteAssetPreview = Omit<AssetBundle, "contents"> | AssetBundle;
+
+export function previewRemoteAsset(assetId: string, version: number) {
+  return invoke<RemoteAssetPreview>("agent_assets_preview_remote", { assetId, version });
+}
+
 export interface AssetBundle {
   manifest: AssetManifest;
   manifest_sha256: string;
@@ -1655,6 +1661,7 @@ export interface AssetErrorInfo {
 
 /** 远端列表查询（可选参数；page 从 1 起，pageSize ≤ 100）。 */
 export interface RemoteAssetQuery {
+  nativeIds?: string[];
   tool?: string;
   kind?: AssetKind;
   scope?: AssetScope;
@@ -1759,7 +1766,7 @@ export function uploadLocalAsset(
 
 export function exportAssetSource(
   source: { mode: "local"; source: LocalAssetSource }
-    | { mode: "remote"; asset_id: string; version: number },
+    | { mode: "remote"; asset_id: string; version: number; baseline?: UploadBaseline },
   destDir: string,
   overwrite: boolean
 ) {
@@ -1768,10 +1775,10 @@ export function exportAssetSource(
 
 export function installRemoteAsset(
   assetId: string, version: number, targetScope: AssetScope,
-  projectRoot: string | null, overwrite: boolean
+  projectRoot: string | null, overwrite: boolean, baseline?: UploadBaseline
 ) {
   return invoke<InstallResult>("agent_assets_install_remote", {
-    assetId, version, targetScope, projectRoot, overwrite,
+    assetId, version, targetScope, projectRoot, overwrite, baseline: baseline ?? null,
   });
 }
 
@@ -1823,6 +1830,7 @@ export async function listRemoteAgentAssets(
       tool: query.tool ?? null,
       kind: query.kind ?? null,
       scope: query.scope ?? null,
+      native_ids: query.nativeIds ?? null,
       q: query.q ?? null,
       page: query.page ?? null,
       page_size: query.pageSize ?? null,

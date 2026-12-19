@@ -142,6 +142,8 @@ pub struct ListQuery {
     #[serde(default)]
     pub q: Option<String>,
     #[serde(default)]
+    pub native_ids: Option<Vec<String>>,
+    #[serde(default)]
     pub page: Option<u32>,
     #[serde(default)]
     pub page_size: Option<u32>,
@@ -377,6 +379,11 @@ pub fn list_remote_assets(query: ListQuery) -> Result<RemoteAssetPage, AssetErro
     if let Some(v) = query.q.as_deref().filter(|s| !s.is_empty()) {
         pairs.push(format!("q={}", urlencode(v)));
     }
+    if let Some(ids) = &query.native_ids {
+        for id in ids {
+            pairs.push(format!("native_id={}", urlencode(id)));
+        }
+    }
     if let Some(v) = query.page {
         pairs.push(format!("page={v}"));
     }
@@ -384,7 +391,8 @@ pub fn list_remote_assets(query: ListQuery) -> Result<RemoteAssetPage, AssetErro
         pairs.push(format!("page_size={v}"));
     }
     url.push_str(&pairs.join("&"));
-    let resp = authed_agent(2, 10)
+    static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
+    let resp = HTTP.get_or_init(|| authed_agent(2, 10))
         .get(&url)
         .set("Authorization", &bearer(&token))
         .call()
@@ -552,11 +560,49 @@ fn download_bundle(
     Ok(bundle)
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct RemotePreview {
+    manifest: super::bundle::AssetManifest,
+    manifest_sha256: String,
+    bundle_sha256: String,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum PreviewResponse {
+    Manifest(RemotePreview),
+    Legacy(AssetBundle),
+}
+
+fn bundle_http() -> &'static ureq::Agent {
+    static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
+    HTTP.get_or_init(|| ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
+        .build())
+}
+
+pub fn preview_remote(asset_id: &str, version: u64) -> Result<PreviewResponse, AssetError> {
+    let (base, token) = require_config()?;
+    let url = format!("{base}/agent-assets/{}/revisions/{version}/bundle?view=manifest", urlencode(asset_id));
+    let resp = bundle_http().get(&url)
+        .set("Authorization", &bearer(&token))
+        .call()
+        .map_err(|e| map_http_error("读取资源清单", e))?;
+    let compact = resp.header("X-AgentHUD-View") == Some("manifest");
+    let bytes = read_bundle_bytes(resp.into_reader(), MAX_ENVELOPE)?;
+    // 旧服务端忽略 view，保留完整信封供确认操作复用。
+    if compact {
+        serde_json::from_slice(&bytes).map(PreviewResponse::Manifest)
+    } else {
+        serde_json::from_slice(&bytes).map(PreviewResponse::Legacy)
+    }.map_err(|e| AssetError::bundle_invalid(format!("解析资源清单失败: {e}")))
+}
+
 /// `GET /agent-assets/<id>/revisions/<rev>/bundle`：下载某版本信封（契约 §8.5）。
 /// 内容较大，超时档 connect 5s / 总 60s。返回信封未复验——安装/预览前
 /// 调用方必须走 `bundle::parse_bundle` 复验指纹（契约 §3.3）。
 pub fn fetch_bundle(asset_id: &str, version: u64) -> Result<AssetBundle, AssetError> {
-    static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
     static CACHE: Mutex<Option<CachedBundle>> = Mutex::new(None);
     static PENDING: OnceLock<crate::sync::Flights<BundleKey, AssetBundle, AssetError>> = OnceLock::new();
     let (base, token) = require_config()?;
@@ -564,10 +610,7 @@ pub fn fetch_bundle(asset_id: &str, version: u64) -> Result<AssetBundle, AssetEr
     let key: BundleKey = (url.clone(), Sha256::digest(token.as_bytes()).into());
     crate::sync::joined_read(PENDING.get_or_init(Mutex::default), key.clone(), || {
         download_bundle(key, &CACHE, |etag| {
-            let agent = HTTP.get_or_init(|| ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(5))
-                .timeout(Duration::from_secs(60))
-                .build());
+            let agent = bundle_http();
             let mut request = agent.get(&url).set("Authorization", &bearer(&token));
             if let Some(tag) = etag {
                 request = request.set("If-None-Match", tag);

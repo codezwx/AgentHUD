@@ -18,7 +18,6 @@ import { AlertBanner } from "../../layout";
 import {
   exportAssetSource,
   installRemoteAsset,
-  listRemoteAgentAssets,
   localAssetSource,
   previewAssetUpload,
   uploadLocalAsset,
@@ -38,7 +37,8 @@ import {
   actionErrorText,
   dimText,
   errorText,
-  findRemoteMatches,
+  collectRemoteAssets,
+  createRemoteMatcher,
   runAssetPreviews,
   inputClass,
   installableScopes,
@@ -101,8 +101,13 @@ interface BatchItemResult {
 
 /** 超过此数量在确认阶段显示大批量提示 */
 const LARGE_BATCH_THRESHOLD = 500;
-/** 分页拉取每页上限（契约 page_size ≤ 100） */
-const REMOTE_FETCH_PAGE_SIZE = 100;
+
+function revisionFingerprint(asset: RemoteAsset) {
+  return {
+    manifest_sha256: asset.latest_manifest_sha256,
+    bundle_sha256: asset.latest_bundle_sha256,
+  };
+}
 
 const STATUS_SORT_RANK: Record<ItemStatus, number> = {
   failed: 0,
@@ -208,6 +213,7 @@ export function BatchDialog({
       setPrepareProgress({ current: 0, total: list.length });
       (async () => {
         const prepared: UploadPrepItem[] = [];
+        const findRemoteMatches = createRemoteMatcher(list, () => aborted);
         await runAssetPreviews(list.length, async i => {
           const asset = list[i];
           const root =
@@ -257,37 +263,11 @@ export function BatchDialog({
     setPrepareProgress({ current: 0, total: 0 });
     (async () => {
       try {
-        const collected: RemoteAsset[] = [];
-        const seen = new Set<string>();
-        let page = 1;
-        // 保护上限，避免服务端异常分页导致死循环
-        while (page <= 500) {
-          if (aborted) return;
-          const res = await listRemoteAgentAssets({
-            tool: currentSnap.remoteFilter.tool || undefined,
-            kind: currentSnap.remoteFilter.kind || undefined,
-            scope: currentSnap.remoteFilter.scope || undefined,
-            q: currentSnap.remoteFilter.q?.trim() || undefined,
-            page,
-            pageSize: REMOTE_FETCH_PAGE_SIZE,
-          });
-          if (aborted) return;
-          for (const item of res.items) {
-            if (!seen.has(item.asset_id)) {
-              seen.add(item.asset_id);
-              collected.push(item);
-            }
-          }
-          setPrepareProgress({ current: collected.length, total: res.total });
-          if (
-            res.items.length < REMOTE_FETCH_PAGE_SIZE ||
-            collected.length >= res.total ||
-            res.items.length === 0
-          ) {
-            break;
-          }
-          page += 1;
-        }
+        const collected = await collectRemoteAssets(
+          { ...currentSnap.remoteFilter, q: currentSnap.remoteFilter.q?.trim() || undefined },
+          () => aborted,
+          (current, total) => setPrepareProgress({ current, total })
+        );
         if (aborted) return;
         const filtered =
           currentSnap.mode === "download"
@@ -465,6 +445,11 @@ export function BatchDialog({
       const trimmedRoot =
         targetScope === "project" ? installProjectRoot.trim() : null;
 
+      // 执行和重试各自刷新匹配，不能复用确认前的版本号。
+      const findRemoteMatches = createRemoteMatcher(
+        currentSnap.mode === "upload" ? indices.map(i => uploadItems[i].asset) : [],
+        () => cancelRef.current
+      );
       let uploadHadRun = false;
       let downloadHadWritten = false;
 
@@ -639,7 +624,10 @@ export function BatchDialog({
           }
           try {
             const res = await exportAssetSource(
-              { mode: "remote", asset_id: asset.asset_id, version: asset.latest_version },
+              {
+                mode: "remote", asset_id: asset.asset_id, version: asset.latest_version,
+                baseline: revisionFingerprint(asset),
+              },
               trimmedDest,
               false
             );
@@ -742,7 +730,8 @@ export function BatchDialog({
                 asset.latest_version,
                 targetScope,
                 trimmedRoot,
-                overwrite
+                overwrite,
+                revisionFingerprint(asset)
               );
               if (res.installed_paths.length === 0 && res.skipped.length > 0) {
                 nextResults[idx] = {
