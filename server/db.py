@@ -639,182 +639,176 @@ def insert_usage_records(device_id, records, uploaded_at):
     重传（proto 10 计时字段补齐）借此给已上传旧行补字段；其余同总量重传
     仍是无操作（rowcount 0）。返回实际写入（插入或覆盖）条数。
     """
-    if not records:
-        return 0
-    with _db_lock:
-        conn = get_conn()
-        try:
-            cur = conn.cursor()
-            accepted = 0
-            for r in records:
-                cur.execute(
-                    """
-                    INSERT INTO usage_records
-                        (device_id, source, local_rowid, started_at, model_id, provider_id,
-                         input_tokens, output_tokens, cache_read_input_tokens,
-                         cache_creation_input_tokens, reasoning_tokens,
-                         computed_total_tokens, uploaded_at,
-                         session_id, project_key, project_display,
-                         duration_ms, time_to_first_token_ms, speed_evidence,
-                         status, error_code, retry_count, timing_estimated, service_tier)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                            ?, ?, ?, ?, ?)
-                    ON CONFLICT(device_id, source, local_rowid) DO UPDATE SET
-                        started_at = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.started_at
-                            ELSE usage_records.started_at
-                        END,
-                        -- 空模型不能覆盖已经识别出的模型；反过来允许同 Token
-                        -- 数的空模型被后续回填的非空模型修正。
-                        model_id = CASE
-                            WHEN COALESCE(excluded.model_id, '') != ''
-                                THEN excluded.model_id
-                            ELSE usage_records.model_id
-                        END,
-                        provider_id = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.provider_id
-                            ELSE usage_records.provider_id
-                        END,
-                        input_tokens = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.input_tokens
-                            ELSE usage_records.input_tokens
-                        END,
-                        output_tokens = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.output_tokens
-                            ELSE usage_records.output_tokens
-                        END,
-                        cache_read_input_tokens = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.cache_read_input_tokens
-                            ELSE usage_records.cache_read_input_tokens
-                        END,
-                        cache_creation_input_tokens = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.cache_creation_input_tokens
-                            ELSE usage_records.cache_creation_input_tokens
-                        END,
-                        reasoning_tokens = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.reasoning_tokens
-                            ELSE usage_records.reasoning_tokens
-                        END,
-                        computed_total_tokens = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.computed_total_tokens
-                            ELSE usage_records.computed_total_tokens
-                        END,
-                        -- proto 5 会话/项目维度：仅在携带非 NULL 值时回填，
-                        -- 不用 NULL 抹掉此前已写入的归属信息。
-                        session_id = COALESCE(excluded.session_id, usage_records.session_id),
-                        project_key = COALESCE(excluded.project_key, usage_records.project_key),
-                        project_display = COALESCE(excluded.project_display, usage_records.project_display),
-                        -- proto 8 耗时/首字：同款非空优先，修订重传不带耗时
-                        -- （老来源库无该列）时保留已存值。
-                        duration_ms = COALESCE(excluded.duration_ms, usage_records.duration_ms),
-                        time_to_first_token_ms = COALESCE(
-                            excluded.time_to_first_token_ms,
-                            usage_records.time_to_first_token_ms
-                        ),
-                        speed_evidence = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens AND excluded.speed_evidence IS NULL THEN NULL
-                            WHEN excluded.computed_total_tokens >= usage_records.computed_total_tokens
-                                THEN COALESCE(excluded.speed_evidence, usage_records.speed_evidence)
-                            ELSE usage_records.speed_evidence END,
-                        -- proto 10 请求状态：同款非空优先（清洗后的白名单值
-                        -- 才非 NULL，乱码 / 未知值不会覆盖已存状态）。
-                        status = COALESCE(excluded.status, usage_records.status),
-                        error_code = COALESCE(excluded.error_code, usage_records.error_code),
-                        retry_count = MAX(excluded.retry_count, usage_records.retry_count),
-                        timing_estimated = COALESCE(
-                            excluded.timing_estimated,
-                            usage_records.timing_estimated
-                        ),
-                        service_tier = CASE
-                            WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
-                                THEN excluded.service_tier
-                            WHEN excluded.started_at = usage_records.started_at
-                                 AND excluded.computed_total_tokens = usage_records.computed_total_tokens
-                                 AND excluded.input_tokens = usage_records.input_tokens
-                                 AND excluded.output_tokens = usage_records.output_tokens
-                                 AND excluded.cache_read_input_tokens = usage_records.cache_read_input_tokens
-                                THEN COALESCE(excluded.service_tier, usage_records.service_tier)
-                            ELSE usage_records.service_tier
-                        END
-                    WHERE (excluded.speed_evidence IS NOT NULL
-                           AND excluded.computed_total_tokens >= usage_records.computed_total_tokens
-                           AND excluded.speed_evidence IS NOT usage_records.speed_evidence)
-                       OR excluded.computed_total_tokens > usage_records.computed_total_tokens
-                       OR (
-                           excluded.service_tier IS NOT NULL
-                           AND excluded.service_tier IS NOT usage_records.service_tier
-                           AND excluded.started_at = usage_records.started_at
-                           AND excluded.computed_total_tokens = usage_records.computed_total_tokens
-                           AND excluded.input_tokens = usage_records.input_tokens
-                           AND excluded.output_tokens = usage_records.output_tokens
-                           AND excluded.cache_read_input_tokens = usage_records.cache_read_input_tokens
-                       )
-                       OR (
-                           COALESCE(usage_records.model_id, '') = ''
-                           AND COALESCE(excluded.model_id, '') != ''
-                       )
-                       OR (
-                           -- proto 10 补字段：总量相等时，已入库行的耗时 /
-                           -- 首字 / 状态列为空而新值非空，或新 retry_count
-                           -- 更大——供修订重传与一次性定向重传给已有行补
-                           -- 计时/状态字段（其余同总量重传仍是无操作）。
-                           COALESCE(excluded.computed_total_tokens, 0)
-                               = COALESCE(usage_records.computed_total_tokens, 0)
-                           AND (
-                               (usage_records.duration_ms IS NULL
-                                   AND excluded.duration_ms IS NOT NULL)
-                               OR (usage_records.time_to_first_token_ms IS NULL
-                                   AND excluded.time_to_first_token_ms IS NOT NULL)
-                               OR (usage_records.status IS NULL
-                                   AND excluded.status IS NOT NULL)
-                               OR (usage_records.error_code IS NULL
-                                   AND excluded.error_code IS NOT NULL)
-                               OR (usage_records.timing_estimated IS NULL
-                                   AND excluded.timing_estimated IS NOT NULL)
-                               OR excluded.retry_count > usage_records.retry_count
-                           )
-                       )
-                    """,
-                    (
-                        device_id,
-                        r.get("source", "zcode") or "zcode",
-                        r["local_rowid"],
-                        r["started_at"],
-                        r.get("model_id", ""),
-                        r.get("provider_id", ""),
-                        r.get("input_tokens", 0),
-                        r.get("output_tokens", 0),
-                        r.get("cache_read_input_tokens", 0),
-                        r.get("cache_creation_input_tokens", 0),
-                        r.get("reasoning_tokens", 0),
-                        r.get("computed_total_tokens", 0),
-                        uploaded_at,
-                        r.get("session_id"),
-                        r.get("project_key"),
-                        r.get("project_display"),
-                        r.get("duration_ms"),
-                        r.get("time_to_first_token_ms"),
-                        _speed_evidence(r.get("speed_evidence")),
-                        _record_status(r.get("status")),
-                        _record_error_code(r.get("error_code")),
-                        _record_retry_count(r.get("retry_count")),
-                        _record_timing_estimated(r.get("timing_estimated")),
-                        _codex_service_tier(r),
-                    ),
-                )
-                accepted += cur.rowcount
-            conn.commit()
-            return accepted
-        finally:
-            conn.close()
+    return insert_sync_batch(device_id, records, (), (), uploaded_at)[0]
+
+
+_USAGE_INSERT = """
+INSERT INTO usage_records
+    (device_id, source, local_rowid, started_at, model_id, provider_id,
+     input_tokens, output_tokens, cache_read_input_tokens,
+     cache_creation_input_tokens, reasoning_tokens,
+     computed_total_tokens, uploaded_at,
+     session_id, project_key, project_display,
+     duration_ms, time_to_first_token_ms, speed_evidence,
+     status, error_code, retry_count, timing_estimated, service_tier)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?)
+ON CONFLICT(device_id, source, local_rowid) DO UPDATE SET
+    started_at = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.started_at
+        ELSE usage_records.started_at
+    END,
+    -- 空模型不能覆盖已经识别出的模型；反过来允许同 Token
+    -- 数的空模型被后续回填的非空模型修正。
+    model_id = CASE
+        WHEN COALESCE(excluded.model_id, '') != ''
+            THEN excluded.model_id
+        ELSE usage_records.model_id
+    END,
+    provider_id = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.provider_id
+        ELSE usage_records.provider_id
+    END,
+    input_tokens = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.input_tokens
+        ELSE usage_records.input_tokens
+    END,
+    output_tokens = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.output_tokens
+        ELSE usage_records.output_tokens
+    END,
+    cache_read_input_tokens = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.cache_read_input_tokens
+        ELSE usage_records.cache_read_input_tokens
+    END,
+    cache_creation_input_tokens = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.cache_creation_input_tokens
+        ELSE usage_records.cache_creation_input_tokens
+    END,
+    reasoning_tokens = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.reasoning_tokens
+        ELSE usage_records.reasoning_tokens
+    END,
+    computed_total_tokens = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.computed_total_tokens
+        ELSE usage_records.computed_total_tokens
+    END,
+    -- proto 5 会话/项目维度：仅在携带非 NULL 值时回填，
+    -- 不用 NULL 抹掉此前已写入的归属信息。
+    session_id = COALESCE(excluded.session_id, usage_records.session_id),
+    project_key = COALESCE(excluded.project_key, usage_records.project_key),
+    project_display = COALESCE(excluded.project_display, usage_records.project_display),
+    -- proto 8 耗时/首字：同款非空优先，修订重传不带耗时
+    -- （老来源库无该列）时保留已存值。
+    duration_ms = COALESCE(excluded.duration_ms, usage_records.duration_ms),
+    time_to_first_token_ms = COALESCE(
+        excluded.time_to_first_token_ms,
+        usage_records.time_to_first_token_ms
+    ),
+    speed_evidence = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens AND excluded.speed_evidence IS NULL THEN NULL
+        WHEN excluded.computed_total_tokens >= usage_records.computed_total_tokens
+            THEN COALESCE(excluded.speed_evidence, usage_records.speed_evidence)
+        ELSE usage_records.speed_evidence END,
+    -- proto 10 请求状态：同款非空优先（清洗后的白名单值
+    -- 才非 NULL，乱码 / 未知值不会覆盖已存状态）。
+    status = COALESCE(excluded.status, usage_records.status),
+    error_code = COALESCE(excluded.error_code, usage_records.error_code),
+    retry_count = MAX(excluded.retry_count, usage_records.retry_count),
+    timing_estimated = COALESCE(
+        excluded.timing_estimated,
+        usage_records.timing_estimated
+    ),
+    service_tier = CASE
+        WHEN excluded.computed_total_tokens > usage_records.computed_total_tokens
+            THEN excluded.service_tier
+        WHEN excluded.started_at = usage_records.started_at
+             AND excluded.computed_total_tokens = usage_records.computed_total_tokens
+             AND excluded.input_tokens = usage_records.input_tokens
+             AND excluded.output_tokens = usage_records.output_tokens
+             AND excluded.cache_read_input_tokens = usage_records.cache_read_input_tokens
+            THEN COALESCE(excluded.service_tier, usage_records.service_tier)
+        ELSE usage_records.service_tier
+    END
+WHERE (excluded.speed_evidence IS NOT NULL
+       AND excluded.computed_total_tokens >= usage_records.computed_total_tokens
+       AND excluded.speed_evidence IS NOT usage_records.speed_evidence)
+   OR excluded.computed_total_tokens > usage_records.computed_total_tokens
+   OR (
+       excluded.service_tier IS NOT NULL
+       AND excluded.service_tier IS NOT usage_records.service_tier
+       AND excluded.started_at = usage_records.started_at
+       AND excluded.computed_total_tokens = usage_records.computed_total_tokens
+       AND excluded.input_tokens = usage_records.input_tokens
+       AND excluded.output_tokens = usage_records.output_tokens
+       AND excluded.cache_read_input_tokens = usage_records.cache_read_input_tokens
+   )
+   OR (
+       COALESCE(usage_records.model_id, '') = ''
+       AND COALESCE(excluded.model_id, '') != ''
+   )
+   OR (
+       -- proto 10 补字段：总量相等时，已入库行的耗时 /
+       -- 首字 / 状态列为空而新值非空，或新 retry_count
+       -- 更大——供修订重传与一次性定向重传给已有行补
+       -- 计时/状态字段（其余同总量重传仍是无操作）。
+       COALESCE(excluded.computed_total_tokens, 0)
+           = COALESCE(usage_records.computed_total_tokens, 0)
+       AND (
+           (usage_records.duration_ms IS NULL
+               AND excluded.duration_ms IS NOT NULL)
+           OR (usage_records.time_to_first_token_ms IS NULL
+               AND excluded.time_to_first_token_ms IS NOT NULL)
+           OR (usage_records.status IS NULL
+               AND excluded.status IS NOT NULL)
+           OR (usage_records.error_code IS NULL
+               AND excluded.error_code IS NOT NULL)
+           OR (usage_records.timing_estimated IS NULL
+               AND excluded.timing_estimated IS NOT NULL)
+           OR excluded.retry_count > usage_records.retry_count
+       )
+   )
+"""
+
+
+def _usage_rows(device_id, records, uploaded_at):
+    return [
+        (
+            device_id,
+            r.get("source", "zcode") or "zcode",
+            r["local_rowid"],
+            r["started_at"],
+            r.get("model_id", ""),
+            r.get("provider_id", ""),
+            r.get("input_tokens", 0),
+            r.get("output_tokens", 0),
+            r.get("cache_read_input_tokens", 0),
+            r.get("cache_creation_input_tokens", 0),
+            r.get("reasoning_tokens", 0),
+            r.get("computed_total_tokens", 0),
+            uploaded_at,
+            r.get("session_id"),
+            r.get("project_key"),
+            r.get("project_display"),
+            r.get("duration_ms"),
+            r.get("time_to_first_token_ms"),
+            _speed_evidence(r.get("speed_evidence")),
+            _record_status(r.get("status")),
+            _record_error_code(r.get("error_code")),
+            _record_retry_count(r.get("retry_count")),
+            _record_timing_estimated(r.get("timing_estimated")),
+            _codex_service_tier(r),
+        )
+        for r in records
+    ]
 
 
 def max_rowid_of(device_id, source="zcode"):
@@ -1136,39 +1130,33 @@ def insert_snapshots(device_id, snaps, uploaded_at):
     返回实际写入条数。单条字段缺失时用默认值兜底；account 缺失（旧客户端）
     统一存空串。
     """
-    if not snaps:
-        return 0
-    with _db_lock:
-        conn = get_conn()
-        try:
-            cur = conn.cursor()
-            accepted = 0
-            for s in snaps:
-                cur.execute(
-                    """
-                    INSERT OR IGNORE INTO quota_snapshots
-                        (device_id, ts, account, level, weekly_pct, weekly_reset,
-                         hour5_pct, mcp_pct, mcp_used, mcp_total)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        device_id,
-                        s.get("ts", 0),
-                        s.get("account") or "",
-                        s.get("level", ""),
-                        s.get("weekly_pct", 0),
-                        s.get("weekly_reset"),
-                        s.get("hour5_pct", 0),
-                        s.get("mcp_pct", 0),
-                        s.get("mcp_used"),
-                        s.get("mcp_total"),
-                    ),
-                )
-                accepted += cur.rowcount
-            conn.commit()
-            return accepted
-        finally:
-            conn.close()
+    return insert_sync_batch(device_id, (), snaps, (), uploaded_at)[1]
+
+
+_QUOTA_INSERT = """
+INSERT OR IGNORE INTO quota_snapshots
+    (device_id, ts, account, level, weekly_pct, weekly_reset,
+     hour5_pct, mcp_pct, mcp_used, mcp_total)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def _quota_rows(device_id, snaps):
+    return [
+        (
+            device_id,
+            s.get("ts", 0),
+            s.get("account") or "",
+            s.get("level", ""),
+            s.get("weekly_pct", 0),
+            s.get("weekly_reset"),
+            s.get("hour5_pct", 0),
+            s.get("mcp_pct", 0),
+            s.get("mcp_used"),
+            s.get("mcp_total"),
+        )
+        for s in snaps
+    ]
 
 
 def max_snapshot_ts_of(device_id):
@@ -1315,9 +1303,10 @@ def insert_agent_quota_snapshots(device_id, snapshots, uploaded_at):
     window_key='' 的哨兵行（余额型 / 错误态快照）；旧客户端的快照不带
     这些字段，空窗口照旧整体丢弃，行为与 proto 3-6 完全一致。
     """
-    if not snapshots:
-        return 0
+    return insert_sync_batch(device_id, (), (), snapshots, uploaded_at)[2]
 
+
+def _agent_rows(device_id, snapshots):
     rows = []
     for snapshot in snapshots:
         if not isinstance(snapshot, dict):
@@ -1394,61 +1383,71 @@ def insert_agent_quota_snapshots(device_id, snapshots, uploaded_at):
                 )
             )
 
+    return rows
+
+
+_AGENT_INSERT = """
+INSERT OR IGNORE INTO agent_quota_snapshots
+    (device_id, source, ts, label, plan_type, plan_name,
+     window_key, used_pct, reset_at, balance_json, message)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+_AGENT_UPSERT = _AGENT_INSERT + """
+ON CONFLICT(device_id, source, ts, label, window_key) DO UPDATE SET
+    plan_type = excluded.plan_type,
+    used_pct = excluded.used_pct,
+    reset_at = excluded.reset_at,
+    plan_name = COALESCE(excluded.plan_name, plan_name),
+    balance_json = COALESCE(excluded.balance_json, balance_json),
+    message = COALESCE(excluded.message, message)
+WHERE excluded.used_pct > agent_quota_snapshots.used_pct
+"""
+
+
+def _write_agent_rows(conn, rows):
     if not rows:
         return 0
+    if sqlite3.sqlite_version_info >= (3, 24, 0):
+        return conn.executemany(_AGENT_UPSERT, rows).rowcount
 
-    with _db_lock:
-        conn = get_conn()
-        try:
-            cur = conn.cursor()
-            accepted = 0
-            for row in rows:
-                # 使用 INSERT OR IGNORE + UPDATE，兼容旧版 SQLite（部分宝塔
-                # Python 运行时自带的 SQLite 低于 3.24，不支持 UPSERT 的
-                # ON CONFLICT ... DO UPDATE 语法）。
-                cur.execute(
-                    """
-                    INSERT OR IGNORE INTO agent_quota_snapshots
-                        (device_id, source, ts, label, plan_type, plan_name,
-                         window_key, used_pct, reset_at, balance_json, message)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    row,
-                )
-                if cur.rowcount:
-                    accepted += 1
-                    continue
+    # 老版 SQLite 不支持 UPSERT，保留先插入、冲突再更新的行为。
+    accepted = 0
+    for row in rows:
+        if conn.execute(_AGENT_INSERT, row).rowcount:
+            accepted += 1
+        else:
+            accepted += conn.execute(
+                """
+                UPDATE agent_quota_snapshots
+                SET plan_type = ?, used_pct = ?, reset_at = ?,
+                    plan_name = COALESCE(?, plan_name),
+                    balance_json = COALESCE(?, balance_json),
+                    message = COALESCE(?, message)
+                WHERE device_id = ? AND source = ? AND ts = ?
+                  AND label = ? AND window_key = ? AND used_pct < ?
+                """,
+                (row[4], row[7], row[8], row[5], row[9], row[10],
+                 row[0], row[1], row[2], row[3], row[6], row[7]),
+            ).rowcount
+    return accepted
 
-                updated = cur.execute(
-                    """
-                    UPDATE agent_quota_snapshots
-                    SET plan_type = ?, used_pct = ?, reset_at = ?,
-                        plan_name = COALESCE(?, plan_name),
-                        balance_json = COALESCE(?, balance_json),
-                        message = COALESCE(?, message)
-                    WHERE device_id = ? AND source = ? AND ts = ?
-                      AND label = ? AND window_key = ? AND used_pct < ?
-                    """,
-                    (
-                        row[4],
-                        row[7],
-                        row[8],
-                        row[5],
-                        row[9],
-                        row[10],
-                        row[0],
-                        row[1],
-                        row[2],
-                        row[3],
-                        row[6],
-                        row[7],
-                    ),
-                )
-                accepted += updated.rowcount
-            conn.commit()
-            return accepted
-        finally:
-            conn.close()
+
+def insert_sync_batch(device_id, records, snapshots, agent_snapshots, uploaded_at):
+    """锁外清洗，按上传顺序执行修订，一次提交三类数据及各自的实际写入数。"""
+    usage = _usage_rows(device_id, records, uploaded_at)
+    quota = _quota_rows(device_id, snapshots)
+    agent = _agent_rows(device_id, agent_snapshots)
+    if not (usage or quota or agent):
+        return 0, 0, 0
+    conn = get_conn()
+    try:
+        with _db_lock, conn:
+            accepted = conn.executemany(_USAGE_INSERT, usage).rowcount if usage else 0
+            snaps = conn.executemany(_QUOTA_INSERT, quota).rowcount if quota else 0
+            windows = _write_agent_rows(conn, agent)
+        return accepted, snaps, windows
+    finally:
+        conn.close()
 
 
 def max_agent_quota_snapshot_ts_of(device_id):

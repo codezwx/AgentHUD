@@ -265,9 +265,16 @@ def sync():
         return err
 
     data = request.get_json(force=True)
+    if not isinstance(data, dict):
+        return jsonify(error="同步数据必须是对象"), 400
     records = data.get("records", [])
     snapshots = data.get("snapshots", [])
     agent_quota_snapshots = data.get("agent_quota_snapshots", [])
+    if (not all(isinstance(rows, list) for rows in (records, snapshots, agent_quota_snapshots))
+            or any(not isinstance(r, dict) or "local_rowid" not in r or "started_at" not in r
+                   for r in records)
+            or any(not isinstance(s, dict) for s in snapshots)):
+        return jsonify(error="同步批次格式错误"), 400
 
     # source 白名单校验：批次中含白名单外来源时返回 400 拒绝整批，任何数据
     # 都不落库；游标（last_rowid 等）由客户端持有，校验失败时响应不携带游标，
@@ -286,10 +293,23 @@ def sync():
 
     now = db.now_ms()
 
-    # 明细（source 逐条读取，缺省 zcode；主键 (device_id, source, local_rowid) 去重）
-    accepted = 0
-    if records:
-        accepted = db.insert_usage_records(device_id, records, now)
+    if not _agent_quota_storage_available():
+        agent_quota_snapshots = []
+    if callable(getattr(db, "insert_sync_batch", None)):
+        try:
+            accepted, accepted_snaps, accepted_agent_quota_snapshots = db.insert_sync_batch(
+                device_id, records, snapshots, agent_quota_snapshots, now
+            )
+        except (OverflowError, ValueError, TypeError):
+            return jsonify(error="同步字段类型或数值范围错误"), 400
+    else:
+        # 兼容仅更新 app.py 的旧服务。
+        accepted = db.insert_usage_records(device_id, records, now) if records else 0
+        accepted_snaps = db.insert_snapshots(device_id, snapshots, now) if snapshots else 0
+        accepted_agent_quota_snapshots = (
+            db.insert_agent_quota_snapshots(device_id, agent_quota_snapshots, now)
+            if agent_quota_snapshots else 0
+        )
     last_rowid = data.get("last_rowid")
     if last_rowid is None:
         # 兼容不传 last_rowid 的旧客户端。当前客户端恒传 last_rowid（sync.rs），
@@ -303,20 +323,14 @@ def sync():
         max_rowid = last_rowid
 
     # 快照（可选；旧客户端不传 snapshots，跳过）
-    accepted_snaps = 0
     max_snapshot_ts = None
     if snapshots:
-        accepted_snaps = db.insert_snapshots(device_id, snapshots, now)
         last_ts = data.get("last_snapshot_ts")
         max_snapshot_ts = last_ts if last_ts is not None else db.max_snapshot_ts_of(device_id)
 
     # Agent 额度快照（可选；新客户端使用，旧客户端不会传此字段）
-    accepted_agent_quota_snapshots = 0
     max_agent_quota_snapshot_ts = None
-    if agent_quota_snapshots and _agent_quota_storage_available():
-        accepted_agent_quota_snapshots = db.insert_agent_quota_snapshots(
-            device_id, agent_quota_snapshots, now
-        )
+    if agent_quota_snapshots:
         last_agent_ts = data.get("last_agent_quota_snapshot_ts")
         max_agent_quota_snapshot_ts = (
             last_agent_ts
