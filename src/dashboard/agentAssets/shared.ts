@@ -235,27 +235,60 @@ function conflictingInstallTargets(checks: InstallCheck[]) {
       paths.set(key, owners);
     }
   });
-  const conflicts = new Set<number>();
+  // 同名、父子和规范路径别名可能串联，每个连通组只允许选择一项。
+  const parents = checks.map((_, index) => index);
+  function root(index: number) {
+    while (parents[index] !== index) {
+      parents[index] = parents[parents[index]];
+      index = parents[index];
+    }
+    return index;
+  }
   for (const [path, owners] of paths) {
-    if (owners.size > 1) owners.forEach(i => conflicts.add(i));
+    const first = owners.values().next().value!;
+    for (const index of owners) parents[root(index)] = root(first);
     for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) {
       const parent = paths.get(path.slice(0, end));
-      if (!parent) continue;
-      parent.forEach(i => conflicts.add(i));
-      owners.forEach(i => conflicts.add(i));
+      if (parent) parents[root(first)] = root(parent.values().next().value!);
     }
+  }
+  const groups = new Map<number, number[]>();
+  checks.forEach((_, index) => {
+    const id = root(index);
+    const group = groups.get(id) ?? [];
+    group.push(index);
+    groups.set(id, group);
+  });
+  const conflicts = new Map<number, number>();
+  let groupId = 0;
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    groupId++;
+    for (const index of group) conflicts.set(index, groupId);
   }
   return conflicts;
 }
+
+export type InstallSnapshot = {
+  assets: RemoteAsset[];
+  scope: AssetScope;
+  root: string;
+  checks: InstallCheck[];
+};
 
 export async function checkInstallTargets(
   assets: RemoteAsset[], scope: AssetScope, root: string,
   cancelled: () => boolean, progress: (done: number) => void,
   cache: Map<RemoteAsset, AssetManifest>,
   fetchPreview = previewRemoteAsset, probe = previewInstallTarget,
+  previous?: InstallSnapshot,
 ) {
-  const checks: InstallCheck[] = [];
-  await runAssetPreviews(assets.length, async index => {
+  const checks = previous?.assets === assets && previous.scope === scope && previous.root === root
+    ? previous.checks.slice() : [];
+  const pending = assets.flatMap((asset, index) =>
+    checks[index]?.asset === asset && checks[index].preview ? [] : [index]);
+  await runAssetPreviews(pending.length, async position => {
+    const index = pending[position];
     const asset = assets[index];
     try {
       let manifest = cache.get(asset);
@@ -285,14 +318,36 @@ export async function checkInstallTargets(
       ? "conflict" : preview.exists ? "existing" : "ready";
     counts[category]++;
     return {
-      asset, preview, error, category,
+      asset, preview, error, category, group: conflicts.get(index),
       get search() {
         return [asset.display_name, asset.native_id, asset.tool, toolDisplayName(asset.tool),
-          pathSearchText(preview?.path ?? ""), error?.message].join(" ");
+          asset.asset_id, asset.origin_scope, asset.updated_by_device, asset.latest_bundle_sha256,
+          asset.latest_manifest_sha256, "v" + asset.latest_version, pathSearchText(preview?.path ?? ""),
+          error?.message].join(" ");
       },
     };
   });
-  return { rows, counts, byAsset: new Map(rows.map(row => [row.asset, row])) };
+  return { rows, counts, byAsset: new Map(rows.map(row => [row.asset, row])),
+    snapshot: { assets, scope, root, checks } };
+}
+
+export function resolveInstallChoices(
+  checks: NonNullable<Awaited<ReturnType<typeof checkInstallTargets>>>,
+  choices: ReadonlyMap<number, RemoteAsset>,
+) {
+  const allowed = new Set<RemoteAsset>();
+  let existing = 0;
+  let chosen = 0;
+  for (const row of checks.rows) {
+    if (!row.preview) continue;
+    if (row.group != null) {
+      if (choices.get(row.group) !== row.asset) continue;
+      chosen++;
+    }
+    allowed.add(row.asset);
+    if (row.preview.exists) existing++;
+  }
+  return { allowed, existing, chosen };
 }
 
 export async function checkSingleDestination(

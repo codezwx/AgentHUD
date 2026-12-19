@@ -51,7 +51,7 @@ try {
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
       groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations,
-      checkSingleDestination, installTargetProbe, checkInstallTargets } =
+      checkSingleDestination, installTargetProbe, checkInstallTargets, resolveInstallChoices } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -361,6 +361,43 @@ try {
     assert.equal(projectChecks.rows[5].preview.path, "D:/project/old");
     assert.equal(fetched, 10);
     assert.equal(probed, 16);
+    const groupOf = i => targetsChecked.rows[i].group;
+    assert.equal(groupOf(0), groupOf(1));
+    assert.equal(groupOf(0), groupOf(8));
+    assert.equal(groupOf(2), groupOf(3));
+    assert.notEqual(groupOf(0), groupOf(2));
+    const picks = new Map();
+    assert.equal(resolveInstallChoices(targetsChecked, picks).allowed.size, 2);
+    picks.set(groupOf(0), installList[0]);
+    picks.set(groupOf(2), installList[3]);
+    const selected = resolveInstallChoices(targetsChecked, picks);
+    assert.equal(selected.chosen, 2);
+    assert.equal(selected.allowed.size, 4);
+    assert.equal(selected.allowed.has(installList[2]), false);
+    picks.set(groupOf(0), installList[8]);
+    const replaced = resolveInstallChoices(targetsChecked, picks);
+    assert.equal(replaced.allowed.has(installList[0]), false);
+    assert.equal(replaced.allowed.has(installList[8]), true);
+    picks.delete(groupOf(0));
+    assert.equal(resolveInstallChoices(targetsChecked, picks).chosen, 1);
+    const retriedIds = [], retryProgress = [];
+    const rechecked = await checkInstallTargets(installList, "user", "", () => false,
+      done => retryProgress.push(done), cachedManifests, fetchManifest, async m => {
+        retriedIds.push(m.native_id);
+        return { path: "D:/user/old", exists: true };
+      }, targetsChecked.snapshot);
+    assert.deepEqual(retriedIds, ["bad"]);
+    assert.deepEqual(retryProgress, [1, 2]);
+    assert.equal(fetched, 11);
+    assert.equal(rechecked.rows[5].group, rechecked.rows[7].group);
+    assert.equal(rechecked.rows[5].category, "conflict");
+    assert.equal(targetsChecked.rows[5].category, "existing");
+    assert.equal(rechecked.rows[5].preview, targetsChecked.rows[5].preview);
+    assert.equal(resolveInstallChoices(rechecked, new Map()).existing, 0);
+    assert.equal(resolveInstallChoices(rechecked, new Map([[rechecked.rows[5].group, installList[5]]])).existing, 1);
+    const otherRoot = await checkInstallTargets(installList, "project", "D:/other", () => false,
+      () => {}, cachedManifests, fetchManifest, checkDisk, targetsChecked.snapshot);
+    assert.equal(otherRoot.rows[5].preview.path, "D:/other/old");
     let stopInstall = false;
     const interrupted = await checkInstallTargets(installList, "user", "", () => stopInstall,
       () => assert.fail("progress after cancel"), new Map(), async (...args) => {
