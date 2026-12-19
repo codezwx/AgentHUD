@@ -44,13 +44,15 @@ import {
   installAgentAssetBundle,
   listAgentAssetRevisions,
   listRemoteAgentAssets,
-  packAgentAsset,
+  exportAssetSource,
+  localAssetSource,
   planAgentAssetExport,
-  updateRemoteAgentAsset,
-  uploadAgentAsset,
+  previewAssetUpload,
+  uploadLocalAsset,
 } from "../api";
 import type {
   AssetBundle,
+  UploadBaseline,
   AssetErrorInfo,
   AssetKind,
   AssetScope,
@@ -115,24 +117,6 @@ const REMOTE_PAGE_SIZE = 20;
 const PROJECT_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
 /** 稳定空数组常量，避免向子组件传递临时 [] 字面量 */
 const EMPTY_ASSETS: DiscoveredAsset[] = [];
-
-// ===== 通用小工具 =====
-
-/** 导出预览时的文件清单基线（path+size 集合，用于上传前发现内容变化）。 */
-interface PreviewFileEntry {
-  path: string;
-  size: number;
-}
-
-/** 重新打包后的文件清单是否与预览时完全一致（path+size 集合）。 */
-function sameFileList(
-  preview: PreviewFileEntry[],
-  packed: { path: string; size: number }[]
-): boolean {
-  if (preview.length !== packed.length) return false;
-  const expected = new Set(preview.map((f) => `${f.path}\u0000${f.size}`));
-  return packed.every((f) => expected.has(`${f.path}\u0000${f.size}`));
-}
 
 // ===== 页面 =====
 
@@ -670,49 +654,30 @@ export function AgentAssetsPage() {
       try {
         const root =
           asset.scope === "project" ? projectRootRef.current.trim() : null;
-        const plan = await planAgentAssetExport(
-          asset.tool,
-          asset.kind,
-          asset.scope,
-          asset.native_id,
-          root,
-          sourceOverride
-        );
-        // 上传预览额外记录实际打包出的 path+size 基线：确认时重新 pack，
-        // 内容或文件集合变化则中止（避免上传与预览不一致的包）。
-        let previewFiles: PreviewFileEntry[] = [];
-        if (action === "upload") {
-          const previewBundle = await packAgentAsset(
-            asset.tool,
-            asset.kind,
-            asset.scope,
-            asset.native_id,
-            root,
-            sourceOverride
+        if (action !== "upload") {
+          const plan = await planAgentAssetExport(
+            asset.tool, asset.kind, asset.scope, asset.native_id, root, sourceOverride
           );
-          previewFiles = previewBundle.manifest.files.map((file) => ({
-            path: file.path,
-            size: file.size,
-          }));
-        }
-        if (action === "plan") {
-          setPlanDialog({ plan, asset });
+          if (action === "plan") {
+            setPlanDialog({ plan, asset });
+          } else {
+            setDirPickerHint(null);
+            setExportDialog({
+              plan,
+              asset,
+              sourceOverride,
+              destDir: lastDestDirRef.current,
+              overwrite: false,
+              busy: false,
+              error: null,
+              result: null,
+            });
+          }
           return;
         }
-        if (action === "export") {
-          setDirPickerHint(null);
-          setExportDialog({
-            plan,
-            asset,
-            sourceOverride,
-            destDir: lastDestDirRef.current,
-            overwrite: false,
-            busy: false,
-            error: null,
-            result: null,
-          });
-          return;
-        }
+        const { plan, baseline } = await previewAssetUpload(
+          localAssetSource(asset, root, sourceOverride)
+        );
         // 上传：服务端 supported 时顺带查同名远端资源，供用户选择更新目标
         let matches: RemoteAsset[] = [];
         let matchError: string | null = null;
@@ -734,8 +699,7 @@ export function AgentAssetsPage() {
           targetAssetId: preferred?.asset_id ?? null,
           expectedVersion: preferred?.latest_version ?? null,
           requestId: newRequestId(),
-          previewFiles,
-          bundle: null,
+          baseline,
           conflict: null,
           busy: false,
           error: null,
@@ -755,52 +719,18 @@ export function AgentAssetsPage() {
     async (state: UploadDialogState) => {
       if (state.busy) return;
       setUploadDialog({ ...state, busy: true, error: null, conflict: null });
-      let bundle = state.bundle;
       try {
-        if (!bundle) {
-          const root =
-            state.asset.scope === "project"
-              ? projectRootRef.current.trim()
-              : null;
-          bundle = await packAgentAsset(
-            state.asset.tool,
-            state.asset.kind,
-            state.asset.scope,
-            state.asset.native_id,
-            root,
-            state.sourceOverride
-          );
-          if (!sameFileList(state.previewFiles, bundle.manifest.files)) {
-            setUploadDialog({
-              ...state,
-              busy: false,
-              bundle: null,
-              error: {
-                code: "VALIDATION_FAILED",
-                message: t("dashboard.agentAssets.plan.contentChanged"),
-              },
-              conflict: null,
-            });
-            return;
-          }
-        }
-        let result: RemoteAssetResult;
-        if (
-          state.targetAssetId != null &&
-          state.expectedVersion != null
-        ) {
-          result = await updateRemoteAgentAsset(
-            state.targetAssetId,
-            state.expectedVersion,
-            bundle
-          );
-        } else {
-          result = await uploadAgentAsset(bundle, state.requestId);
-        }
+        const root = state.asset.scope === "project" ? projectRootRef.current.trim() : null;
+        const result = await uploadLocalAsset(
+          localAssetSource(state.asset, root, state.sourceOverride),
+          state.baseline,
+          state.targetAssetId != null && state.expectedVersion != null
+            ? { mode: "update", asset_id: state.targetAssetId, expected_version: state.expectedVersion }
+            : { mode: "create", request_id: state.requestId }
+        );
         setUploadDialog({
           ...state,
           busy: false,
-          bundle,
           error: null,
           conflict: null,
           result,
@@ -809,12 +739,14 @@ export function AgentAssetsPage() {
         void loadRemoteRef.current?.();
       } catch (e) {
         const err = toAssetError(e);
+        if (err.code === "CONTENT_CHANGED") {
+          err.message = t("dashboard.agentAssets.plan.contentChanged");
+        }
         if (err.code === "VERSION_CONFLICT") {
           const current = numberDetail(err, "current_version");
           setUploadDialog({
             ...state,
             busy: false,
-            bundle,
             error: null,
             conflict: {
               expected: state.expectedVersion ?? 0,
@@ -825,7 +757,6 @@ export function AgentAssetsPage() {
           setUploadDialog({
             ...state,
             busy: false,
-            bundle,
             error: err,
             conflict: null,
           });
@@ -835,7 +766,7 @@ export function AgentAssetsPage() {
     [t]
   );
 
-  /** 409 后重新预览：重新 plan_export（必要时重新查同名资源），清掉旧 bundle。 */
+  /** 409 后重新预览：重新生成计划和指纹，并刷新同名资源。 */
   const rePreviewUpload = useCallback(
     async (state: UploadDialogState) => {
       const conflict = state.conflict;
@@ -845,28 +776,14 @@ export function AgentAssetsPage() {
         conflict: null,
         error: null,
         result: null,
-        bundle: null,
       });
       try {
         const root =
           state.asset.scope === "project"
             ? projectRootRef.current.trim()
             : null;
-        const plan = await planAgentAssetExport(
-          state.asset.tool,
-          state.asset.kind,
-          state.asset.scope,
-          state.asset.native_id,
-          root,
-          state.sourceOverride
-        );
-        const previewBundle = await packAgentAsset(
-          state.asset.tool,
-          state.asset.kind,
-          state.asset.scope,
-          state.asset.native_id,
-          root,
-          state.sourceOverride
+        const { plan, baseline } = await previewAssetUpload(
+          localAssetSource(state.asset, root, state.sourceOverride)
         );
         let matches = state.matches;
         let matchError: string | null = null;
@@ -892,11 +809,7 @@ export function AgentAssetsPage() {
           targetAssetId: nextTargetId,
           expectedVersion: nextExpected,
           requestId: nextTargetId == null ? newRequestId() : state.requestId,
-          previewFiles: previewBundle.manifest.files.map((file) => ({
-            path: file.path,
-            size: file.size,
-          })),
-          bundle: null,
+          baseline,
           conflict: null,
           busy: false,
           error: null,
@@ -909,7 +822,6 @@ export function AgentAssetsPage() {
           conflict: null,
           error: toAssetError(e),
           result: null,
-          bundle: null,
         });
       }
     },
@@ -924,28 +836,14 @@ export function AgentAssetsPage() {
       conflict: null,
       error: null,
       result: null,
-      bundle: null,
     });
     try {
       const root =
         state.asset.scope === "project"
           ? projectRootRef.current.trim()
           : null;
-      const plan = await planAgentAssetExport(
-        state.asset.tool,
-        state.asset.kind,
-        state.asset.scope,
-        state.asset.native_id,
-        root,
-        state.sourceOverride
-      );
-      const previewBundle = await packAgentAsset(
-        state.asset.tool,
-        state.asset.kind,
-        state.asset.scope,
-        state.asset.native_id,
-        root,
-        state.sourceOverride
+      const { plan, baseline } = await previewAssetUpload(
+        localAssetSource(state.asset, root, state.sourceOverride)
       );
       setUploadDialog({
         ...state,
@@ -953,11 +851,7 @@ export function AgentAssetsPage() {
         targetAssetId: null,
         expectedVersion: null,
         requestId: newRequestId(),
-        previewFiles: previewBundle.manifest.files.map((file) => ({
-          path: file.path,
-          size: file.size,
-        })),
-        bundle: null,
+        baseline,
         conflict: null,
         error: null,
         result: null,
@@ -970,7 +864,6 @@ export function AgentAssetsPage() {
         conflict: null,
         error: toAssetError(e),
         result: null,
-        bundle: null,
       });
     }
   }, []);
@@ -1010,16 +903,8 @@ export function AgentAssetsPage() {
           state.asset.scope === "project"
             ? projectRootRef.current.trim()
             : null;
-        const bundle = await packAgentAsset(
-          state.asset.tool,
-          state.asset.kind,
-          state.asset.scope,
-          state.asset.native_id,
-          root,
-          state.sourceOverride
-        );
-        const result = await exportAgentAssetBundleToDisk(
-          bundle,
+        const result = await exportAssetSource(
+          { mode: "local", source: localAssetSource(state.asset, root, state.sourceOverride) },
           destDir,
           state.overwrite
         );
@@ -2522,10 +2407,8 @@ interface UploadDialogState {
   expectedVersion: number | null;
   /** POST 幂等键：断网重试复用；另存为新资源时换新 */
   requestId: string;
-  /** 预览时的文件清单基线（path+size）；确认上传前重新打包后必须一致 */
-  previewFiles: PreviewFileEntry[];
-  /** 已打包的信封：首次确认后缓存，重试复用同一内容 */
-  bundle: AssetBundle | null;
+  /** 确认和重试均按预览时的清单与内容指纹复核。 */
+  baseline: UploadBaseline;
   conflict: { expected: number; current: number } | null;
   busy: boolean;
   error: AssetErrorInfo | null;

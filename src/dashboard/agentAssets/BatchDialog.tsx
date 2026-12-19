@@ -1,7 +1,7 @@
 /**
  * 「Agent 与 Skill」页批量操作弹层（全部上传 / 全部下载 / 全部安装统一三阶段）：
  * 阶段 1（准备 & 确认）：
- *   - upload：逐项 planAgentAssetExport + packAgentAsset 建立指纹基线并预查同名远端资源；
+ *   - upload：逐项生成计划和指纹基线并预查同名远端资源；
  *     预检失败项不进入执行队列并在确认页单独列出；含敏感字段必须勾选确认
  *   - download：跨分页拉取当前远端筛选下的全部可导出资源，选目标目录（须绝对路径）
  *   - install：跨分页拉取全部可安装资源，选目标作用域 / 项目根（须绝对路径）/ 是否覆盖
@@ -16,17 +16,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import { AlertBanner } from "../../layout";
 import {
-  exportAgentAssetBundleToDisk,
-  fetchAgentAssetBundle,
-  installAgentAssetBundle,
+  exportAssetSource,
+  installRemoteAsset,
   listRemoteAgentAssets,
-  packAgentAsset,
-  planAgentAssetExport,
-  updateRemoteAgentAsset,
-  uploadAgentAsset,
+  localAssetSource,
+  previewAssetUpload,
+  uploadLocalAsset,
 } from "../../api";
 import type {
-  AssetBundle,
+  UploadBaseline,
   AssetErrorInfo,
   AssetKind,
   AssetScope,
@@ -77,13 +75,6 @@ export interface BatchLocalScopeContext {
 type BatchPhase = "preparing" | "confirm" | "running" | "result";
 type ItemStatus = "success" | "skipped" | "failed";
 
-/** 阶段 1 pack 建立的逐字节指纹与文件清单基线，供阶段 2 上传前核对内容未被篡改。 */
-interface UploadBaseline {
-  bundleSha256: string;
-  manifestSha256: string;
-  files: { path: string; size: number; sha256: string }[];
-}
-
 interface UploadPrepItem {
   asset: DiscoveredAsset;
   /** 契约 §8.6 幂等键：阶段 1 生成，整个弹层内首次上传与失败重试一律复用。 */
@@ -112,26 +103,6 @@ interface BatchItemResult {
 const LARGE_BATCH_THRESHOLD = 500;
 /** 分页拉取每页上限（契约 page_size ≤ 100） */
 const REMOTE_FETCH_PAGE_SIZE = 100;
-
-/** 校验阶段 2 重新 pack 的包与阶段 1 用户确认时的逐字节指纹与文件清单是否完全一致。 */
-function matchesBaseline(
-  baseline: UploadBaseline,
-  bundle: AssetBundle
-): boolean {
-  if (
-    bundle.bundle_sha256 !== baseline.bundleSha256 ||
-    bundle.manifest_sha256 !== baseline.manifestSha256
-  ) {
-    return false;
-  }
-  if (bundle.manifest.files.length !== baseline.files.length) return false;
-  const expected = new Set(
-    baseline.files.map((f) => `${f.path}\u0000${f.size}\u0000${f.sha256}`)
-  );
-  return bundle.manifest.files.every((f) =>
-    expected.has(`${f.path}\u0000${f.size}\u0000${f.sha256}`)
-  );
-}
 
 const STATUS_SORT_RANK: Record<ItemStatus, number> = {
   failed: 0,
@@ -243,34 +214,8 @@ export function BatchDialog({
             asset.scope === "project" ? currentSnap.localProjectRoot : null;
           const requestId = newRequestId();
           try {
-            // 阶段 1 同时 plan（取敏感字段与清单）+ pack（建立逐字节指纹基线）
-            const plan = await planAgentAssetExport(
-              asset.tool,
-              asset.kind,
-              asset.scope,
-              asset.native_id,
-              root,
-              null
-            );
+            const { plan, baseline } = await previewAssetUpload(localAssetSource(asset, root));
             if (aborted) return;
-            const bundle = await packAgentAsset(
-              asset.tool,
-              asset.kind,
-              asset.scope,
-              asset.native_id,
-              root,
-              null
-            );
-            if (aborted) return;
-            const baseline: UploadBaseline = {
-              bundleSha256: bundle.bundle_sha256,
-              manifestSha256: bundle.manifest_sha256,
-              files: bundle.manifest.files.map((f) => ({
-                path: f.path,
-                size: f.size,
-                sha256: f.sha256,
-              })),
-            };
             let matchCount: number | null = null;
             try {
               const matches = await findRemoteMatches(asset);
@@ -596,31 +541,6 @@ export function BatchDialog({
           const root =
             asset.scope === "project" ? currentSnap.localProjectRoot : null;
           try {
-            // 阶段 2 重新 pack，并与阶段 1 逐字节指纹基线比对；不一致则拦截，绝不上传
-            const bundle = await packAgentAsset(
-              asset.tool,
-              asset.kind,
-              asset.scope,
-              asset.native_id,
-              root,
-              null
-            );
-            if (!matchesBaseline(prep.baseline, bundle)) {
-              nextResults[idx] = {
-                key: itemKey,
-                tool: asset.tool,
-                displayName: asset.display_name,
-                nativeId: asset.native_id,
-                status: "failed",
-                detail: t("dashboard.agentAssets.batch.contentChanged"),
-                warnings: [],
-                backupDir: null,
-                retryable: false,
-              };
-              publishProgress();
-              continue;
-            }
-
             const matches = await findRemoteMatches(asset);
             if (matches.length >= 2) {
               nextResults[idx] = {
@@ -640,14 +560,13 @@ export function BatchDialog({
               continue;
             }
 
-            const res =
+            const res = await uploadLocalAsset(
+              localAssetSource(asset, root),
+              prep.baseline,
               matches.length === 1
-                ? await updateRemoteAgentAsset(
-                    matches[0].asset_id,
-                    matches[0].latest_version,
-                    bundle
-                  )
-                : await uploadAgentAsset(bundle, prep.requestId);
+                ? { mode: "update", asset_id: matches[0].asset_id, expected_version: matches[0].latest_version }
+                : { mode: "create", request_id: prep.requestId }
+            );
 
             const tags: string[] = [];
             if (res.replayed) {
@@ -700,10 +619,12 @@ export function BatchDialog({
                 displayName: asset.display_name,
                 nativeId: asset.native_id,
                 status: "failed",
-                detail: errorText(t, err),
+                detail: err.code === "CONTENT_CHANGED"
+                  ? t("dashboard.agentAssets.batch.contentChanged")
+                  : errorText(t, err),
                 warnings: [],
                 backupDir: null,
-                retryable: true,
+                retryable: err.code !== "CONTENT_CHANGED",
               };
             }
           }
@@ -717,12 +638,8 @@ export function BatchDialog({
             });
           }
           try {
-            const bundle = await fetchAgentAssetBundle(
-              asset.asset_id,
-              asset.latest_version
-            );
-            const res = await exportAgentAssetBundleToDisk(
-              bundle,
+            const res = await exportAssetSource(
+              { mode: "remote", asset_id: asset.asset_id, version: asset.latest_version },
               trimmedDest,
               false
             );
@@ -820,12 +737,9 @@ export function BatchDialog({
             };
           } else {
             try {
-              const bundle = await fetchAgentAssetBundle(
+              const res = await installRemoteAsset(
                 asset.asset_id,
-                asset.latest_version
-              );
-              const res = await installAgentAssetBundle(
-                bundle,
+                asset.latest_version,
                 targetScope,
                 trimmedRoot,
                 overwrite

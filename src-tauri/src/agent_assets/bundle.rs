@@ -230,6 +230,16 @@ fn detect_executable(rel: &str, md: &std::fs::Metadata) -> bool {
 /// plan.entry_path 必须在文件清单内；单文件/单包/条目数超限立即报错
 /// （契约 §8.7 客户端预检）；路径违规（含大小写碰撞）由 safety 拒绝。
 pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, AssetError> {
+    let mut contents = Vec::new();
+    let (manifest, bundle_sha256) = collect_disk(root, plan, Some(&mut contents))?;
+    Ok(finish_bundle(manifest, bundle_sha256, contents))
+}
+
+fn collect_disk(
+    root: &Path,
+    plan: &ExportPlan,
+    mut contents: Option<&mut Vec<FileContent>>,
+) -> Result<(AssetManifest, String), AssetError> {
     if plan.files.is_empty() {
         return Err(AssetError::validation("导出计划没有文件条目"));
     }
@@ -255,7 +265,6 @@ pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, Ass
     ordered.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     let mut remaining = MAX_BUNDLE_BYTES;
     let mut files = Vec::with_capacity(ordered.len());
-    let mut contents = Vec::with_capacity(ordered.len());
     let mut hash = Sha256::new();
     for pf in ordered {
         let bytes = crate::agent_assets::safety::read_file_bounded(
@@ -269,11 +278,11 @@ pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, Ass
             detect_executable(&pf.path, &md)
         };
         let binary = pf.binary || sniff_binary(&bytes);
-        let (file, content) = encode_entry(&mut hash, &pf.path, &bytes, exec, binary);
-        files.push(file);
-        contents.push(content);
+        files.push(collect_entry(
+            &mut hash, &pf.path, &bytes, exec, binary, contents.as_deref_mut(),
+        ));
     }
-    Ok(finish_bundle(plan, files, contents, hash))
+    Ok((build_manifest(plan, files), format!("{:x}", hash.finalize())))
 }
 
 /// 按导出计划打包（统一入口）：普通资源从磁盘收集；`jsonc-inline` 使用
@@ -282,28 +291,59 @@ pub fn pack_from_disk(root: &Path, plan: &ExportPlan) -> Result<AssetBundle, Ass
 /// `inline_fragment` 是进程内字段（`#[serde(skip)]`），不改变命令返回的
 /// `ExportPlan` wire 形状；打包仍走同一套路径安全检查与指纹计算。
 pub fn pack_plan(plan: &ExportPlan) -> Result<AssetBundle, AssetError> {
+    let mut contents = Vec::new();
+    let (manifest, bundle_sha256) = collect_plan(plan, Some(&mut contents))?;
+    Ok(finish_bundle(manifest, bundle_sha256, contents))
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Fingerprint {
+    manifest_sha256: String,
+    bundle_sha256: String,
+}
+
+impl Fingerprint {
+    pub(super) fn check(&self, bundle: &AssetBundle) -> Result<(), AssetError> {
+        if self.manifest_sha256 != bundle.manifest_sha256 || self.bundle_sha256 != bundle.bundle_sha256 {
+            return Err(AssetError::new("CONTENT_CHANGED", "资源内容已变化，请重新预览"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn preview_plan(plan: &ExportPlan) -> Result<Fingerprint, AssetError> {
+    let (manifest, bundle_sha256) = collect_plan(plan, None)?;
+    Ok(Fingerprint { manifest_sha256: manifest_digest(&manifest), bundle_sha256 })
+}
+
+// 预览与正式打包共用文件读取、路径检查和指纹逻辑，仅正式打包编码文件内容。
+fn collect_plan(
+    plan: &ExportPlan,
+    contents: Option<&mut Vec<FileContent>>,
+) -> Result<(AssetManifest, String), AssetError> {
     if let Some(fragment) = &plan.inline_fragment {
         if fragment.len() as u64 > MAX_FILE_BYTES {
             return Err(AssetError::payload_too_large("内联片段超过单文件上限"));
         }
         crate::agent_assets::safety::validate_relative_path(&plan.entry_path)?;
         let mut hash = Sha256::new();
-        let (file, content) = encode_entry(
-            &mut hash, &plan.entry_path, fragment.as_bytes(), false, false,
+        let file = collect_entry(
+            &mut hash, &plan.entry_path, fragment.as_bytes(), false, false, contents,
         );
-        return Ok(finish_bundle(plan, vec![file], vec![content], hash));
+        return Ok((build_manifest(plan, vec![file]), format!("{:x}", hash.finalize())));
     }
-    pack_from_disk(Path::new(&plan.source_root), plan)
+    collect_disk(Path::new(&plan.source_root), plan, contents)
 }
 
 // 调用方按路径升序传入，每次只保留当前文件的原始字节。
-fn encode_entry(
+fn collect_entry(
     hash: &mut Sha256,
     path: &str,
     bytes: &[u8],
     executable: bool,
     binary: bool,
-) -> (ManifestFile, FileContent) {
+    contents: Option<&mut Vec<FileContent>>,
+) -> ManifestFile {
     hash_entry(hash, path, bytes);
     let file = ManifestFile {
         path: path.to_owned(),
@@ -312,20 +352,17 @@ fn encode_entry(
         executable,
         binary,
     };
-    let content = FileContent {
-        path: path.to_owned(),
-        content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-    };
-    (file, content)
+    if let Some(contents) = contents {
+        contents.push(FileContent {
+            path: path.to_owned(),
+            content_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+    }
+    file
 }
 
-fn finish_bundle(
-    plan: &ExportPlan,
-    files: Vec<ManifestFile>,
-    contents: Vec<FileContent>,
-    hash: Sha256,
-) -> AssetBundle {
-    let manifest = AssetManifest {
+fn build_manifest(plan: &ExportPlan, files: Vec<ManifestFile>) -> AssetManifest {
+    AssetManifest {
         schema_version: SCHEMA_VERSION,
         tool: plan.tool.clone(),
         kind: plan.kind,
@@ -341,12 +378,19 @@ fn finish_bundle(
         target_versions: plan.target_versions.clone(),
         entry_path: plan.entry_path.clone(),
         files,
-    };
+    }
+}
+
+fn finish_bundle(
+    manifest: AssetManifest,
+    bundle_sha256: String,
+    contents: Vec<FileContent>,
+) -> AssetBundle {
     let manifest_sha256 = manifest_digest(&manifest);
     AssetBundle {
         manifest,
         manifest_sha256,
-        bundle_sha256: format!("{:x}", hash.finalize()),
+        bundle_sha256,
         contents,
         raw_manifest: None,
     }
@@ -653,6 +697,26 @@ mod tests {
         let parsed = parse_bundle(&envelope).unwrap();
         assert_eq!(parsed.files.len(), 4);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_checks_same_size_changes_and_inline_metadata() {
+        let root = crate::agent_assets::tests_support::temp_root("preview-digests");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut plan = plan_for(&["b.md", "a.md"], "a.md", AssetKind::Skill, "demo");
+        plan.source_root = root.to_string_lossy().into_owned();
+        std::fs::write(root.join("a.md"), b"one").unwrap();
+        std::fs::write(root.join("b.md"), b"two").unwrap();
+        let baseline = preview_plan(&plan).unwrap();
+        baseline.check(&pack_plan(&plan).unwrap()).unwrap();
+        std::fs::write(root.join("b.md"), b"new").unwrap();
+        assert_eq!(baseline.check(&pack_plan(&plan).unwrap()).unwrap_err().code(), "CONTENT_CHANGED");
+        plan.inline_fragment = Some("inline".into());
+        let inline = preview_plan(&plan).unwrap();
+        inline.check(&pack_plan(&plan).unwrap()).unwrap();
+        plan.display_name = "changed".into();
+        assert!(inline.check(&pack_plan(&plan).unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

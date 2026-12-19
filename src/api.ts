@@ -1728,6 +1728,53 @@ export async function planAgentAssetExport(
   });
 }
 
+export interface UploadBaseline {
+  manifest_sha256: string;
+  bundle_sha256: string;
+}
+
+export function localAssetSource(
+  asset: DiscoveredAsset, projectRoot: string | null, sourceOverride: string | null = null
+) {
+  const { tool, kind, scope, native_id } = asset;
+  return { tool, kind, scope, native_id, project_root: projectRoot, source_override: sourceOverride };
+}
+
+type LocalAssetSource = ReturnType<typeof localAssetSource>;
+
+export function previewAssetUpload(source: LocalAssetSource) {
+  return invoke<{ plan: ExportPlan; baseline: UploadBaseline }>(
+    "agent_assets_preview_upload", { source }
+  );
+}
+
+export function uploadLocalAsset(
+  source: LocalAssetSource,
+  baseline: UploadBaseline,
+  target: { mode: "create"; request_id: string }
+    | { mode: "update"; asset_id: string; expected_version: number }
+) {
+  return invoke<RemoteAssetResult>("agent_assets_upload_local", { source, baseline, target });
+}
+
+export function exportAssetSource(
+  source: { mode: "local"; source: LocalAssetSource }
+    | { mode: "remote"; asset_id: string; version: number },
+  destDir: string,
+  overwrite: boolean
+) {
+  return invoke<DiskExportResult>("agent_assets_export_source", { source, destDir, overwrite });
+}
+
+export function installRemoteAsset(
+  assetId: string, version: number, targetScope: AssetScope,
+  projectRoot: string | null, overwrite: boolean
+) {
+  return invoke<InstallResult>("agent_assets_install_remote", {
+    assetId, version, targetScope, projectRoot, overwrite,
+  });
+}
+
 /**
  * 打包：plan_export → 磁盘收集 → 路径检查 → SHA-256（契约 §3）。
  * sourceOverride 语义同 planAgentAssetExport（手选导入必须传）。

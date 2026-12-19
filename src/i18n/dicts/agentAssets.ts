@@ -204,7 +204,7 @@ export const agentAssets = {
   "dashboard.agentAssets.plan.rePreview": "重新预览后再试",
   "dashboard.agentAssets.plan.saveAsNew": "另存为新资源",
   "dashboard.agentAssets.plan.contentChanged":
-    "资源内容已变化（文件清单或大小与预览时不一致），请重新预览后再上传。",
+    "资源清单或文件内容已变化，请重新预览后再上传。",
 
   // ===== 远端资源库 =====
   "dashboard.agentAssets.remote.title": "远端资源库",
@@ -602,7 +602,7 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.plan.rePreview": "Preview again and retry",
   "dashboard.agentAssets.plan.saveAsNew": "Save as new asset",
   "dashboard.agentAssets.plan.contentChanged":
-    "The asset content changed (file list or sizes differ from the preview). Preview again before uploading.",
+    "The manifest or file contents changed. Preview again before uploading.",
 
   "dashboard.agentAssets.remote.title": "Remote library",
   "dashboard.agentAssets.remote.sub": "{n} total",

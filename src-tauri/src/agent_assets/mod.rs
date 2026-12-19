@@ -313,6 +313,116 @@ pub async fn agent_assets_pack(
     .map_err(join_error)?
 }
 
+#[derive(Deserialize)]
+pub struct LocalSource {
+    tool: String,
+    kind: AssetKind,
+    scope: Scope,
+    native_id: String,
+    project_root: Option<String>,
+    source_override: Option<String>,
+}
+
+impl LocalSource {
+    fn plan(&self) -> Result<ExportPlan, AssetError> {
+        build_export_plan(
+            &self.tool, self.kind, self.scope, &self.native_id,
+            self.project_root.as_deref().map(std::path::Path::new),
+            self.source_override.as_deref().map(std::path::Path::new),
+        )
+    }
+}
+
+#[derive(Serialize)]
+pub struct UploadPreview {
+    plan: ExportPlan,
+    baseline: bundle::Fingerprint,
+}
+
+#[tauri::command]
+pub async fn agent_assets_preview_upload(source: LocalSource) -> Result<UploadPreview, AssetError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let plan = source.plan()?;
+        let baseline = bundle::preview_plan(&plan)?;
+        Ok(UploadPreview { plan, baseline })
+    })
+    .await
+    .map_err(join_error)?
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum UploadTarget {
+    Create { request_id: String },
+    Update { asset_id: String, expected_version: u64 },
+}
+
+#[tauri::command]
+pub async fn agent_assets_upload_local(
+    source: LocalSource,
+    baseline: bundle::Fingerprint,
+    target: UploadTarget,
+) -> Result<RemoteAssetResult, AssetError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        // 重新解析来源，校验后直接发送同一个包，避免校验与上传之间再次读盘。
+        let bundle = bundle::pack_plan(&source.plan()?)?;
+        baseline.check(&bundle)?;
+        match target {
+            UploadTarget::Create { request_id } => transport::upload_asset(&bundle, &request_id),
+            UploadTarget::Update { asset_id, expected_version } => {
+                transport::update_asset(&asset_id, expected_version, &bundle)
+            }
+        }
+    })
+    .await
+    .map_err(join_error)?
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum ExportSource {
+    Local { source: LocalSource },
+    Remote { asset_id: String, version: u64 },
+}
+
+#[tauri::command]
+pub async fn agent_assets_export_source(
+    source: ExportSource,
+    dest_dir: String,
+    overwrite: bool,
+) -> Result<DiskExportResult, AssetError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let envelope = match source {
+            ExportSource::Local { source } => bundle::pack_plan(&source.plan()?)?,
+            ExportSource::Remote { asset_id, version } => transport::fetch_bundle(&asset_id, version)?,
+        };
+        install::export_verified(
+            bundle::parse_owned(envelope)?, std::path::Path::new(&dest_dir), overwrite,
+        )
+    })
+    .await
+    .map_err(join_error)?
+}
+
+#[tauri::command]
+pub async fn agent_assets_install_remote(
+    asset_id: String,
+    version: u64,
+    target_scope: Scope,
+    project_root: Option<String>,
+    overwrite: bool,
+) -> Result<InstallResult, AssetError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let envelope = transport::fetch_bundle(&asset_id, version)?;
+        install::install_verified(
+            bundle::parse_owned(envelope)?, target_scope,
+            project_root.as_deref().map(std::path::Path::new), overwrite,
+        )
+    })
+    .await
+    .map_err(join_error)?
+}
+
 /// 计划生成共用入口：普通流程走 discover；`source_override` 走手选导入路径。
 fn build_export_plan(
     tool: &str,
