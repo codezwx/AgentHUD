@@ -11387,6 +11387,11 @@ body.card-resizing * {
 :is(.db-budget-alert, .db-budget-row)[data-level="1"] { border-color: #d89924; accent-color: #d89924; }
 :is(.db-budget-alert, .db-budget-row)[data-level="2"] { border-color: #df5454; accent-color: #df5454; }
 .db-budget-row progress { accent-color: inherit; width: min(200px, 100%); }
+.db-attribution { border-left: 2px solid var(--db-accent); padding: 6px 10px; }
+.db-attribution [aria-pressed="true"] { color: var(--db-accent); font-weight: 700; text-decoration: underline; }
+.db-attribution input[type="checkbox"] { vertical-align: middle; }
+.db-spend-row { padding: 5px 0; border-top: 1px solid var(--db-border); }
+.db-spend-row > span:first-child { flex: 1 1 210px; overflow-wrap: anywhere; }
 .db-backtest { margin: 8px 0; color: var(--db-text-dim); }
 .db-backtest .db-ranking__scroll { max-height: 340px; }
 .db-backtest th { position: sticky; top: 0; z-index: 1; background: var(--db-bg); }

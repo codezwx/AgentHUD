@@ -167,13 +167,25 @@ try {
       window.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
         window.call = [cmd, args];
         const snapshot = window.snapshot[1];
+        if (cmd === "get_task_request_log") return null;
+        if (cmd === "get_budget_spend_evidence") {
+          if (window.changedEvidence) return [];
+          const request = { ...snapshot.sessions[7].top_requests[0], ts: args.start + 1, cost_usd: 9, cost_cny: 63 };
+          const model = (i, cost) => ({ ...snapshot.sessions[i].task_models[0], cost_usd: cost, cost_cny: cost * 7 });
+          return [
+            { source: "codex", session_id: "task0", before: [model(0, 7)], current: [model(0, 1)],
+              top: [{ ...snapshot.sessions[0].top_requests[0], ts: args.start, retry_count: 0 }], retried: [] },
+            { source: "codex", session_id: "task7", before: [], current: [model(7, 9)], top: [request], retried: [request] },
+          ];
+        }
         if (cmd === "get_budget_backtest") {
           const start = d => new Date(args.year, args.month - 1, d).getTime();
           const n = new Date(args.year, args.month, 0).getDate();
           const days = Array.from({ length: n }, (_, i) => ({ start: start(i+1), end: start(i+2) }));
-          const sessions = window.emptyMonth ? [] : [snapshot.sessions[0]];
-          return { from: start(1), to: start(n+1), days, sessions, daily: sessions.map(() =>
-            days.map((d, i) => ({ ...d, usd: i === 8 ? 10 : 1, cny: 7, requests: 1, missing: 0, project: "/one" }))) };
+          const sessions = window.emptyMonth ? [] : [snapshot.sessions[0], snapshot.sessions[7]];
+          const primary = days.map(d => ({ ...d, usd: 1, cny: 7, requests: 1, missing: 0, project: "/one" }));
+          return { from: start(1), to: start(n+1), days, sessions, daily: [primary,
+            [{ ...primary[8], usd: 9, cny: 63, project: "/agent" }]] };
         }
         const day = d => new Date(2026, 2, d).getTime();
         const days = Array.from({ length: 8 }, (_, i) => ({ start: day(i+1), end: day(i+2) }));
@@ -233,8 +245,29 @@ try {
     assert.match(await test.innerText(), /平均绝对误差|Mean absolute error/);
     assert.match(await test.locator("tbody tr").nth(8).innerText(), /突增|Spike/);
     assert.match(await test.locator("tbody tr").nth(8).innerText(), /−\$9.00/);
+    await test.locator("tbody tr").nth(8).locator("button").click();
+    const spend = test.locator(".db-attribution");
+    await spend.locator("table").waitFor();
+    assert.match(await spend.locator("tbody tr").first().innerText(), /child-model/);
+    assert.equal(await spend.locator(".db-spend-row").count(), 2);
+    await spend.getByRole("checkbox").check();
+    assert.equal(await spend.locator(".db-spend-row").count(), 1);
+    const controls = spend.locator(".db-ranking__filters button");
+    await controls.nth(1).click();
+    assert.match(await spend.locator("tbody tr").first().innerText(), /task0/);
+    await controls.nth(2).click();
+    assert.match(await spend.locator("tbody tr").first().innerText(), /task7/);
+    await spend.locator("tbody button").first().click();
+    await spend.locator(".db-spend-row button").click();
+    await spend.locator(".db-spend-row [role=status]").waitFor();
+    assert.equal(await page.evaluate(() => window.call[1].sessionId), "task7");
+    await page.evaluate(() => { window.changedEvidence = true; });
+    await test.locator("tbody tr").nth(7).locator("button").click();
+    await spend.getByText(/账本与回测金额不一致|Ledger amounts changed/).waitFor();
+    assert.equal(await spend.locator(".db-spend-row").count(), 0);
     await page.evaluate(() => { window.emptyMonth = true; });
     await test.locator("select").selectOption("1");
+    assert.equal(await spend.count(), 0);
     await test.getByText(/没有请求记录|No requests/).waitFor();
     assert.equal(await test.locator("table").count(), 0);
     await test.locator("summary").click();
@@ -244,7 +277,7 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
-  console.log("Task comparison, project costs, budget thresholds, monthly forecast, backtest and deletion passed.");
+  console.log("Task comparison, project costs, budget thresholds, monthly forecast, backtest, spending attribution and deletion passed.");
 } finally {
   await browser.close();
 }

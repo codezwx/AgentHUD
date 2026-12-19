@@ -310,6 +310,27 @@ try {
       daily: [[{ ...bins[28], project: "/future" }], bins] }, monthly);
     assert.equal(laterParent.rows[28].estimate.total, 203);
     assert.equal(backtest({ ...month, sessions: [], daily: [] }, monthly).samples, 0);
+    const { attributeSpend } = await server.ssrLoadModule("/src/dashboard/sessions/SpendAttribution.tsx");
+    const ctx = { currency: "usd", days: 7, pace: 2, spend: 11,
+      before: groupTasks([root, first]), current: groupTasks([root, first]) };
+    const retryRow = { ts: 1, row_key: "same", retry_count: 4, cost_usd: 9, model_id: "new" };
+    const evidence = [
+      { source: "codex", session_id: "a", before: [model("old", 7, 14)], current: [model("old", 1, 2)],
+        top: [{ ...retryRow, cost_usd: 2, model_id: "old" }], retried: [] },
+      { source: "codex", session_id: "b", before: [], current: [{...model("new", 1, 9), retries: 4}],
+        top: [retryRow], retried: [retryRow] },
+      { source: "claude", session_id: "a", before: [], current: [model("external", 1, 90)], top: [], retried: [] },
+    ];
+    const attribution = attributeSpend(ctx, evidence);
+    assert.deepEqual(attribution.model.map(m => m.delta), [9, 0]);
+    assert.equal(attribution.task[0].delta, 9);
+    assert.equal(attribution.member[0].retries, 4);
+    assert.equal(attribution.samples.length, 2);
+    assert.equal(attribution.samples[0].id, "b");
+    assert.equal(attributeSpend({ ...ctx, currency: "cny", spend: 77, pace: 14 }, evidence).task[0].delta, 63);
+    assert.equal(attributeSpend({ ...ctx, spend: 12 }, evidence), null);
+    assert.equal(attributeSpend({ ...ctx, pace: 3 }, evidence), null);
+    assert.equal(attributeSpend(ctx, [{ ...evidence[0], current: [model("old", 1, 2, 1)] }, evidence[1]]), null);
     const side = compareSide(groupTasks(samples)[0]);
     const { rankingData, rankTasks } =
       await server.ssrLoadModule("/src/dashboard/sessions/TaskRanking.tsx");

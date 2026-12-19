@@ -257,10 +257,162 @@ pub async fn get_budget_backtest(year: i32, month: u32) -> Result<Period, String
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Serialize)]
+pub(crate) struct SpendEvidence {
+    source: String,
+    session_id: String,
+    before: Vec<TaskModel>,
+    current: Vec<TaskModel>,
+    top: Vec<lineage::TaskRequest>,
+    retried: Vec<lineage::TaskRequest>,
+}
+
+fn evidence_window(from: i64, to: i64, start: i64) -> Result<(i64, i64), String> {
+    let calendar = days(from, to)?;
+    let i = calendar
+        .iter()
+        .position(|d| d.start == start)
+        .ok_or("Invalid evidence day")?;
+    Ok((calendar[i.saturating_sub(7)].start, calendar[i].end))
+}
+
+// Sample requests only after computing full-window costs. A retry never adds a second charge.
+fn spend_evidence(
+    source: &str,
+    id: &str,
+    rows: &[RequestLogRow],
+    start: i64,
+    prices: &mut SessionPrices<'_>,
+    fx: f64,
+) -> SpendEvidence {
+    let (past, today) = rows.split_at(rows.partition_point(|r| r.started_at < start));
+    let mut summarize = |slice: &[RequestLogRow]| {
+        (!slice.is_empty()).then(|| {
+            aggregate(
+                source,
+                id,
+                slice,
+                prices,
+                fx,
+                start,
+                &Default::default(),
+                true,
+                false,
+            )
+        })
+    };
+    let before = summarize(past).map(|s| s.task_models).unwrap_or_default();
+    let (current, top) = summarize(today)
+        .map(|s| (s.task_models, s.top_requests))
+        .unwrap_or_default();
+    let retried = today
+        .iter()
+        .rev()
+        .filter(|row| row.retry_count > 0)
+        .take(lineage::RECENT_LIMIT)
+        .map(|r| lineage::task_request(r, prompt_tokens(r), prices.cost(r).map(|p| p.0), fx, None))
+        .collect();
+    SpendEvidence {
+        source: source.into(),
+        session_id: id.into(),
+        before,
+        current,
+        top,
+        retried,
+    }
+}
+
+#[tauri::command]
+pub async fn get_budget_spend_evidence(
+    year: i32,
+    month: u32,
+    start: i64,
+) -> Result<Vec<SpendEvidence>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (from, to) = closed_month(now_ms(), year, month)?;
+        let (since, end) = evidence_window(from, to, start)?;
+        let pricing = crate::load_pricing()?;
+        let mut prices = SessionPrices::new(&pricing.usd);
+        let fx = crate::load_fx_rate();
+        let mut result = Vec::new();
+        for source in ["codex", "claude"] {
+            let Some(conn) = open_source(source)? else {
+                continue;
+            };
+            let groups = session_groups(&conn, source, since, end, &mut HashMap::new())?;
+            let mut index = if source == "codex" && !groups.is_empty() {
+                let active = groups.keys().map(String::as_str).collect();
+                codex_metadata(&conn, &active, false).map_err(|e| e.to_string())?
+            } else {
+                Default::default()
+            };
+            for (id, mut rows) in groups {
+                if id.is_empty() {
+                    continue;
+                }
+                rows.sort_by_key(|r| r.started_at);
+                if let Some(context) = index.contexts.remove(&id) {
+                    exclude_codex_replays(&mut rows, context);
+                }
+                if !rows.is_empty() {
+                    result.push(spend_evidence(source, &id, &rows, start, &mut prices, fx));
+                }
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::make_session_row;
     use super::*;
+
+    #[test]
+    fn attribution_includes_midnight_and_caps_evidence_not_ledger() {
+        let start = day_bucket_start(1_750_000_000_000).unwrap();
+        let end = next_day_bucket_start(start).unwrap();
+        let first = crate::local_day::local_day_start_days_ago(start, 10);
+        assert_eq!(
+            evidence_window(first, end, start).unwrap(),
+            (crate::local_day::local_day_start_days_ago(start, 7), end)
+        );
+        assert_eq!(evidence_window(first, end, first).unwrap().0, first);
+        assert!(evidence_window(first, end, start + 1).is_err());
+        let mut rows: Vec<_> = (-1..105)
+            .map(|i| make_session_row("codex", start + i, 100, 50, 0, 10))
+            .collect();
+        for r in &mut rows {
+            r.retry_count = 2;
+        }
+        let prices = BTreeMap::from([(
+            "claude-sonnet".into(),
+            ModelPrice {
+                output: 10.0,
+                ..Default::default()
+            },
+        )]);
+        let result = spend_evidence(
+            "codex",
+            "s",
+            &rows,
+            start,
+            &mut SessionPrices::new(&prices),
+            7.0,
+        );
+        assert_eq!(result.before[0].requests, 1);
+        assert_eq!(result.current[0].requests, 105);
+        assert_eq!(result.current[0].retries, 210);
+        assert!((result.current[0].cost_usd - result.before[0].cost_usd * 105.0).abs() < 1e-10);
+        assert_eq!(result.top.len(), 3);
+        assert_eq!(result.retried.len(), 100);
+        assert_eq!(
+            serde_json::to_value(result.retried).unwrap()[0]["ts"],
+            start + 104
+        );
+    }
 
     #[test]
     fn backtest_uses_closed_months_and_preserves_project_moves() {

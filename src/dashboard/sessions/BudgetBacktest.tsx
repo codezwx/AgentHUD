@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import type { LiveSession } from "../../types";
 import type { Rule } from "./BudgetProvider";
+import { SpendAttribution } from "./SpendAttribution";
 import { monthlyForecast, type DailyCost } from "./budgetForecast";
 import { formatTaskCost, groupTasks } from "./taskTimeline";
 
@@ -29,8 +30,8 @@ function ledgerAt(month: Month, end: number, rule: Rule) {
   });
   const totals = new Map(month.days.filter(day => day.end <= end)
     .map(day => [day.start, { ...day, usd: 0, cny: 0, missing: 0, requests: 0 }]));
-  for (const group of groupTasks([...rows.keys()])) {
-    if (group.root.project !== rule.path) continue;
+  const groups = groupTasks([...rows.keys()]).filter(group => group.root.project === rule.path);
+  for (const group of groups) {
     for (const { session } of group.members) {
       for (const day of rows.get(session)!) {
         const total = totals.get(day.start)!;
@@ -43,7 +44,7 @@ function ledgerAt(month: Month, end: number, rule: Rule) {
   }
   const days = [...totals.values()];
   return {
-    days,
+    days, groups,
     amount: days.reduce((sum, d) => sum + d[rule.currency], 0),
     missing: days.reduce((sum, d) => sum + d.missing, 0),
     requests: days.reduce((sum, d) => sum + d.requests, 0),
@@ -103,6 +104,13 @@ function Report({ rule }: { rule: Rule }) {
     return () => { active = false; clearTimeout(timer); };
   }, [selected, attempt]);
   const report = useMemo(() => data && backtest(data, rule), [data, rule]);
+  const [focus, setFocus] = useState<number>();
+  const context = useMemo(() => {
+    const row = report?.rows.find(r => r.day === focus);
+    if (!row?.estimate || !data || !report || row.actual.missing || !row.actual.requests) return null;
+    return { start: row.day, currency: rule.currency, days: row.estimate.days, pace: row.estimate.pace,
+      spend: row.actual[rule.currency], before: ledgerAt(data, row.day, rule).groups, current: report.final.groups };
+  }, [report, data, focus, rule]);
   const money = (n: number) => formatTaskCost(n, rule.currency);
   const signed = (n: number) => (n > 0 ? "+" : n < 0 ? "−" : "") + money(Math.abs(n));
   const dayLabel = (ts: number) => new Date(ts).toLocaleDateString(locale, { month: "short", day: "numeric" });
@@ -110,14 +118,14 @@ function Report({ rule }: { rule: Rule }) {
   return <>
     <div className="db-ranking__filters">
       <select aria-label={t("dashboard.sessions.backtest.month")} value={index} onChange={e => {
-        setData(null); setFailed(false); setIndex(Number(e.target.value));
+        setFocus(undefined); setData(null); setFailed(false); setIndex(Number(e.target.value));
       }}>
         {options.map(({ year, month }, i) => <option key={i} value={i}>
           {year}-{String(month).padStart(2, "0")}
         </option>)}
       </select>
       <button type="button" className="db-linkbtn" disabled={!data && !failed}
-        onClick={() => { setData(null); setFailed(false); setAttempt(n => n + 1); }}>
+        onClick={() => { setFocus(undefined); setData(null); setFailed(false); setAttempt(n => n + 1); }}>
         {t("dashboard.sessions.backtest.retry")}
       </button>
     </div>
@@ -141,18 +149,23 @@ function Report({ rule }: { rule: Rule }) {
           </tr></thead>
           <tbody>{report.rows.map(({ day, estimate, error, actual, spike }) =>
             <tr key={day}>
-              <td>{dayLabel(day)}</td>
+              <td>{estimate && !actual.missing && actual.requests ?
+                <button type="button" className="db-linkbtn" title={t("dashboard.sessions.spend.open")}
+                  aria-expanded={focus === day} onClick={() => setFocus(focus === day ? undefined : day)}>
+                  {dayLabel(day)}{spike && " · " + t("dashboard.sessions.backtest.spike")}
+                </button> : dayLabel(day)}</td>
               <td>{estimate ? money(estimate.total) : "—"}</td>
               <td>{error == null ? "—" : <div className="db-backtest-error">
                 <span><i style={{ width: (max ? 50 * Math.abs(error) / max : 0) + "%",
                   left: (max && error < 0 ? 50 + 50 * error / max : 50) + "%" }} /></span>
                 {signed(error)}
               </div>}</td>
-              <td>{spike && <strong>{t("dashboard.sessions.backtest.spike")} · </strong>}
+              <td>
                 {actual.missing ? "—" : money(actual[rule.currency])}</td>
             </tr>)}</tbody>
           </table>
         </div>
+        {context && <SpendAttribution key={context.start} context={context} />}
       </>}
   </>;
 }
