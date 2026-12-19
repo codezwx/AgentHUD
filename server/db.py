@@ -145,6 +145,11 @@ INDEX_DEVICE_PAGE = (
     "ON usage_records(device_id, started_at DESC, source, local_rowid)"
 )
 INDEX_SNAPSHOT_TS = "CREATE INDEX IF NOT EXISTS idx_snapshot_ts ON quota_snapshots(ts)"
+# 无归属历史快照通常很少，避免每日清理扫描全部账号。
+_UNATTRIBUTED = "coalesce(account, '') = ''"
+INDEX_UNATTRIBUTED = (
+    f"CREATE INDEX IF NOT EXISTS idx_unattributed ON quota_snapshots(coalesce(account, '')) WHERE {_UNATTRIBUTED}"
+)
 INDEX_AGENT_QUOTA_SNAPSHOT_TS = (
     "CREATE INDEX IF NOT EXISTS idx_agent_quota_snapshot_ts "
     "ON agent_quota_snapshots(ts)"
@@ -518,6 +523,7 @@ def init_db():
                 "DROP INDEX IF EXISTS idx_started",
                 "DROP INDEX IF EXISTS idx_device_started",
                 INDEX_SNAPSHOT_TS,
+                INDEX_UNATTRIBUTED,
                 INDEX_AGENT_QUOTA_SNAPSHOT_TS,
                 INDEX_AGENT_QUOTA_SNAPSHOT_SOURCE_TS,
             ):
@@ -1835,6 +1841,52 @@ def total_records():
         conn.close()
 
 
+# 只用于后台清理。手动清理、注销及重置仍是单事务。
+_CLEANUP_BATCH_SIZE = 2000
+
+
+def _purge_batches(conn, table, predicate, params=()):
+    """仅使用下方固定表名及条件。批间允许上传，失败时已完成批次保留。"""
+    upper = conn.execute(f"SELECT MAX(rowid) FROM {table}").fetchone()[0]
+    if upper is None:
+        return 0
+    # 子查询兼容未启用 SQLITE_ENABLE_UPDATE_DELETE_LIMIT 的 SQLite。
+    sql = f"""
+        DELETE FROM {table} WHERE rowid IN (
+            SELECT rowid FROM {table}
+            WHERE ({predicate}) AND rowid <= ? LIMIT ?
+        )
+    """
+    total = 0
+    while True:
+        with _db_lock, conn:
+            deleted = conn.execute(sql, (*params, upper, _CLEANUP_BATCH_SIZE)).rowcount
+        total += deleted
+        if deleted < _CLEANUP_BATCH_SIZE:
+            return total
+        time.sleep(0.001)  # 事务和进程写锁都已释放，给排队的上传线程让出时间。
+
+
+def purge_expired(cutoff_ms):
+    """自动清理三个表，沿用仅返回明细删除数的约定。"""
+    conn = get_conn()
+    try:
+        count = _purge_batches(conn, "usage_records", "started_at < ?", (cutoff_ms,))
+        _purge_batches(conn, "quota_snapshots", "ts < ?", (cutoff_ms,))
+        _purge_batches(conn, "agent_quota_snapshots", "ts < ?", (cutoff_ms,))
+        return count
+    finally:
+        conn.close()
+
+
+def purge_unattributed():
+    conn = get_conn()
+    try:
+        return _purge_batches(conn, "quota_snapshots", _UNATTRIBUTED)
+    finally:
+        conn.close()
+
+
 def delete_before(cutoff_ms):
     """按时间清理明细、Z.ai 快照和 Agent 快照，返回删除的明细条数。"""
     with _db_lock:
@@ -1887,7 +1939,7 @@ def delete_unattributed_snapshots():
         conn = get_conn()
         try:
             n = conn.execute(
-                "DELETE FROM quota_snapshots WHERE account IS NULL OR account = ''"
+                f"DELETE FROM quota_snapshots WHERE {_UNATTRIBUTED}"
             ).rowcount
             conn.commit()
             return n

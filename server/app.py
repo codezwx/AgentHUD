@@ -1033,18 +1033,30 @@ def rename():
 
 # ===== 清理接口 =====
 
+def _valid_cleanup_days(days):
+    # 与客户端 u32 对齐，避免小数被截断到 0 天后误删当天数据。
+    return type(days) is int and 0 < days <= 0xFFFFFFFF
+
+
+def _cleanup_settings(data):
+    if not isinstance(data, dict):
+        raise ValueError("清理配置格式错误")
+    enabled = data.get("auto_enabled", False)
+    days = data.get("auto_days", 0)
+    if type(enabled) is not bool or type(days) is not int or not (
+        _valid_cleanup_days(days) or (not enabled and days == 0)
+    ):
+        raise ValueError("auto_enabled 必须是布尔值，启用时 auto_days 必须是正整数")
+    return {"auto_enabled": enabled, "auto_days": days}
+
+
 def _load_cleanup_config():
-    """读取自动清理配置（解析失败用默认值）。"""
     raw = db.get_config(CLEANUP_CONFIG_KEY)
     if raw:
         try:
-            cfg = json.loads(raw)
-            return {
-                "auto_enabled": bool(cfg.get("auto_enabled", False)),
-                "auto_days": int(cfg.get("auto_days", 0)),
-            }
-        except (json.JSONDecodeError, ValueError):
-            pass
+            return _cleanup_settings(json.loads(raw))
+        except ValueError:
+            logging.warning("自动清理配置无效，跳过保留期清理")
     return {"auto_enabled": False, "auto_days": 0}
 
 
@@ -1052,7 +1064,7 @@ def _save_cleanup_config(cfg):
     db.set_config(CLEANUP_CONFIG_KEY, json.dumps(cfg))
 
 
-def _purge_unattributed_snapshots():
+def _purge_unattributed_snapshots(*, background=False):
     """删除无账号指纹的 Z.ai 额度快照，返回删除条数。
 
     account 为空串 = 旧客户端不传该字段，或切号瞬间客户端取不到指纹的采样。
@@ -1060,6 +1072,8 @@ def _purge_unattributed_snapshots():
     旧版 db.py 没有该函数时静默跳过（宝塔热替换窗口兼容）。
     """
     fn = getattr(db, "delete_unattributed_snapshots", None)
+    if background:
+        fn = getattr(db, "purge_unattributed", fn)
     if not callable(fn):
         return 0
     n = fn()
@@ -1068,23 +1082,30 @@ def _purge_unattributed_snapshots():
     return n
 
 
+def _run_auto_cleanup():
+    # 两项清理独立，单次数据库异常不应终止每日任务。
+    try:
+        _purge_unattributed_snapshots(background=True)
+    except sqlite3.Error:
+        logging.exception("清理无归属快照失败")
+    try:
+        cfg = _load_cleanup_config()
+        if cfg["auto_enabled"]:
+            cutoff = db.now_ms() - cfg["auto_days"] * 86_400_000
+            purge = getattr(db, "purge_expired", db.delete_before)
+            n = purge(cutoff)
+            if n:
+                print(f"[zbar-sync] 自动清理：删除 {n} 条 {cfg['auto_days']} 天前的明细")
+    except sqlite3.Error:
+        logging.exception("自动清理历史数据失败")
+
+
 def _spawn_auto_cleanup():
     """启动自动清理后台线程：每 24 小时检查一次。"""
 
     def worker():
         while True:
-            # 无归属快照不属于保留期策略：每次启动/每日都清一遍（幂等）。
-            # 新客户端已不再产生这类采样，这里只清历史存量与旧客户端上传。
-            _purge_unattributed_snapshots()
-            cfg = _load_cleanup_config()
-            if cfg["auto_enabled"] and cfg["auto_days"] > 0:
-                cutoff = db.now_ms() - cfg["auto_days"] * 86_400_000
-                n = db.delete_before(cutoff)
-                if n > 0:
-                    print(
-                        f"[zbar-sync] 自动清理：删除 {n} 条 "
-                        f"{cfg['auto_days']} 天前的数据"
-                    )
+            _run_auto_cleanup()
             time.sleep(24 * 3600)
 
     threading.Thread(target=worker, daemon=True).start()
@@ -1108,9 +1129,9 @@ def cleanup():
 
     if action == "before":
         days = data.get("days", 0)
-        if not days or days <= 0:
-            return jsonify({"error": "days 必须大于 0"}), 400
-        cutoff = db.now_ms() - int(days) * 86_400_000
+        if not _valid_cleanup_days(days):
+            return jsonify({"error": "days 必须是正整数"}), 400
+        cutoff = db.now_ms() - days * 86_400_000
         n = db.delete_before(cutoff)
         return jsonify({"action": "before", "records_deleted": n, "devices_deleted": None})
 
@@ -1158,10 +1179,10 @@ def cleanup_config():
     err = require_master_token(data)
     if err:
         return err
-    cfg = {
-        "auto_enabled": bool(data.get("auto_enabled", False)),
-        "auto_days": int(data.get("auto_days", 0)),
-    }
+    try:
+        cfg = _cleanup_settings(data)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
     _save_cleanup_config(cfg)
     return jsonify(cfg)
 
