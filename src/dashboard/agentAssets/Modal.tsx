@@ -6,7 +6,7 @@ import { useI18n } from "../../i18n";
 import type { PlannedFile } from "../../api";
 import {
   assetFileRows, batchDetailPage, dimText, filterBatchDetails, formatBytes,
-  inputClass, selectClass, useEscape, type DetailRow,
+  inputClass, selectClass, summarizeAssetNotices, useEscape, type AssetNoticeSource, type DetailRow,
 } from "./shared";
 
 export function Modal({
@@ -199,6 +199,42 @@ export function AssetFileList({ files, entryPath }: {
           </tr>
         )}
       </DetailList>
+    </div>
+  );
+}
+
+export function AssetNotices({ source }: { source: AssetNoticeSource | AssetNoticeSource[] }) {
+  const { t } = useI18n();
+  const { counts, rows, total } = useMemo(
+    () => summarizeAssetNotices(Array.isArray(source) ? source : [source]), [source]
+  );
+  if (!rows.length) return null;
+  const labels = {
+    external: t("dashboard.agentAssets.notices.external"),
+    warning: t("dashboard.agentAssets.local.warningsTitle"),
+  };
+  const render = (row: typeof rows[number]) => (
+    <div key={row.index} className="break-words border-b px-2 py-1 last:border-b-0">
+      {row.resource && <p className="font-semibold" style={dimText}>{row.resource}</p>}
+      <span className="mr-1 font-medium">{labels[row.category]}</span>
+      <span className={row.category === "external" ? "num db-mono break-all" : ""}>{row.text}</span>
+      {row.count > 1 && <strong className="ml-2 num">×{row.count}</strong>}
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700">
+      <div className="font-semibold">
+        {t("dashboard.agentAssets.notices.summary", {
+          external: counts.external, warnings: counts.warning, duplicates: total - rows.length,
+        })}
+      </div>
+      {counts.external > 0 && <p>{t("dashboard.agentAssets.notices.excluded")}</p>}
+      {rows.length <= 5 ? rows.map(render) : (
+        <DetailList rows={rows} labels={counts.external && counts.warning ? labels : undefined}
+          searchHint={t("dashboard.agentAssets.notices.search")}>
+          {render}
+        </DetailList>
+      )}
     </div>
   );
 }

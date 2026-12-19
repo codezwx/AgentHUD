@@ -320,7 +320,6 @@ fn inspect_asset(asset: DiscoveredAsset) -> Result<Inspection, AssetError> {
 fn plan(scope: Scope, (report, fragment): Inspection) -> ExportPlan {
     let mut plan = plan_from_inspection(report.asset.kind, scope, &report);
     plan.inline_fragment = fragment;
-    plan.external_references = report.external_references;
     plan
 }
 

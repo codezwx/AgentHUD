@@ -960,6 +960,9 @@ mod tests {
             .external_references
             .iter()
             .any(|r| r.contains("outside/system.md")));
+        let plan = ad.plan_export_from_source(AssetKind::Agent, Scope::User, &dir.join("ext.yaml")).unwrap();
+        assert_eq!(plan.external_references, report.external_references);
+        assert_eq!(plan.files.len(), 1);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1113,6 +1116,7 @@ mod tests {
         let plan = ad
             .plan_export(AssetKind::Agent, Scope::User, "parent", None)
             .unwrap();
+        assert_eq!(plan.external_references, report.external_references);
         let envelope = bundle::pack_from_disk(Path::new(&plan.source_root), &plan).unwrap();
         assert_eq!(envelope.manifest.files.len(), 3);
         assert!(bundle::parse_bundle(&envelope).is_ok());

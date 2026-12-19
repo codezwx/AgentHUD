@@ -300,7 +300,9 @@ pub fn plan_from_inspection(
             binary: f.binary,
         });
     }
-    builder.build()
+    let mut plan = builder.build();
+    plan.external_references = report.external_references.clone();
+    plan
 }
 
 pub type BatchPlans = Result<Vec<Result<ExportPlan, AssetError>>, AssetError>;

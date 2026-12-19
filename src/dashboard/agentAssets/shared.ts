@@ -440,6 +440,44 @@ export function orderedBatchResults<T extends BatchOutcome>(results: (T | null)[
   return groups.failed.concat(groups.skipped, groups.success);
 }
 
+function pathSearchText(value: string) {
+  const path = value.replace(/\\/g, "/");
+  return path + " " + path.replace(/\//g, "\\");
+}
+
+export interface AssetNoticeSource {
+  warnings: string[];
+  external_references?: string[];
+  resource?: string;
+}
+
+/** 仅合并同一资源、同一类别中的完全相同文本，保留原始路径、顺序和次数。 */
+export function summarizeAssetNotices(sources: AssetNoticeSource[]) {
+  const counts = { external: 0, warning: 0 };
+  let total = 0;
+  const rows: { index: number; category: keyof typeof counts; resource?: string; text: string; count: number; search: string }[] = [];
+  for (const source of sources) {
+    function collect(category: keyof typeof counts, messages: string[]) {
+      if (!messages.length) return;
+      const frequencies = new Map<string, number>();
+      for (const message of messages) {
+        frequencies.set(message, (frequencies.get(message) ?? 0) + 1);
+      }
+      total += messages.length;
+      counts[category] += frequencies.size;
+      for (const [text, count] of frequencies) {
+        rows.push({
+          index: rows.length, category, resource: source.resource, text, count,
+          get search() { return [source.resource, pathSearchText(text)].join(" "); },
+        });
+      }
+    }
+    collect("external", source.external_references ?? []);
+    collect("warning", source.warnings);
+  }
+  return { counts, rows, total };
+}
+
 export type DetailRow = { category: string | string[]; search: string };
 
 export function assetFileRows<T extends PlannedFile>(files: T[], entryPath: string) {
@@ -454,8 +492,7 @@ export function assetFileRows<T extends PlannedFile>(files: T[], entryPath: stri
       file, entry, category,
       get search() {
         // 同时支持粘贴 Windows 路径和清单中的相对路径。
-        const path = file.path.replace(/\\/g, "/");
-        return path + " " + path.replace(/\//g, "\\");
+        return pathSearchText(file.path);
       },
     };
   });

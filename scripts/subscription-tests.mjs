@@ -49,7 +49,7 @@ try {
   {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
-      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows } =
+      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -154,7 +154,7 @@ try {
     assert.equal(needsSensitiveConfirmation(plan, false), true);
     assert.equal(needsSensitiveConfirmation(plan, true), false);
     assert.equal(needsSensitiveConfirmation({ sensitive_fields: [] }, false), false);
-    const [{ DetailList, AssetFileList }, { I18nProvider }] = await Promise.all([
+    const [{ DetailList, AssetFileList, AssetNotices }, { I18nProvider }] = await Promise.all([
       server.ssrLoadModule("/src/dashboard/agentAssets/Modal.tsx"),
       server.ssrLoadModule("/src/i18n/index.tsx"),
     ]);
@@ -185,6 +185,25 @@ try {
     assert.equal((renderFiles([{ path: entryPath, binary: false, executable: false }])
       .match(/<th[ >]/g) ?? []).length, 2);
     assert.ok(!renderFiles([]).includes("<table"));
+
+    const noticeSources = [
+      { resource: "Project A", external_references: ["lib/Foo", "lib/Foo", "lib/foo"],
+        warnings: ["lib/Foo", "note", "note"] },
+      { resource: "Project B", warnings: ["note"] },
+    ];
+    const notices = summarizeAssetNotices(noticeSources);
+    assert.equal(notices.total, 7);
+    assert.deepEqual(notices.counts, { external: 2, warning: 3 });
+    assert.deepEqual(notices.rows.map(row => row.count), [2, 1, 1, 2, 1]);
+    assert.equal(filterBatchDetails(notices.rows, "external", "lib\\Foo").length, 2);
+    assert.equal(filterBatchDetails(notices.rows, "warning", "project B note").length, 1);
+    assert.deepEqual(noticeSources[0].warnings, ["lib/Foo", "note", "note"]);
+    const renderNotices = source => renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(AssetNotices, { source })));
+    assert.equal(renderNotices({ warnings: [] }), "");
+    assert.ok(renderNotices(noticeSources).includes("×2"));
+    const many = renderNotices({ warnings: Array.from({ length: 10001 }, (_, i) => "notice-" + i + "!") });
+    assert.ok(many.includes("notice-49!") && !many.includes("notice-50!"));
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

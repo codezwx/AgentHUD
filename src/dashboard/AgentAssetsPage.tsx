@@ -71,7 +71,7 @@ import type {
   ServerAssetStatus,
 } from "../api";
 import type { BatchMode } from "./agentAssets/BatchDialog";
-import { AssetFileList, DetailList, Modal } from "./agentAssets/Modal";
+import { AssetFileList, AssetNotices, DetailList, Modal } from "./agentAssets/Modal";
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
@@ -2738,37 +2738,7 @@ function InspectorContent({
 
       <SensitiveFields fields={report.sensitive_fields} />
 
-      {/* 包外引用 */}
-      {report.external_references.length > 0 && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700">
-          <div className="font-semibold">
-            {t("dashboard.agentAssets.local.externalRefs", {
-              n: report.external_references.length,
-            })}
-          </div>
-          <ul className="mt-1 list-disc break-all pl-4">
-            {report.external_references.map((ref, index) => (
-              <li key={`${ref}-${index}`} className="num db-mono">
-                {ref}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* 警告 */}
-      {report.warnings.length > 0 && (
-        <div className="text-[11px]" style={dimText}>
-          <div className="font-semibold" style={{ color: "var(--db-text)" }}>
-            {t("dashboard.agentAssets.local.warningsTitle")}
-          </div>
-          <ul className="mt-1 list-disc break-words pl-4">
-            {report.warnings.map((warning, index) => (
-              <li key={`${warning}-${index}`}>{warning}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <AssetNotices source={report} />
 
       {/* 文件清单 */}
       <div>
@@ -2915,8 +2885,7 @@ function ImportResultsPanel({
             if (!importable || !candidateAsset || !candidateMeta) {
               const reason =
                 candidate.error ??
-                candidateMeta?.parse_error ??
-                candidate.warnings.join("; ");
+                candidateMeta?.parse_error;
               return (
                 <div
                   key={`bad:${candidate.path}`}
@@ -2935,8 +2904,9 @@ function ImportResultsPanel({
                     </span>
                   </div>
                   <div className="mt-1 break-words rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-600">
-                    {reason || "—"}
+                    {reason || candidate.warnings[0] || t("dashboard.agentAssets.server.unknown")}
                   </div>
+                  <AssetNotices source={candidate} />
                   {candidate.files.length > 0 && (
                     <p className="mt-1 text-[10px]" style={dimText}>
                       {t("dashboard.agentAssets.local.files", {
@@ -3138,35 +3108,7 @@ function PlanDetails({
 
       <SensitiveFields fields={plan.sensitive_fields} />
 
-      {plan.external_references.length > 0 && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700">
-          <div className="font-semibold">
-            {t("dashboard.agentAssets.plan.external", {
-              n: plan.external_references.length,
-            })}
-          </div>
-          <ul className="mt-1 list-disc break-all pl-4">
-            {plan.external_references.map((ref, index) => (
-              <li key={`${ref}-${index}`} className="num db-mono">
-                {ref}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {plan.warnings.length > 0 && (
-        <div className="text-[11px]" style={dimText}>
-          <div className="font-semibold" style={{ color: "var(--db-text)" }}>
-            {t("dashboard.agentAssets.plan.warnings")}
-          </div>
-          <ul className="mt-1 list-disc break-words pl-4">
-            {plan.warnings.map((warning, index) => (
-              <li key={`${warning}-${index}`}>{warning}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <AssetNotices source={plan} />
 
       <div>
         <div className="mb-1 text-[11px] font-semibold" style={{ color: "var(--db-text)" }}>
@@ -3448,13 +3390,7 @@ function ExportDialog({
                 })}
               </div>
             )}
-            {result.warnings.length > 0 && (
-              <ul className="mt-1 list-disc break-words pl-4">
-                {result.warnings.map((warning, index) => (
-                  <li key={`${warning}-${index}`}>{warning}</li>
-                ))}
-              </ul>
-            )}
+            <AssetNotices source={result} />
           </div>
         ) : (
           <>
@@ -3807,13 +3743,7 @@ function ResultBlock({ state }: { state: RemoteDialogState }) {
             })}
           </div>
         )}
-        {result.warnings.length > 0 && (
-          <ul className="mt-1 list-disc break-words pl-4">
-            {result.warnings.map((warning, index) => (
-              <li key={`${warning}-${index}`}>{warning}</li>
-            ))}
-          </ul>
-        )}
+        <AssetNotices source={result} />
       </div>
     );
   }
@@ -3839,13 +3769,7 @@ function ResultBlock({ state }: { state: RemoteDialogState }) {
           })}
         </div>
       )}
-      {result.warnings.length > 0 && (
-        <ul className="mt-1 list-disc break-words pl-4">
-          {result.warnings.map((warning, index) => (
-            <li key={`${warning}-${index}`}>{warning}</li>
-          ))}
-        </ul>
-      )}
+      <AssetNotices source={result} />
       {result.tool_instructions && (
         <div className="mt-2">
           <div className="font-semibold">

@@ -29,7 +29,7 @@ import type {
   DiscoveredAsset,
   RemoteAsset,
 } from "../../api";
-import { DetailList, Modal } from "./Modal";
+import { AssetNotices, DetailList, Modal } from "./Modal";
 import {
   actionErrorText,
   dimText,
@@ -323,6 +323,13 @@ export function BatchDialog({
       ),
     [readyUploadItems]
   );
+
+  const notices = useMemo(() => readyUploadItems.flatMap(({ asset, plan }) => {
+    if (!plan || (!plan.warnings.length && !plan.external_references.length)) return [];
+    const resource = [toolDisplayName(asset.tool), kindLabel(t, asset.kind), scopeLabel(t, asset.scope),
+      asset.display_name, asset.native_id].join(" / ");
+    return [{ resource, warnings: plan.warnings, external_references: plan.external_references }];
+  }), [readyUploadItems, t]);
 
   const sensitive = useMemo(
     () => summarizeSensitiveFields(readyUploadItems, t), [readyUploadItems, t]
@@ -1147,6 +1154,7 @@ export function BatchDialog({
                       <p className="text-[11px]" style={dimText}>
                         {t("dashboard.agentAssets.batch.uploadUpdateNote")}
                       </p>
+                      <AssetNotices source={notices} />
                       {hasSensitive && (
                         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-[11px] text-rose-600">
                           <SensitiveDetails summary={sensitive} />
@@ -1441,13 +1449,7 @@ export function BatchDialog({
                         })}
                       </p>
                     )}
-                    {item.warnings.length > 0 && (
-                      <ul className="mt-1 list-disc space-y-0.5 break-words pl-4 text-[10px] text-amber-700">
-                        {item.warnings.map((warning, wIdx) => (
-                          <li key={`${warning}-${wIdx}`}>{warning}</li>
-                        ))}
-                      </ul>
-                    )}
+                    <AssetNotices source={item} />
                   </div>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${badgeClass}`}
