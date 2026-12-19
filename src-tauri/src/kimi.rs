@@ -1072,6 +1072,12 @@ pub fn query_stats(from_ms: i64, to_ms: i64) -> Result<db::Stats, String> {
     })
 }
 
+/// 会话悬浮窗本轮查询共享一次导入和一个连接。
+pub(crate) fn open_hud_db() -> Result<Connection, String> {
+    import_incremental()?;
+    open_kimi_db()
+}
+
 /// 会话悬浮窗（session_hud）用：查询活跃窗口内的会话行。
 ///
 /// 口径与 ZCode 组一致：
@@ -1097,8 +1103,7 @@ pub fn query_window_sessions(
     window_start_ms: i64,
     limit: usize,
 ) -> Result<crate::session_hud::AgentWindowSessions, String> {
-    import_incremental()?;
-    let conn = open_kimi_db()?;
+    let conn = open_hud_db()?;
     query_window_sessions_at(&conn, window_start_ms, limit, chrono::Utc::now().timestamp_millis())
 }
 
@@ -1114,8 +1119,7 @@ pub fn query_window_model_speeds(
     window_start_ms: i64,
     limit: usize,
 ) -> Result<Vec<crate::session_hud::HudModelSpeed>, String> {
-    import_incremental()?;
-    let conn = open_kimi_db()?;
+    let conn = open_hud_db()?;
     crate::session_hud::collect_derived_model_speeds(
         &conn,
         window_start_ms,

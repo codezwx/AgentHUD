@@ -2023,6 +2023,12 @@ pub fn query_stats(from_ms: i64, to_ms: i64) -> Result<db::Stats, String> {
     })
 }
 
+/// 会话悬浮窗本轮查询共享一次导入和一个连接。
+pub(crate) fn open_hud_db() -> Result<Connection, String> {
+    import_incremental()?;
+    open_codex_db()
+}
+
 /// 会话悬浮窗（session_hud）用：查询活跃窗口内的会话行。
 ///
 /// 口径与 ZCode 组一致：
@@ -2038,16 +2044,6 @@ pub fn query_stats(from_ms: i64, to_ms: i64) -> Result<db::Stats, String> {
 /// upsert，session_id 主键等值查；无记录为 None，目录末段由
 /// session_hud 侧解析）。查询前先增量导入（5 秒节流，未安装/失败
 /// 静默返回 Err，由调用方跳过该组）。
-pub fn query_window_sessions(
-    window_start_ms: i64,
-    limit: usize,
-) -> Result<crate::session_hud::AgentWindowSessions, String> {
-    import_incremental()?;
-    let conn = open_codex_db()?;
-    query_window_sessions_at(&conn, window_start_ms, limit)
-}
-
-/// query_window_sessions 的纯查询内核（连接注入版，供单元测试）。
 pub(crate) fn query_window_sessions_at(
     conn: &Connection,
     window_start_ms: i64,

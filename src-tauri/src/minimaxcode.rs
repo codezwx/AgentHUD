@@ -1686,6 +1686,12 @@ fn query_rows_at(
     Ok(rows)
 }
 
+/// 会话悬浮窗本轮查询共享一次导入和一个连接。
+pub(crate) fn open_hud_db() -> Result<Connection, String> {
+    import_incremental()?;
+    open_minimaxcode_db()
+}
+
 /// 会话悬浮窗（session_hud）用：查询活跃窗口内的会话行。
 ///
 /// 与 opencode 一致：本来源没有 TTFT、也没有「生成窗口」（`duration_ms` 是请求
@@ -1697,8 +1703,7 @@ pub fn query_window_sessions(
     window_start_ms: i64,
     limit: usize,
 ) -> Result<crate::session_hud::AgentWindowSessions, String> {
-    import_incremental()?;
-    let conn = open_minimaxcode_db()?;
+    let conn = open_hud_db()?;
     query_window_sessions_at(&conn, window_start_ms, limit)
 }
 
@@ -1711,8 +1716,7 @@ pub fn query_window_model_speeds(
     window_start_ms: i64,
     limit: usize,
 ) -> Result<Vec<crate::session_hud::HudModelSpeed>, String> {
-    import_incremental()?;
-    let conn = open_minimaxcode_db()?;
+    let conn = open_hud_db()?;
     crate::session_hud::collect_derived_model_speeds(
         &conn,
         window_start_ms,

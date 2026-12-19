@@ -6,7 +6,7 @@
 //! - ZCode：主库 ~/.zcode/cli/db/db.sqlite（只读连接，绝不写主库），不
 //!   依赖 agent_theme 的 asar 注入体系；
 //! - Claude / Codex / Kimi：各自派生库（~/.agenthud/*.sqlite）经
-//!   query_window_sessions + query_stats 供给活跃会话与今日合计；
+//!   复用各派生库连接查询活跃会话与今日合计；
 //! - Cursor：fetch_cursor_usage_totals 供今日总量（纯汇总组，无会话行）。
 //!
 //! 活跃判定口径（各源一致）：会话在时间窗内有 model_usage 落库。默认
@@ -1979,6 +1979,36 @@ pub(crate) struct HudSnapshot {
     pub model_speeds: Vec<HudModelSpeed>,
 }
 
+/// 同一快照中的会话行、今日合计和模型区共享列清单与首字时间表达式。
+/// 只在本次查询内复用，重新打开数据库后不会沿用旧表结构。
+struct UsageSchema {
+    columns: BTreeSet<String>,
+    first_token: String,
+    has_turn_status: bool,
+}
+
+fn table_columns(conn: &Connection, table: &str) -> BTreeSet<String> {
+    let Ok(mut stmt) = conn.prepare_cached("SELECT name FROM pragma_table_info(?1)") else {
+        return BTreeSet::new();
+    };
+    let Ok(rows) = stmt.query_map([table], |row| row.get::<_, String>(0)) else {
+        return BTreeSet::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+impl UsageSchema {
+    fn read(conn: &Connection) -> Self {
+        let columns = table_columns(conn, "model_usage");
+        let turns = table_columns(conn, "turn_usage");
+        Self {
+            columns,
+            first_token: crate::db::zcode_first_token_expr(conn),
+            has_turn_status: ["session_id", "turn_id", "status"].iter().all(|col| turns.contains(*col)),
+        }
+    }
+}
+
 /// 查询 ZCode 主库并构造其 agent 组：活跃判定（时间窗内 model_usage ∪
 /// message）→ 子代理归并主会话 → 取最新若干条 → 逐会话树聚合。任一查询
 /// 失败整体返回 Err（调用方静默跳过本轮，避免列表闪空）。同时返回展示中
@@ -1992,9 +2022,8 @@ pub(crate) fn collect_session_snapshot(
     now_ms: i64,
 ) -> Result<(HudSnapshot, Vec<SessionTree>), String> {
     // 老版本库无核心列：返回空快照（悬浮窗显示空态，不报错）
-    if !has_table(conn, "model_usage")
-        || !crate::db::has_column(conn, "model_usage", "session_id")
-        || !crate::db::has_column(conn, "model_usage", "started_at")
+    let schema = UsageSchema::read(conn);
+    if !schema.columns.contains("session_id") || !schema.columns.contains("started_at")
     {
         return Ok((
             HudSnapshot {
@@ -2054,11 +2083,8 @@ pub(crate) fn collect_session_snapshot(
             merge_activity(&mut activity, id, at);
         }
     }
-    if has_table(conn, "message")
-        && crate::db::has_column(conn, "message", "session_id")
-        && crate::db::has_column(conn, "message", "time_created")
-        && crate::db::has_column(conn, "message", "data")
-    {
+    let message = table_columns(conn, "message");
+    if ["id", "session_id", "time_created", "data"].iter().all(|col| message.contains(*col)) {
         // message 的 time_created 无独立时间索引，按时间过滤会全表扫；
         // 沿用 usage_feed 的 rowid 尾部扫口径（最近消息必在尾部）。
         // 活跃信号不区分角色（用户发消息与助手回复落库都是真实活动）；
@@ -2105,62 +2131,44 @@ pub(crate) fn collect_session_snapshot(
 
     // 2) 会话树归并：共享索引负责任意深度后代、老库降级和环路保护。
     //    directory 只是展示元信息，缺失时不应让 parent_id 树能力失效。
-    let tree_index = crate::token_speed::load_session_tree_index(conn)?;
-    let has_directory_col = has_table(conn, "session")
-        && crate::db::has_column(conn, "session", "id")
-        && crate::db::has_column(conn, "session", "directory");
+    let tree_index = if activity.is_empty() {
+        crate::token_speed::SessionTreeIndex::empty()
+    } else {
+        crate::token_speed::load_session_tree_index(conn)?
+    };
+    let session_cols = table_columns(conn, "session");
+    let has_directory = session_cols.contains("id") && session_cols.contains("directory");
 
-    let mut candidates: Vec<(String, i64)> = activity
-        .iter()
-        .map(|(id, at)| (id.clone(), *at))
-        .collect();
-    // 按最近活动倒序（正在生成的会话天然在最顶部）
-    candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-
-    // 主会话槽位：先记一个非空目录回退值与归并后的最近活动时刻。
-    // 最终目录会再次按 root 查询；这样子代理即使更晚/更活跃，也不能
-    // 覆盖主会话自己的 directory。
-    let mut mains: BTreeMap<String, (Option<String>, i64)> = BTreeMap::new();
-    for (id, last_at) in &candidates {
+    // 先按根会话归并和排序。仅为可见组查目录，主会话缺失时按子会话活跃顺序回退。
+    let mut candidates: Vec<_> = activity.iter().collect();
+    candidates.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let mut mains: BTreeMap<String, (i64, Vec<&str>)> = BTreeMap::new();
+    for (id, &at) in candidates {
         let root = tree_index.root_for(id);
-        let directory = if has_directory_col {
-            session_directory(conn, id)?
-        } else {
-            None
-        };
-        let slot = mains.entry(root).or_insert((None, 0));
-        if slot.0.is_none() {
-            slot.0 = usable_directory(directory);
-        }
-        if *last_at > slot.1 {
-            slot.1 = *last_at;
+        let child = &root != id;
+        let (_, children) = mains.entry(root).or_insert_with(|| (at, Vec::new()));
+        if child && has_directory {
+            children.push(id);
         }
     }
+    let mut ordered: Vec<_> = mains.into_iter().collect();
+    ordered.sort_by(|(a, (at, _)), (b, (bt, _))| bt.cmp(at).then_with(|| a.cmp(b)));
 
-    let mut ordered: Vec<(String, Option<String>, i64)> = Vec::with_capacity(mains.len());
-    for (id, (fallback_dir, at)) in mains {
-        // Root directory wins. A root can be absent from `candidates` when
-        // only a child has recent activity, hence this independent lookup
-        // rather than relying on the candidate loop above.
-        let root_dir = if has_directory_col {
-            usable_directory(session_directory(conn, &id)?)
-        } else {
-            None
-        };
-        ordered.push((id, root_dir.or(fallback_dir), at));
-    }
-    ordered.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-
-    // 3) 只对将展示的条目做会话树聚合；成员和徽标覆盖任意深度后代。
     let total_active = ordered.len();
-    let mut sessions: Vec<HudSessionBrief> = Vec::new();
-    let mut trees: Vec<SessionTree> = Vec::new();
-    for (session_id, directory, last_at) in ordered {
-        if sessions.len() >= MAX_VISIBLE_PER_AGENT {
-            continue;
+    let mut sessions = Vec::new();
+    let mut trees = Vec::new();
+    for (session_id, (last_at, children)) in ordered.into_iter().take(MAX_VISIBLE_PER_AGENT) {
+        let mut directory = None;
+        if has_directory {
+            for id in std::iter::once(session_id.as_str()).chain(children) {
+                directory = usable_directory(session_directory(conn, id)?);
+                if directory.is_some() {
+                    break;
+                }
+            }
         }
         let tree = tree_index.tree(&session_id);
-        let members = tree.members.clone();
+        let members = &tree.members;
         let active_subs = members
             .iter()
             .filter(|member| *member != &session_id && activity.contains_key(*member))
@@ -2171,10 +2179,10 @@ pub(crate) fn collect_session_snapshot(
             .filter_map(|m| msg_signals.get(m))
             .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)))
             .cloned();
-        trees.push(tree);
         sessions.push(collect_session_brief(
             conn,
-            &members,
+            &schema,
+            members,
             &session_id,
             window_start,
             directory.as_deref(),
@@ -2183,12 +2191,13 @@ pub(crate) fn collect_session_snapshot(
             tree_last_msg.as_ref(),
             now_ms,
         )?);
+        trees.push(tree);
     }
 
     // ZCode 组：今日合计 + 活跃会话（今日合计为该组今日值，快照级
     // total/today_total 由 normalize_snapshot 在全部组就位后求和）
     let today_start = crate::today_usage::local_day_start(now_ms);
-    let today = collect_today_total(conn, today_start, now_ms)?;
+    let today = query_today_total(conn, today_start, now_ms, |col| schema.columns.contains(col))?;
     let zcode_group = HudAgentGroup {
         agent: AGENT_ZCODE.to_string(),
         today,
@@ -2201,7 +2210,7 @@ pub(crate) fn collect_session_snapshot(
             total_active: zcode_group.total_active,
             today_total: zcode_group.today.clone(),
             groups: vec![zcode_group],
-            model_speeds: collect_model_speeds(conn, window_start),
+            model_speeds: model_speeds_with_schema(conn, window_start, &schema),
         },
         trees,
     ))
@@ -2338,12 +2347,57 @@ fn group_session_rows(
     Some((found.total_active, rows))
 }
 
+/// 同一来源一次增量导入、一次打开。查询连接仅在本轮有效，不跨轮缓存数据。
+pub(crate) struct HudQueries {
+    pub open: fn() -> Result<Connection, String>,
+    pub sessions: fn(&Connection, i64, usize, i64) -> Result<AgentWindowSessions, String>,
+    // 模型汇总和会话行的统计口径可能不同，例如 Kimi。
+    pub model_quality: Option<SpeedQuality>,
+}
+
+impl HudQueries {
+    fn append(
+        &self,
+        snapshot: &mut HudSnapshot,
+        agent: &str,
+        window_start: i64,
+        today_start: i64,
+        now_ms: i64,
+    ) {
+        let Ok(conn) = (self.open)() else { return };
+        // 各派生库均维护 computed_total_tokens。只取展示字段，避开完整报表的
+        // 分模型、分时间段统计。即使某项查询失败，其他部分仍可展示。
+        let today = query_today_total(&conn, today_start, now_ms, |_| true).unwrap_or_default();
+        if let Some((total_active, sessions)) = group_session_rows(
+            agent,
+            window_start,
+            today_start,
+            today.total > 0,
+            MAX_VISIBLE_PER_AGENT,
+            |start, limit| (self.sessions)(&conn, start, limit, now_ms),
+        ) {
+            snapshot.groups.push(HudAgentGroup {
+                agent: agent.to_owned(),
+                today,
+                total_active,
+                sessions,
+            });
+        }
+        if let Some(quality) = self.model_quality {
+            if let Ok(rows) = collect_derived_model_speeds(
+                &conn, window_start, HUD_MAX_MODEL_ROWS, agent, quality,
+            ) {
+                snapshot.model_speeds.extend(rows);
+            }
+        }
+    }
+}
+
 /// 组装非 ZCode 组并追加进快照（Claude/Codex/Kimi 派生库 + Cursor API）。
 /// 失败语义：单源失败只跳过该组，不影响其他组展示（未安装/未配置/网络
 /// 失败静默降级，与 lib.rs today_tray_title 同款）；会话行取每组前
 /// MAX_VISIBLE_PER_AGENT 条（窗口内无活跃会话时回退今日最近会话，见
-/// group_session_rows）。今日汇总复用各源 query_stats（5 秒节流增量导入后
-/// 查派生库）；Cursor 为纯汇总组（仅今日 total，无会话行）。
+/// group_session_rows）。今日汇总仅查询展示字段；Cursor 为纯汇总组（仅今日 total，无会话行）。
 ///
 /// 同时补齐模型速度区的非 ZCode 行（各注册来源自报口径，见
 /// collect_derived_model_speeds），与 ZCode 行合并后按最近使用降序截断——
@@ -2359,37 +2413,31 @@ fn append_agent_groups(snapshot: &mut HudSnapshot, window_minutes: u32, now_ms: 
     let window_start = now_ms - minutes as i64 * 60_000;
     let today_start = crate::today_usage::local_day_start(now_ms);
 
-    // Claude / Codex：注册表外的固定组（形态自成一派，见 local_agents 模块头）。
-    // 活跃会话行 + 今日合计（两者独立查询，任一成功即成组——今日查询失败时
-    // 按全 0 处理，会话行仍可展示）
-    for agent in [AGENT_CLAUDE, AGENT_CODEX] {
-        let today = today_stats(agent, today_start, now_ms).unwrap_or_default();
-        let Some((total_active, sessions)) = group_session_rows(
-            agent,
-            window_start,
-            today_start,
-            today.total > 0,
-            MAX_VISIBLE_PER_AGENT,
-            |start, limit| match agent {
-                AGENT_CLAUDE => crate::claude::query_window_sessions(start, limit),
-                _ => crate::codex::query_window_sessions(start, limit),
-            },
-        ) else {
-            continue; // 未安装/导入失败：静默无该组
-        };
-        snapshot.groups.push(HudAgentGroup {
-            agent: agent.to_string(),
-            today,
-            total_active,
-            sessions,
-        });
-    }
+    let claude = HudQueries {
+        open: crate::claude::open_hud_db,
+        sessions: |conn, start, limit, _| crate::claude::query_window_sessions_at(conn, start, limit),
+        model_quality: None,
+    };
+    let codex = HudQueries {
+        open: crate::codex::open_hud_db,
+        sessions: |conn, start, limit, _| crate::codex::query_window_sessions_at(conn, start, limit),
+        model_quality: None,
+    };
+    claude.append(snapshot, AGENT_CLAUDE, window_start, today_start, now_ms);
+    codex.append(snapshot, AGENT_CODEX, window_start, today_start, now_ms);
 
     // 注册表内的本地读取型 agent（kimi/dsh/opencode/minimaxcode/未来新增）：
     // 新增 agent 只需在 local_agents 注册表加一行，这里自动成组（含其今日
     // 合计、实时状态声明、速度口径与模型速度区行）
     for source in local_agents::all() {
         let agent = source.source();
+        if let Some(queries) = source.hud_queries() {
+            queries.append(snapshot, agent, window_start, today_start, now_ms);
+            continue;
+        }
+        if let Ok(rows) = source.query_window_model_speeds(window_start, HUD_MAX_MODEL_ROWS) {
+            snapshot.model_speeds.extend(rows);
+        }
         let today = today_stats(agent, today_start, now_ms).unwrap_or_default();
         let Some((total_active, sessions)) = group_session_rows(
             agent,
@@ -2414,10 +2462,6 @@ fn append_agent_groups(snapshot: &mut HudSnapshot, window_minutes: u32, now_ms: 
     // HUD_MAX_MODEL_ROWS 行——各来源内部已按同一上限各自截断（避免一次
     // 查询搬回几十行），这里是跨来源合并后的最终上限（窗口高度按
     // HUD_MAX_MODEL_ROWS 栅格计算，见 hud_height）
-    for rows in local_agents::window_model_speeds(local_agents::all(), window_start, HUD_MAX_MODEL_ROWS)
-    {
-        snapshot.model_speeds.extend(rows);
-    }
     snapshot.model_speeds.sort_by(|a, b| {
         b.last_at
             .cmp(&a.last_at)
@@ -2446,17 +2490,11 @@ fn append_agent_groups(snapshot: &mut HudSnapshot, window_minutes: u32, now_ms: 
 /// 非 ZCode 源今日合计（db::Stats.overall → HudTodayTotal）。查询失败
 /// （未安装/库忙）返回 Err，由调用方按全 0 处理。
 ///
-/// claude / codex 是注册表外的固定来源，显式分发；其余（kimi/dsh/opencode/
-/// 未来新增）走注册表，新增 agent 不需要改本函数。
+/// 非 SQLite 来源的兼容路径。
 fn today_stats(agent: &str, today_start: i64, now_ms: i64) -> Result<HudTodayTotal, String> {
-    let today_end = now_ms.saturating_add(1);
-    let stats = match agent {
-        AGENT_CLAUDE => crate::claude::query_stats(today_start, today_end)?,
-        AGENT_CODEX => crate::codex::query_stats(today_start, today_end)?,
-        other => local_agents::find(other)
-            .ok_or_else(|| format!("未知 agent 今日统计源: {agent}"))?
-            .query_stats(today_start, today_end)?,
-    };
+    let stats = local_agents::find(agent)
+        .ok_or_else(|| format!("未知 agent 今日统计源: {agent}"))?
+        .query_stats(today_start, now_ms.saturating_add(1))?;
     Ok(hud_today_from_overall(&stats.overall))
 }
 
@@ -2503,12 +2541,21 @@ fn normalize_snapshot(snapshot: &mut HudSnapshot) {
 /// 主库 model_usage 实时值，today_tray_title 走派生库（30 秒节流导
 /// 入），公式与本地零点口径一致但数值允许最长约 30 秒的瞬时差异。
 /// 调用方已守卫核心列存在。
+#[cfg(test)]
 fn collect_today_total(
     conn: &Connection,
     today_start: i64,
     now_ms: i64,
 ) -> Result<HudTodayTotal, String> {
-    let has = |col: &str| crate::db::has_column(conn, "model_usage", col);
+    query_today_total(conn, today_start, now_ms, |col| crate::db::has_column(conn, "model_usage", col))
+}
+
+fn query_today_total(
+    conn: &Connection,
+    today_start: i64,
+    now_ms: i64,
+    has: impl Fn(&str) -> bool,
+) -> Result<HudTodayTotal, String> {
     let num = |ok: bool, col: &str| {
         if ok {
             format!("COALESCE(SUM({col}), 0)")
@@ -2564,9 +2611,14 @@ fn collect_today_total(
 /// 锦上添花信息，失败静默降级，下个轮询周期自然重试）。扫查行数以
 /// MODEL_SPEED_SCAN_ROWS 为硬上限（started_at 降序 LIMIT，走
 /// model_usage_started_model_idx 前缀索引，绝不全表扫）。
+#[cfg(test)]
 pub(crate) fn collect_model_speeds(conn: &Connection, window_start: i64) -> Vec<HudModelSpeed> {
-    let has = |col: &str| crate::db::has_column(conn, "model_usage", col);
-    if !has_table(conn, "model_usage") || !has("model_id") || !has("started_at") {
+    model_speeds_with_schema(conn, window_start, &UsageSchema::read(conn))
+}
+
+fn model_speeds_with_schema(conn: &Connection, window_start: i64, schema: &UsageSchema) -> Vec<HudModelSpeed> {
+    let has = |col: &str| schema.columns.contains(col);
+    if !has("model_id") || !has("started_at") {
         return Vec::new();
     }
     let has_status = has("status");
@@ -2580,7 +2632,7 @@ pub(crate) fn collect_model_speeds(conn: &Connection, window_start: i64) -> Vec<
          FROM model_usage \
          WHERE started_at >= ?1 AND model_id IS NOT NULL AND model_id != '' \
          ORDER BY started_at DESC LIMIT ?2",
-        crate::db::zcode_first_token_expr(conn),
+        schema.first_token,
         opt_expr(has("completed_at"), "completed_at"),
         num_expr(has("output_tokens"), "output_tokens"),
     );
@@ -2821,11 +2873,9 @@ fn merge_activity(map: &mut BTreeMap<String, i64>, session_id: String, at: i64) 
 /// 会话元信息：项目目录（directory 最后一段在调用方解析，此处回传原值）。
 /// parent_id 由共享 SessionTreeIndex 读取，避免目录列缺失时树能力一起降级。
 fn session_directory(conn: &Connection, session_id: &str) -> Result<Option<String>, String> {
-    match conn.query_row(
-        "SELECT directory FROM session WHERE id = ?1",
-        [session_id],
-        |row| row.get::<_, Option<String>>(0),
-    ) {
+    let mut stmt = conn.prepare_cached("SELECT directory FROM session WHERE id = ?1")
+        .map_err(|e| format!("准备会话目录查询失败: {e}"))?;
+    match stmt.query_row([session_id], |row| row.get::<_, Option<String>>(0)) {
         Ok(directory) => Ok(directory),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(format!("读取会话信息失败: {e}")),
@@ -2846,6 +2896,7 @@ fn usable_directory(directory: Option<String>) -> Option<String> {
 /// 请求；无有效请求级时间数据时为空值，生成状态由 speed_state 单独表达）。
 fn collect_session_brief(
     conn: &Connection,
+    schema: &UsageSchema,
     members: &[String],
     session_id: &str,
     window_start: i64,
@@ -2856,7 +2907,7 @@ fn collect_session_brief(
     now_ms: i64,
 ) -> Result<HudSessionBrief, String> {
     // 列探测降级（老版本库缺列按常量 0/NULL 补齐，与 usage_feed 同款）
-    let has = |col: &str| crate::db::has_column(conn, "model_usage", col);
+    let has = |col: &str| schema.columns.contains(col);
     let has_status = has("status");
     let in_expr = num_expr(has("input_tokens"), "input_tokens");
     let out_expr = num_expr(has("output_tokens"), "output_tokens");
@@ -2865,7 +2916,7 @@ fn collect_session_brief(
     let status_expr = if has_status { "status" } else { "NULL" };
     let dur_expr = opt_expr(has("duration_ms"), "duration_ms");
     let ttft_expr = opt_expr(has("time_to_first_token_ms"), "time_to_first_token_ms");
-    let first_expr = crate::db::zcode_first_token_expr(conn);
+    let first_expr = &schema.first_token;
     let completed_expr = opt_expr(has("completed_at"), "completed_at");
     // 思考感知窗口信号（见 token_speed::thinking_generation_span）：缺列
     // 按常量 0 读出，构造点按"列存在且 > 0"降级为 None
@@ -2882,7 +2933,7 @@ fn collect_session_brief(
          FROM model_usage WHERE session_id IN ({placeholders})"
     );
     let mut stmt = conn
-        .prepare(&sql)
+        .prepare_cached(&sql)
         .map_err(|e| format!("准备会话聚合查询失败: {e}"))?;
     let mut rows = stmt
         .query(rusqlite::params_from_iter(members.iter()))
@@ -3017,7 +3068,7 @@ fn collect_session_brief(
     let mut generating = false;
     for (member, tail) in &agg.tails {
         let unfinished = match tail.turn.as_deref() {
-            Some(turn) if !turn.is_empty() => match turn_status(conn, member, turn)? {
+            Some(turn) if !turn.is_empty() => match turn_status(conn, schema, member, turn)? {
                 Some(status) => status == "running",
                 None => !matches!(
                     tail.status.as_deref(),
@@ -3229,19 +3280,19 @@ fn has_table(conn: &Connection, table: &str) -> bool {
 /// turn_usage 中该轮的落库状态：Some("completed"/"error"/"cancelled"/
 /// "running") = 已落行；None = 尚未落行（轮进行中）。表/列缺失（老
 /// 版本库）一律 None（生成中判定降级为"无未完成轮"）。
-fn turn_status(conn: &Connection, session_id: &str, turn_id: &str) -> Result<Option<String>, String> {
-    if !has_table(conn, "turn_usage")
-        || !crate::db::has_column(conn, "turn_usage", "session_id")
-        || !crate::db::has_column(conn, "turn_usage", "turn_id")
-        || !crate::db::has_column(conn, "turn_usage", "status")
-    {
+fn turn_status(
+    conn: &Connection,
+    schema: &UsageSchema,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Option<String>, String> {
+    if !schema.has_turn_status {
         return Ok(None);
     }
-    match conn.query_row(
-        "SELECT status FROM turn_usage WHERE session_id = ?1 AND turn_id = ?2",
-        [session_id, turn_id],
-        |row| row.get::<_, Option<String>>(0),
-    ) {
+    let mut stmt = conn
+        .prepare_cached("SELECT status FROM turn_usage WHERE session_id = ?1 AND turn_id = ?2")
+        .map_err(|e| format!("准备轮状态查询失败: {e}"))?;
+    match stmt.query_row([session_id, turn_id], |row| row.get::<_, Option<String>>(0)) {
         Ok(status) => Ok(status),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(format!("读取轮状态失败: {e}")),
@@ -4458,6 +4509,60 @@ mod tests {
     }
 
     #[test]
+    fn derived_hud_reuses_one_connection_and_preserves_fallback() {
+        static OPENS: AtomicU64 = AtomicU64::new(0);
+        let queries = HudQueries {
+            open: || {
+                OPENS.fetch_add(1, Ordering::Relaxed);
+                let conn = Connection::open_in_memory().unwrap();
+                conn.execute_batch(
+                    "CREATE TABLE model_usage (
+                        session_id TEXT, started_at INTEGER, model_id TEXT, cwd TEXT,
+                        input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER,
+                        cache_creation_input_tokens INTEGER, computed_total_tokens INTEGER, duration_ms INTEGER
+                    );
+                    INSERT INTO model_usage VALUES
+                        ('a', 1000, 'model', '/repo', 12, 30, 4, 2, 44, 1000),
+                        ('a', 2000, 'model', '/repo', 8, 20, 3, 1, 29, 1000);"
+                ).unwrap();
+                Ok(conn)
+            },
+            sessions: |conn, start, limit, _| crate::claude::query_window_sessions_at(conn, start, limit),
+            model_quality: Some(SpeedQuality::RequestAverage),
+        };
+        let mut snapshot = HudSnapshot {
+            v: 2,
+            total_active: 0,
+            today_total: HudTodayTotal::default(),
+            groups: Vec::new(),
+            model_speeds: Vec::new(),
+        };
+        queries.append(&mut snapshot, AGENT_CLAUDE, 3000, 1000, 4000);
+        assert_eq!(OPENS.load(Ordering::Relaxed), 1);
+        let group = &snapshot.groups[0];
+        assert_eq!(group.total_active, 0);
+        assert!(group.sessions[0].out_of_window);
+        assert_eq!(group.today.total, 73);
+        assert_eq!(group.today.cache_read, 7);
+        assert_eq!(group.today.req_count, 2);
+        assert!(snapshot.model_speeds.is_empty());
+        queries.append(&mut snapshot, AGENT_CLAUDE, 1000, 2000, 4000);
+        assert_eq!(OPENS.load(Ordering::Relaxed), 2);
+        assert_eq!(snapshot.groups[1].today.total, 29);
+        assert_eq!(snapshot.groups[1].total_active, 1);
+        assert_eq!(snapshot.model_speeds.len(), 1);
+        for source in local_agents::all() {
+            let Some(reader) = source.hud_queries() else { continue };
+            let quality = if source.source() == AGENT_DSH {
+                SpeedQuality::Generation
+            } else {
+                SpeedQuality::RequestAverage
+            };
+            assert_eq!(reader.model_quality, Some(quality));
+        }
+    }
+
+    #[test]
     fn 快照_主会话directory优先于子代理目录() {
         let (conn, path) = hud_db("root-directory");
         let now = 1_100_000_000_i64;
@@ -4474,6 +4579,9 @@ mod tests {
         assert_eq!(zcode_sessions(&snapshot).len(), 1, "子代理只能归并到根会话");
         assert_eq!(zcode_sessions(&snapshot)[0].session_id, "sess_root");
         assert_eq!(zcode_sessions(&snapshot)[0].project, "main-project");
+        conn.execute("UPDATE session SET directory = NULL WHERE id = 'sess_root'", []).unwrap();
+        let snapshot = collect_session_snapshot(&conn, 10, now).unwrap().0;
+        assert_eq!(zcode_sessions(&snapshot)[0].project, "wrong-child-project");
         drop(conn);
         let _ = fs::remove_file(&path);
     }

@@ -164,6 +164,11 @@ pub trait LocalAgentSource: Sync {
 
     // ===== 会话悬浮窗 =====
 
+    /// 同一轮查询复用派生库连接。非 SQLite 来源沿用各自的独立查询。
+    fn hud_queries(&self) -> Option<crate::session_hud::HudQueries> {
+        None
+    }
+
     /// 活跃窗口内的会话行（会话悬浮窗分组用）。
     fn query_window_sessions(
         &self,
@@ -323,6 +328,14 @@ impl LocalAgentSource for KimiSource {
         Some(cfg.last_uploaded_kimi_rowid)
     }
 
+    fn hud_queries(&self) -> Option<crate::session_hud::HudQueries> {
+        Some(crate::session_hud::HudQueries {
+            open: crate::kimi::open_hud_db,
+            sessions: crate::kimi::query_window_sessions_at,
+            model_quality: Some(SpeedQuality::RequestAverage),
+        })
+    }
+
     fn query_window_sessions(
         &self,
         window_start_ms: i64,
@@ -451,6 +464,14 @@ impl LocalAgentSource for DshSource {
         Some(cfg.last_uploaded_dsh_rowid)
     }
 
+    fn hud_queries(&self) -> Option<crate::session_hud::HudQueries> {
+        Some(crate::session_hud::HudQueries {
+            open: crate::dsh::open_hud_db,
+            sessions: crate::dsh::query_window_sessions_at,
+            model_quality: Some(SpeedQuality::Generation),
+        })
+    }
+
     fn query_window_sessions(
         &self,
         window_start_ms: i64,
@@ -574,6 +595,14 @@ impl LocalAgentSource for OpencodeSource {
         Some(cfg.last_uploaded_opencode_rowid)
     }
 
+    fn hud_queries(&self) -> Option<crate::session_hud::HudQueries> {
+        Some(crate::session_hud::HudQueries {
+            open: crate::opencode::open_hud_db,
+            sessions: |conn, start, limit, _| crate::opencode::query_window_sessions_at(conn, start, limit),
+            model_quality: Some(SpeedQuality::RequestAverage),
+        })
+    }
+
     fn query_window_sessions(
         &self,
         window_start_ms: i64,
@@ -690,6 +719,14 @@ impl LocalAgentSource for MinimaxcodeSource {
     /// 故如实返回游标、参与待上传计数。
     fn sync_cursor(&self, cfg: &SyncConfig) -> Option<i64> {
         Some(cfg.last_uploaded_minimaxcode_rowid)
+    }
+
+    fn hud_queries(&self) -> Option<crate::session_hud::HudQueries> {
+        Some(crate::session_hud::HudQueries {
+            open: crate::minimaxcode::open_hud_db,
+            sessions: |conn, start, limit, _| crate::minimaxcode::query_window_sessions_at(conn, start, limit),
+            model_quality: Some(SpeedQuality::RequestAverage),
+        })
     }
 
     fn query_window_sessions(
@@ -815,6 +852,7 @@ pub(crate) fn model_lists(
 
 /// 遍历：各来源的窗口模型速度行（悬浮窗底部速度区用；失败静默为空——未安装
 /// 该 agent 时查询失败是常态，不该让某个来源拖垮整区）。
+#[cfg(test)]
 pub(crate) fn window_model_speeds(
     sources: &[&'static dyn LocalAgentSource],
     window_start_ms: i64,
