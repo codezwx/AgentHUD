@@ -121,6 +121,12 @@ let overviewCache: { data: OverviewRaw; at: number } | null = null;
 /** 缓存新鲜期：超过则在后台静默刷新（不阻塞界面，完成后替换数据） */
 const CACHE_FRESH_MS = 60_000;
 
+export function overviewQueryStart(now: number, scope: OverviewScope, fromMs?: number) {
+  if (scope !== "all" || fromMs == null) return undefined;
+  const start = overviewRemoteStart(now, fromMs);
+  return start < overviewRemoteStart(now) ? start : undefined;
+}
+
 // ===== 持久化快照（localStorage）=====
 // 只恢复当天的分来源统计。旧版本包含登录相关数据，不再载入。
 const OVERVIEW_CACHE_KEY = "zbar-dashboard-overview-cache";
@@ -943,7 +949,8 @@ export function useOverviewData(
   );
   const [nonce, setNonce] = useState(0);
   const [scope, setScopeState] = useState<OverviewScope>(() => loadOverviewScope());
-  const remoteFromMs = scope === "all" ? customFromMs : undefined;
+  // 近 90 天内的筛选都用同一份统计，只有更早的自定义起点需要扩展云端查询。
+  const remoteFromMs = overviewQueryStart(Date.now(), scope, customFromMs);
   // 请求序号：并发触发时只应用最新一次请求的结果
   const reqIdRef = useRef(0);
   // 手动刷新标记：手动刷新永远强制重取（跳过缓存），并让刷新按钮转圈
@@ -956,7 +963,12 @@ export function useOverviewData(
   useEffect(() => {
     let dispose: (() => void) | undefined;
     let cancelled = false;
-    listen("zbar://pricing-updated", () => setNonce((n) => n + 1))
+    listen("zbar://pricing-updated", () => {
+      // 本机按日费用已在后端折算，价格变化时不能复用上一轮费用。
+      manualRef.current = true;
+      reqIdRef.current++;
+      setNonce((n) => n + 1);
+    })
       .then((unlisten) => {
         if (cancelled) unlisten();
         else dispose = unlisten;

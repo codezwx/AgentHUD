@@ -615,7 +615,8 @@ function mergeReportTrends(
   agents: ReportAgent[],
   bucket: TrendBucket,
   fromMs: number,
-  toMs: number
+  toMs: number,
+  order = expectedTrendLabels(bucket, fromMs, toMs),
 ): TrendPoint[] {
   const byLabel = new Map<string, TrendPoint>();
   for (const agent of agents) {
@@ -634,7 +635,6 @@ function mergeReportTrends(
   }
   // 按时间范围生成的期望序列排序，避免 "MM-DD" 标签跨年时按字典序错乱；
   // 序列外的标签（如 Cursor 的 "YYYY-MM-DD"）排在最后。
-  const order = expectedTrendLabels(bucket, fromMs, toMs);
   const rank = (label: string) => order.get(label) ?? Number.MAX_SAFE_INTEGER;
   return [...byLabel.values()].sort((a, b) => rank(a.label) - rank(b.label));
 }
@@ -896,7 +896,7 @@ interface Assembled {
   };
 }
 
-export function assembleReport(args: {
+interface ReportInputs {
   fromMs: number;
   toMs: number;
   bucket: TrendBucket;
@@ -905,89 +905,125 @@ export function assembleReport(args: {
   local: LocalResults;
   remote: RemoteResults | null;
   remoteIncludesLocal?: boolean;
-}): Assembled {
-  const { fromMs, toMs, bucket, pricing, t, local, remote, remoteIncludesLocal } =
-    args;
-  const fxRate = local.fxRate;
-  const agents: ReportAgent[] = [];
-  const cacheSources: Assembled["cache"]["sources"] = {};
+}
 
-  const addSourceAgent = (
-    id: Exclude<ReportAgentSourceId, "cursor">,
-    localSource: ReportSource | null,
-    remoteUsageData: RemoteUsage | null
-  ) => {
-    const source = combineSource(
-      remoteIncludesLocal && remoteUsageData ? null : localSource,
-      remoteUsageData,
-      pricing,
-      fxRate,
-      bucket
-    );
-    if (!source) return;
-    if ((source.stats.overall.requests > 0 || source.stats.overall.total_tokens > 0) &&
-        hasUsageInRange(source.trend, fromMs, toMs, bucket)) {
-      agents.push(makeAgent(id, source, pricing, fxRate));
+export function assembleReport(args: ReportInputs): Assembled {
+  return createReportAssembler(args)(args);
+}
+
+// 每次加载独享。预览、云端合并及重试只重新计算发生变化的来源。
+export function createReportAssembler({
+  fromMs, toMs, bucket, pricing, t,
+}: Pick<ReportInputs, "fromMs" | "toMs" | "bucket" | "pricing" | "t">) {
+  const order = expectedTrendLabels(bucket, fromMs, toMs);
+  let previousTrend: { agents: ReportAgent[]; points: TrendPoint[] } | undefined;
+  const rows = new Map<ReportAgentSourceId, {
+    input: ReportSource | CursorEventUsage | null;
+    remote: RemoteUsage | null;
+    fxRate: number;
+    agent: ReportAgent | null;
+  }>();
+  function reuse(
+    id: ReportAgentSourceId, input: ReportSource | CursorEventUsage | null,
+    remote: RemoteUsage | null, fxRate: number, build: () => ReportAgent | null,
+  ) {
+    const previous = rows.get(id);
+    if (previous && previous.input === input && previous.remote === remote && previous.fxRate === fxRate) {
+      return previous.agent;
     }
-    // 缓存载荷始终只投影本机阶段来源，远端合并结果不得落盘。
-    if (localSource) cacheSources[id] = localSource;
-  };
-
-  addSourceAgent("zai", local.zai, remote?.zai ?? null);
-  addSourceAgent("codex", local.codex?.source ?? null, remote?.codex ?? null);
-  addSourceAgent("claude", local.claude?.source ?? null, remote?.claude ?? null);
-  // Kimi：本机快照 + 远端（source="kimi"）；订阅额度仍只来自本机
-  addSourceAgent("kimi", local.kimi?.source ?? null, remote?.kimi ?? null);
-  // dsh（DeepSeek Harness）：本机快照 + 远端（source="dsh"），同款合并口径
-  addSourceAgent("dsh", local.dsh?.source ?? null, remote?.dsh ?? null);
-  // OpenCode：本机快照 + 远端（source="opencode"，与 zai/codex/claude 同款
-  // 合并口径）；同步未启用时 remote 为 null，等价于纯本机
-  addSourceAgent(
-    "opencodego",
-    local.opencodego?.source ?? null,
-    remote?.opencodego ?? null
-  );
-  // MiniMax Code：本机快照 + 远端（source="minimaxcode"，与 zai/codex/claude/
-  // opencodego 同款合并口径）；同步未启用时 remote 为 null，等价于纯本机。
-  // 套餐额度走 providerQuota 另一条链路，报告页额度区块本就不含该源
-  addSourceAgent(
-    "minimax",
-    local.minimax?.source ?? null,
-    remote?.minimax ?? null
-  );
-  addSourceAgent("copilot", local.copilot?.source ?? null, null);
-  addSourceAgent("gemini", local.gemini?.source ?? null, null);
-  const cursorAgent = local.cursor ? makeCursorAgent(local.cursor, fxRate) : null;
-  if (cursorAgent && hasUsageInRange(cursorAgent.trend, fromMs, toMs, bucket)) {
-    agents.push(cursorAgent);
+    const agent = build();
+    rows.set(id, { input, remote, fxRate, agent });
+    return agent;
   }
 
-  // Cursor 官方明细按日返回，小时桶趋势无法混入，需剔除并加说明；
-  // 判断依据是 bucket 而非 kind（自定义短跨度同样走小时桶）。
-  const trendAgents =
-    bucket === "hour"
-      ? agents.filter((agent) => agent.id !== "cursor")
-      : agents;
-  const notes: string[] = [];
-  if (bucket === "hour" && cursorAgent) {
-    notes.push(t("report.noteCursorDaily"));
-  }
+  return ({ local, remote, remoteIncludesLocal }: Pick<ReportInputs, "local" | "remote" | "remoteIncludesLocal">): Assembled => {
+    const fxRate = local.fxRate;
+    const agents: ReportAgent[] = [];
+    const cacheSources: Assembled["cache"]["sources"] = {};
 
-  return {
-    data: {
-      from_ms: fromMs,
-      to_ms: toMs,
-      bucket,
-      fxRate,
-      agents,
-      trend: mergeReportTrends(trendAgents, bucket, fromMs, toMs),
-      warnings: local.cursor?.events_incomplete
-        ? [t("cursor.eventsIncomplete")] : [],
-      notes,
-    },
-    cache: {
-      sources: cacheSources,
-    },
+    const addSourceAgent = (
+      id: Exclude<ReportAgentSourceId, "cursor">,
+      localSource: ReportSource | null,
+      remoteUsageData: RemoteUsage | null
+    ) => {
+      const input = remoteIncludesLocal && remoteUsageData ? null : localSource;
+      const agent = reuse(id, input, remoteUsageData, fxRate, () => {
+        const source = combineSource(input, remoteUsageData, pricing, fxRate, bucket);
+        if (!source) return null;
+        const { requests, total_tokens } = source.stats.overall;
+        return (requests > 0 || total_tokens > 0) && hasUsageInRange(source.trend, fromMs, toMs, bucket)
+          ? makeAgent(id, source, pricing, fxRate) : null;
+      });
+      if (agent) agents.push(agent);
+      // 缓存载荷始终只投影本机阶段来源，远端合并结果不得落盘。
+      if (localSource) cacheSources[id] = localSource;
+    };
+
+    addSourceAgent("zai", local.zai, remote?.zai ?? null);
+    addSourceAgent("codex", local.codex?.source ?? null, remote?.codex ?? null);
+    addSourceAgent("claude", local.claude?.source ?? null, remote?.claude ?? null);
+    // Kimi：本机快照 + 远端（source="kimi"）；订阅额度仍只来自本机
+    addSourceAgent("kimi", local.kimi?.source ?? null, remote?.kimi ?? null);
+    // dsh（DeepSeek Harness）：本机快照 + 远端（source="dsh"），同款合并口径
+    addSourceAgent("dsh", local.dsh?.source ?? null, remote?.dsh ?? null);
+    // OpenCode：本机快照 + 远端（source="opencode"，与 zai/codex/claude 同款
+    // 合并口径）；同步未启用时 remote 为 null，等价于纯本机
+    addSourceAgent(
+      "opencodego",
+      local.opencodego?.source ?? null,
+      remote?.opencodego ?? null
+    );
+    // MiniMax Code：本机快照 + 远端（source="minimaxcode"，与 zai/codex/claude/
+    // opencodego 同款合并口径）；同步未启用时 remote 为 null，等价于纯本机。
+    // 套餐额度走 providerQuota 另一条链路，报告页额度区块本就不含该源
+    addSourceAgent(
+      "minimax",
+      local.minimax?.source ?? null,
+      remote?.minimax ?? null
+    );
+    addSourceAgent("copilot", local.copilot?.source ?? null, null);
+    addSourceAgent("gemini", local.gemini?.source ?? null, null);
+    const cursorAgent = reuse("cursor", local.cursor, null, fxRate,
+      () => local.cursor ? makeCursorAgent(local.cursor, fxRate) : null);
+    if (cursorAgent && hasUsageInRange(cursorAgent.trend, fromMs, toMs, bucket)) {
+      agents.push(cursorAgent);
+    }
+
+    // Cursor 官方明细按日返回，小时桶趋势无法混入，需剔除并加说明；
+    // 判断依据是 bucket 而非 kind（自定义短跨度同样走小时桶）。
+    const trendAgents =
+      bucket === "hour"
+        ? agents.filter((agent) => agent.id !== "cursor")
+        : agents;
+    const prior = previousTrend;
+    if (!prior || prior.agents.length !== trendAgents.length ||
+        trendAgents.some((agent, i) => agent !== prior.agents[i])) {
+      previousTrend = {
+        agents: trendAgents.slice(),
+        points: mergeReportTrends(trendAgents, bucket, fromMs, toMs, order),
+      };
+    }
+    const notes: string[] = [];
+    if (bucket === "hour" && cursorAgent) {
+      notes.push(t("report.noteCursorDaily"));
+    }
+
+    return {
+      data: {
+        from_ms: fromMs,
+        to_ms: toMs,
+        bucket,
+        fxRate,
+        agents,
+        trend: previousTrend!.points,
+        warnings: local.cursor?.events_incomplete
+          ? [t("cursor.eventsIncomplete")] : [],
+        notes,
+      },
+      cache: {
+        sources: cacheSources,
+      },
+    };
   };
 }
 
@@ -1347,6 +1383,10 @@ export function ReportContent({
     setError(null);
     // 查询仅覆盖所选日期，今天与总览一样取到刷新时刻。
     const { fromMs, toMs, bucket } = resolvedReportRange;
+    // 首次挂载重跑或同步切换设备时，已作废的请求不启动本地导入。
+    await Promise.resolve();
+    if (reqId !== loadReqId.current) return;
+    const buildReport = createReportAssembler({ fromMs, toMs, bucket, pricing, t });
     const now = Date.now();
     const usageToMs = Math.min(toMs, now);
     const wantLocal = requestedFilter === "all" || requestedFilter === "local";
@@ -1535,17 +1575,12 @@ export function ReportContent({
         fxRate: fxRatePromise,
       }, wantLocal ? (local, pending) => {
         if (reqId !== loadReqId.current || hasReport.current) return;
-        const { data } = assembleReport({ fromMs, toMs, bucket, pricing, t, local, remote: null });
+        const { data } = buildReport({ local, remote: null });
         if (data.agents.length) setPreviewFrame({ reqId, data, pending });
       } : undefined);
       if (reqId !== loadReqId.current) return null;
       setPreviewFrame(null);
-      const built = assembleReport({
-        fromMs,
-        toMs,
-        bucket,
-        pricing,
-        t,
+      const built = buildReport({
         local: localResults,
         remote: null,
       });
@@ -1663,8 +1698,7 @@ export function ReportContent({
       const ids = ["zai", "codex", "claude", "kimi", "dsh", "opencodego", "minimax"] as const;
       const read = configOutcome.remoteUsageFor;
       type Rows = ReadonlyMap<typeof ids[number], Awaited<ReturnType<typeof read>>>;
-      const assemble = (rows: Rows) => assembleReport({
-        fromMs, toMs, bucket, pricing, t,
+      const assemble = (rows: Rows) => buildReport({
         local: localOutcome.localResults,
         remoteIncludesLocal: requestedFilter === "all",
         remote: {

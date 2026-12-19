@@ -129,7 +129,7 @@ try {
     buildTokenCardModel, TokenRequestGate, tokenFailureAction,
   } = await server.ssrLoadModule("/src/hudToken.ts");
   const [
-    { agentQuotasFrom, overviewLedger, codexQuotaFromRate, overviewQuotaSources, loadOverview },
+    { agentQuotasFrom, overviewLedger, codexQuotaFromRate, overviewQuotaSources, loadOverview, overviewQueryStart },
     { providerQuotaFrom, zaiQuotaFrom, nextProviderQuotaResetAt }, { changedLoginSources }, { buildAgentRows, scopeView, summarize },
     { reusableLocalTotals, loadLocalTokenTotals }, { matchingCodexAnalysis, providerRefreshFailed, providerRefreshTargets, localizeCockpitSeries }, { codexSampleInfo },
   ] = await Promise.all([
@@ -1100,7 +1100,7 @@ try {
   // Cursor events are daily. They must work without a plan or any other agent,
   // and must never be restored from an old account's persisted report.
   const {
-    assembleReport,
+    assembleReport, createReportAssembler,
     rangeModelRows,
     reportModelRows,
     resolveReportRange,
@@ -1172,6 +1172,15 @@ try {
     bucket: "day", pricing: { usd: {} }, t: k => zh[k],
     local: { cursor, fxRate: 7 }, remote: null,
   });
+  {
+    const now = new Date(2026, 5, 1, 12).getTime();
+    const old = new Date(2026, 0, 1, 15).getTime();
+    assert.equal(overviewQueryStart(now, "all", now), undefined);
+    assert.equal(overviewQueryStart(now, "all", new Date(2026, 2, 4).getTime()), undefined);
+    assert.equal(overviewQueryStart(now, "local", old), undefined);
+    assert.equal(overviewQueryStart(now, "all", old), new Date(2026, 0, 1).getTime());
+    assert.equal(overviewQueryStart(now, "all", 0), new Date(2025, 5, 2).getTime());
+  }
   const report = cursorReport(cursorUsage);
   assert.deepEqual(report.cache, { sources: {} });
   const partial = { ...cursorUsage, events_incomplete: true };
@@ -1242,6 +1251,26 @@ try {
         dsh: null, opencodego: null, minimax: null,
       },
     });
+    const options = { fromMs, toMs, bucket: "day", pricing: { usd: {} }, t: k => zh[k] };
+    const build = createReportAssembler(options);
+    const local = { zai: localZai, cursor: cursorUsage, fxRate: 7 };
+    const first = build({ local, remote: null });
+    const repeat = build({ local: { ...local }, remote: null });
+    assert.equal(first.data.trend, repeat.data.trend);
+    assert.equal(first.data.agents[0], repeat.data.agents[0]);
+    const merged = build({ local, remote: { zai: remoteZai }, remoteIncludesLocal: true });
+    assert.equal(merged.data.agents[0].total_tokens, 42);
+    assert.equal(merged.data.agents[1].id, "cursor");
+    assert.equal(merged.data.agents[1], first.data.agents[1]);
+    assert.equal(merged.cache.sources.zai, localZai);
+    assert.deepEqual(merged, assembleReport({ ...options, local, remote: { zai: remoteZai }, remoteIncludesLocal: true }));
+    const retry = build({ local, remote: { zai: remoteZai } });
+    assert.equal(retry.data.agents[0].total_tokens, 53);
+    assert.equal(retry.data.agents[1], first.data.agents[1]);
+    const repriced = build({ local: { ...local, fxRate: 8 }, remote: null });
+    assert.equal(repriced.data.agents[1].cost_cny, 20);
+    assert.notEqual(repriced.data.agents[1], first.data.agents[1]);
+    assert.notEqual(createReportAssembler(options)({ local, remote: null }).data.agents[0], first.data.agents[0]);
     const zaiAgent = assembled.data.agents.find((agent) => agent.id === "zai");
     assert.equal(zaiAgent.total_tokens, 53);
     assert.equal(assembled.cache.sources.zai.stats.overall.total_tokens, 11);
