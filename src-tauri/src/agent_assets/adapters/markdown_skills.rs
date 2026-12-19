@@ -71,7 +71,7 @@ impl Source {
         if !common::safe_segment(stem) || !common::safe_segment(entry) {
             return Err(AssetError::validation("Skill 路径不是安全的单段文件名"));
         }
-        let fm = common::read_text(&root.join(entry))
+        let fm = common::read_header(&root.join(entry))
             .as_deref()
             .and_then(parse_frontmatter);
         let name = fm.as_ref().and_then(|f| common::scalar_field(f, "name"));
@@ -134,7 +134,7 @@ fn collect(dir: &Path, depth: usize, max_depth: usize, sources: &mut Vec<Source>
         return;
     };
     let mut entries: Vec<_> = rd.flatten().collect();
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_cached_key(|e| e.file_name());
     let mut flat = Vec::new();
     for entry in entries {
         let Ok(name) = entry.file_name().into_string() else {

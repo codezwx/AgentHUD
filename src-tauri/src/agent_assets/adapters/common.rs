@@ -9,6 +9,9 @@
 //! 绝不静默跳过——被跳过的条目不会进入 `plan.files`，事后 `pack` 无从察觉，
 //! 只会产出缺文件的“成功”包（契约 §9.7）。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use crate::agent_assets::adapter::{
@@ -33,6 +36,66 @@ pub(crate) const MAX_WALK_ENTRIES: usize = 500;
 pub(crate) fn read_text(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
     String::from_utf8(bytes).ok()
+}
+
+// inspect / plan 会先发现资源再解析命中项；缓存只活在本次同步调用内。
+// 打包和上传仍独立安全读取原文件，不能复用扫描内容。
+#[derive(Default)]
+struct HeaderCache {
+    headers: HashMap<PathBuf, String>,
+    bytes: usize,
+}
+
+thread_local! {
+    static HEADERS: RefCell<Option<HeaderCache>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn with_header_cache<T>(scan: impl FnOnce() -> T) -> T {
+    struct Restore(Option<HeaderCache>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HEADERS.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(HEADERS.with(|slot| slot.replace(Some(HeaderCache::default()))));
+    scan()
+}
+
+/// 仅供提取 Markdown 文件头。正文预览和敏感信息检查仍读取全文。
+pub(crate) fn read_header(path: &Path) -> Option<String> {
+    if let Some(hit) = HEADERS.with(|slot| slot.borrow().as_ref()?.headers.get(path).cloned()) {
+        return Some(hit);
+    }
+    let mut reader = BufReader::new(std::fs::File::open(path).ok()?);
+    let header = read_fenced_header(&mut reader).ok()?;
+    HEADERS.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if let Some(cache) = cache.as_mut() {
+            if cache.headers.len() < MAX_WALK_ENTRIES && cache.bytes + header.len() <= 1024 * 1024 {
+                cache.bytes += header.len();
+                cache.headers.insert(path.to_owned(), header.clone());
+            }
+        }
+    });
+    Some(header)
+}
+
+fn read_fenced_header(reader: &mut impl BufRead) -> std::io::Result<String> {
+    let mut header = String::new();
+    reader.read_line(&mut header)?;
+    let first = header.strip_prefix('\u{feff}').unwrap_or(&header);
+    if first.trim() != "---" {
+        return Ok(String::new());
+    }
+    loop {
+        let start = header.len();
+        if reader.read_line(&mut header)? == 0 {
+            return Ok(String::new());
+        }
+        if header[start..].trim() == "---" {
+            return Ok(header);
+        }
+    }
 }
 
 /// 是否单段安全路径（用于把 native_id 拼进包内相对路径）。
@@ -160,7 +223,7 @@ fn walk_skill_dir_rec(
         }
     };
     let mut items: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-    items.sort_by_key(|e| e.file_name());
+    items.sort_by_cached_key(|e| e.file_name());
     for entry in items {
         if out.len() >= MAX_WALK_ENTRIES {
             warnings.push(format!("文件数超过软上限 {MAX_WALK_ENTRIES}，已停止收集"));
@@ -232,58 +295,81 @@ pub(crate) fn walk_files_with_ext(
     ext: &str,
     warnings: &mut Vec<String>,
 ) -> Vec<(String, PathBuf)> {
-    let mut out = Vec::new();
-    walk_files_rec(root, "", 0, ext, &mut out, warnings);
-    out.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    out
+    let [files] = walk_files_by_ext(root, [ext], warnings);
+    files
+}
+
+/// 同一目录只遍历一次，各扩展名分别限量、排序，保留旧版优先级。
+pub(crate) fn walk_files_by_ext<const N: usize>(
+    root: &Path,
+    extensions: [&str; N],
+    warnings: &mut Vec<String>,
+) -> [Vec<(String, PathBuf)>; N] {
+    let mut groups: [Vec<(String, PathBuf)>; N] = std::array::from_fn(|_| Vec::new());
+    walk_files_rec(root, "", 0, &extensions, &mut groups, warnings);
+    for files in &mut groups {
+        if files.len() > MAX_WALK_ENTRIES {
+            warnings.push(format!("文件数超过软上限 {MAX_WALK_ENTRIES}，已停止收集"));
+            files.truncate(MAX_WALK_ENTRIES);
+        }
+        files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    }
+    groups
 }
 
 fn walk_files_rec(
     dir: &Path,
     prefix: &str,
     depth: usize,
-    ext: &str,
-    out: &mut Vec<(String, PathBuf)>,
+    extensions: &[&str],
+    groups: &mut [Vec<(String, PathBuf)>],
     warnings: &mut Vec<String>,
 ) {
     if depth > MAX_WALK_DEPTH {
-        warnings.push(format!(
-            "目录层级超过 {MAX_WALK_DEPTH}，已停止深入: {prefix}"
-        ));
+        warnings.push(format!("目录层级超过 {MAX_WALK_DEPTH}，已停止深入: {prefix}"));
         return;
     }
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(_) => return, // 目录不存在 = 没有资源
     };
-    let mut items: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-    items.sort_by_key(|e| e.file_name());
-    for entry in items {
-        if out.len() >= MAX_WALK_ENTRIES {
-            warnings.push(format!("文件数超过软上限 {MAX_WALK_ENTRIES}，已停止收集"));
+    // 过滤后再排序，只保留目录、链接和目标文件。file_type 无需读取文件大小。
+    let mut items = Vec::new();
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if text.starts_with('.') {
+            continue;
+        }
+        let Ok(ty) = entry.file_type() else { continue };
+        let group = if ty.is_file() {
+            let lower = text.to_ascii_lowercase();
+            let Some(index) = extensions.iter().position(|ext| lower.ends_with(ext)) else {
+                continue;
+            };
+            Some(index)
+        } else if ty.is_dir() || ty.is_symlink() {
+            None
+        } else {
+            continue;
+        };
+        items.push((name, entry, ty, group));
+    }
+    items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, entry, ty, group) in items {
+        if groups.iter().all(|files| files.len() > MAX_WALK_ENTRIES) {
             return;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        let rel = if prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let md = match entry.metadata() {
-            Ok(md) => md,
-            Err(_) => continue,
-        };
-        if md.file_type().is_symlink() {
+        let name = name.to_string_lossy();
+        let rel = if prefix.is_empty() { name.into_owned() } else { format!("{prefix}/{name}") };
+        if ty.is_symlink() {
             warnings.push(format!("跳过符号链接/junction: {rel}"));
-            continue;
-        }
-        if md.is_dir() {
-            walk_files_rec(&entry.path(), &rel, depth + 1, ext, out, warnings);
-        } else if md.is_file() && rel.to_ascii_lowercase().ends_with(ext) {
-            out.push((rel, entry.path()));
+        } else if ty.is_dir() {
+            walk_files_rec(&entry.path(), &rel, depth + 1, extensions, groups, warnings);
+        } else if let Some(index) = group {
+            if groups[index].len() <= MAX_WALK_ENTRIES {
+                groups[index].push((rel, entry.path()));
+            }
         }
     }
 }
@@ -867,6 +953,55 @@ pub(crate) fn import_prompt_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_reader_stops_at_fence_and_keeps_bom_crlf() {
+        let header = "\u{feff}---\r\nname: demo\r\n  ---  \r\n";
+        let mut input = format!("{header}{}", "body".repeat(100_000)).into_bytes();
+        input.push(0xff);
+        let mut cursor = std::io::Cursor::new(input);
+        assert_eq!(read_fenced_header(&mut cursor).unwrap(), header);
+        assert_eq!(cursor.position() as usize, header.len());
+        for invalid in ["", "body\n---", "---\nname: demo", "---x\n---"] {
+            assert!(read_fenced_header(&mut invalid.as_bytes()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn header_cache_is_local_to_one_scan() {
+        let root = crate::agent_assets::tests_support::temp_root("scan-header-cache");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("agent.md");
+        let first = "---\nname: one\n---";
+        let second = "---\nname: two\n---";
+        std::fs::write(&file, first).unwrap();
+        with_header_cache(|| {
+            assert_eq!(read_header(&file).unwrap(), first);
+            std::fs::write(&file, second).unwrap();
+            assert_eq!(read_header(&file).unwrap(), first);
+            with_header_cache(|| assert_eq!(read_header(&file).unwrap(), second));
+            assert_eq!(read_header(&file).unwrap(), first);
+        });
+        assert_eq!(read_header(&file).unwrap(), second);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn grouped_walk_keeps_extensions_independent_and_sorted() {
+        let root = crate::agent_assets::tests_support::temp_root("grouped-walk");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(root.join(".hidden")).unwrap();
+        for name in ["z.YML", "sub/x.md", ".hidden/x.yaml", "a.md", "z.Yaml", "b.txt"] {
+            std::fs::write(root.join(name), b"test").unwrap();
+        }
+        let mut warnings = Vec::new();
+        let [md, yaml, yml] = walk_files_by_ext(&root, [".md", ".yaml", ".yml"], &mut warnings);
+        assert!(warnings.is_empty());
+        assert_eq!(md.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(), ["a.md", "sub/x.md"]);
+        assert_eq!(yaml, vec![("z.Yaml".to_owned(), root.join("z.Yaml"))]);
+        assert_eq!(yml, vec![("z.YML".to_owned(), root.join("z.YML"))]);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn sensitive_keys_match_contract_words() {

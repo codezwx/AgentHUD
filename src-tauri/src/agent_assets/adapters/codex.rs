@@ -550,7 +550,7 @@ impl Adapter for CodexAdapter {
                 }
                 let mut display = name.clone();
                 let mut description = None;
-                match common::read_text(&root.join("SKILL.md"))
+                match common::read_header(&root.join("SKILL.md"))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
@@ -617,7 +617,7 @@ impl CodexAdapter {
             Err(_) => return Ok(Vec::new()),
         };
         let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name());
+        entries.sort_by_cached_key(|e| e.file_name());
 
         // 先收集全部候选，再按 native_id 归并：同名文件只出一个资源并记冲突。
         let mut grouped: BTreeMap<String, Vec<(String, DiscoveredAsset)>> = BTreeMap::new();
@@ -761,7 +761,7 @@ impl CodexAdapter {
             let mut warnings = Vec::new();
             let mut display = name.clone();
             let mut description = None;
-            match common::read_text(&entry.path().join("SKILL.md"))
+            match common::read_header(&entry.path().join("SKILL.md"))
                 .as_deref()
                 .and_then(parse_frontmatter)
             {
@@ -908,7 +908,7 @@ impl CodexAdapter {
             }
             AssetKind::Skill => {
                 let skill_md = found.entry_path.clone();
-                match common::read_text(&root.join(&skill_md))
+                match common::read_header(&root.join(&skill_md))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {

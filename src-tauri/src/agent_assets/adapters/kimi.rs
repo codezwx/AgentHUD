@@ -405,7 +405,7 @@ impl Adapter for KimiAdapter {
                     let name = yaml.name.unwrap_or_else(|| stem.clone());
                     (name.clone(), name, None, YAML_LEGACY)
                 } else {
-                    let fm = common::read_text(path)
+                    let fm = common::read_header(path)
                         .as_deref()
                         .and_then(parse_frontmatter)
                         .ok_or_else(|| {
@@ -498,9 +498,12 @@ impl KimiAdapter {
         let mut grouped: BTreeMap<String, Vec<AgentCandidate>> = BTreeMap::new();
         for (root_idx, root) in roots.iter().enumerate() {
             let mut walk_warnings = Vec::new();
+            let [markdown, yaml, yml] = common::walk_files_by_ext(
+                root, [".md", ".yaml", ".yml"], &mut walk_warnings,
+            );
             // 当前版 Markdown
-            for (rel, path) in common::walk_files_with_ext(root, ".md", &mut walk_warnings) {
-                let text = match common::read_text(&path) {
+            for (rel, path) in markdown {
+                let text = match common::read_header(&path) {
                     Some(t) => t,
                     None => continue,
                 };
@@ -560,8 +563,8 @@ impl KimiAdapter {
                     });
             }
             // 旧 kimi-cli YAML
-            for ext in [".yaml", ".yml"] {
-                for (rel, path) in common::walk_files_with_ext(root, ext, &mut walk_warnings) {
+            for files in [yaml, yml] {
+                for (rel, path) in files {
                     let text = match common::read_text(&path) {
                         Some(t) => t,
                         None => continue,
@@ -707,8 +710,8 @@ impl KimiAdapter {
         match kind {
             AssetKind::Agent => {
                 let path = root.join(&found.entry_path);
-                let text = common::read_text(&path);
                 if found.native_format == YAML_LEGACY {
+                    let text = common::read_text(&path);
                     match text.as_deref() {
                         Some(t) => {
                             let yaml = parse_legacy_yaml(t);
@@ -787,7 +790,7 @@ impl KimiAdapter {
                         }
                     }
                 } else {
-                    match text.as_deref().and_then(parse_frontmatter) {
+                    match common::read_header(&path).as_deref().and_then(parse_frontmatter) {
                         Some(fm) => {
                             metadata.parsed_ok = true;
                             metadata.name = common::scalar_field(&fm, "name");
@@ -818,7 +821,7 @@ impl KimiAdapter {
             }
             AssetKind::Skill => {
                 let skill_md = found.entry_path.clone();
-                match common::read_text(&root.join(&skill_md))
+                match common::read_header(&root.join(&skill_md))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {

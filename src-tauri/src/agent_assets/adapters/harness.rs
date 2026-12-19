@@ -248,7 +248,7 @@ fn minimax_agent(path: &Path) -> Result<DiscoveredAsset, AssetError> {
         .and_then(|n| n.to_str())
         .filter(|s| common::safe_segment(s))
         .ok_or_else(|| AssetError::validation("MiniMax Agent 目录名无效"))?;
-    let fm = common::read_text(path)
+    let fm = common::read_header(path)
         .as_deref()
         .and_then(parse_frontmatter);
     let field = |k| fm.as_ref().and_then(|f| common::scalar_field(f, k));

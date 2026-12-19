@@ -228,7 +228,7 @@ impl Adapter for ClaudeAdapter {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let fm = common::read_text(path)
+                let fm = common::read_header(path)
                     .as_deref()
                     .and_then(parse_frontmatter)
                     .ok_or_else(|| {
@@ -276,7 +276,7 @@ impl Adapter for ClaudeAdapter {
                 }
                 let mut display = name.clone();
                 let mut description = None;
-                match common::read_text(&root.join("SKILL.md"))
+                match common::read_header(&root.join("SKILL.md"))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
@@ -342,7 +342,7 @@ impl ClaudeAdapter {
         let files = common::walk_files_with_ext(&root, ".md", &mut walk_warnings);
         let mut grouped: BTreeMap<String, Vec<AgentCandidate>> = BTreeMap::new();
         for (rel, path) in files {
-            let text = match common::read_text(&path) {
+            let text = match common::read_header(&path) {
                 Some(t) => t,
                 None => continue,
             };
@@ -409,7 +409,7 @@ impl ClaudeAdapter {
             Err(_) => return Ok(Vec::new()),
         };
         let mut names: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-        names.sort_by_key(|e| e.file_name());
+        names.sort_by_cached_key(|e| e.file_name());
         let mut out = Vec::new();
         for entry in names {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -422,7 +422,7 @@ impl ClaudeAdapter {
             let mut warnings = Vec::new();
             let mut display = name.clone();
             let mut description = None;
-            match common::read_text(&entry.path().join("SKILL.md"))
+            match common::read_header(&entry.path().join("SKILL.md"))
                 .as_deref()
                 .and_then(parse_frontmatter)
             {
@@ -519,7 +519,7 @@ impl ClaudeAdapter {
         match kind {
             AssetKind::Agent => {
                 let path = root.join(&found.entry_path);
-                match common::read_text(&path)
+                match common::read_header(&path)
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
@@ -549,7 +549,7 @@ impl ClaudeAdapter {
             }
             AssetKind::Skill => {
                 let skill_md = found.entry_path.clone();
-                match common::read_text(&root.join(&skill_md))
+                match common::read_header(&root.join(&skill_md))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {

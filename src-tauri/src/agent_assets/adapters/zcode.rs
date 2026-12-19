@@ -26,11 +26,6 @@ use crate::agent_assets::{AssetError, AssetKind, Scope};
 /// 首期格式标识（契约 §2.3）。
 const FM_AGENT: &str = "markdown-frontmatter";
 const SKILL_DIR: &str = "skill-dir";
-/// skill 目录的清单深度上限（防失控目录；硬上限由 bundle 的条目数限制兜底）。
-const MAX_WALK_DEPTH: usize = 8;
-/// walk 软上限：超出后停止收集并给出警告（pack 阶段还有 200 条硬限制）。
-const MAX_WALK_ENTRIES: usize = 500;
-
 /// ZCode 适配器。`home` 用于测试注入（绝不碰真实 `~/.zcode` 的写操作，
 /// 本适配器全部只读）。
 pub struct ZcodeAdapter {
@@ -205,91 +200,6 @@ fn safe_segment(seg: &str) -> bool {
         && !seg.starts_with('.')
 }
 
-// ===== 目录遍历（skill 目录；只读、拒符号链接、限深限量）=====
-//
-// 目录内遇到符号链接/junction 或超过深度上限时**硬拒绝**（不静默跳过）：
-// 跳过的条目不会进入 plan.files，pack 只读清单，只会产出缺文件的“成功”包。
-
-fn walk_skill_dir(dir: &Path, warnings: &mut Vec<String>) -> Result<Vec<FileBrief>, AssetError> {
-    let mut out = Vec::new();
-    fn rec(
-        dir: &Path,
-        prefix: &str,
-        depth: usize,
-        out: &mut Vec<FileBrief>,
-        warnings: &mut Vec<String>,
-    ) -> Result<(), AssetError> {
-        if depth > MAX_WALK_DEPTH {
-            return Err(AssetError::validation(format!(
-                "目录层级超过 {MAX_WALK_DEPTH}，拒绝归档: {prefix}"
-            )));
-        }
-        let rd = match std::fs::read_dir(dir) {
-            Ok(rd) => rd,
-            Err(e) => {
-                warnings.push(format!("读取目录 {prefix} 失败: {e}"));
-                return Ok(());
-            }
-        };
-        let mut items: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-        items.sort_by_key(|e| e.file_name());
-        for entry in items {
-            if out.len() >= MAX_WALK_ENTRIES {
-                warnings.push(format!("文件数超过软上限 {MAX_WALK_ENTRIES}，已停止收集"));
-                return Ok(());
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let rel = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            let md = match entry.metadata() {
-                Ok(md) => md,
-                Err(_) => continue,
-            };
-            // 符号链接/junction：文件本体或中间目录一律硬拒绝（契约 §9.7）
-            if md.file_type().is_symlink() {
-                return Err(AssetError::path_unsafe(format!(
-                    "资源目录内存在符号链接/junction，拒绝归档: {rel}"
-                ))
-                .with_details(serde_json::json!({ "path": rel, "rule": "symlink" })));
-            }
-            if md.is_dir() {
-                rec(&entry.path(), &rel, depth + 1, out, warnings)?;
-            } else if md.is_file() {
-                let lower = rel.to_ascii_lowercase();
-                let executable = lower.ends_with(".sh")
-                    || lower.ends_with(".py")
-                    || lower.ends_with(".pl")
-                    || lower.ends_with(".rb")
-                    || lower.ends_with(".js")
-                    || lower.ends_with(".mjs")
-                    || lower.ends_with(".cjs")
-                    || lower.ends_with(".ps1")
-                    || lower.ends_with(".bat")
-                    || lower.ends_with(".cmd")
-                    || lower.ends_with(".exe");
-                out.push(FileBrief {
-                    path: rel,
-                    size: md.len(),
-                    executable,
-                    binary: false, // 精确嗅探在 pack 阶段做（避免发现期全量读文件）
-                });
-            }
-        }
-        Ok(())
-    }
-    rec(dir, "", 0, &mut out, warnings)?;
-    Ok(out)
-}
-
-/// 读 UTF-8 文本（失败返回 None；inspect 对不可读文件只降级元数据）。
-fn read_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    String::from_utf8(bytes).ok()
-}
-
 // ===== Adapter 实现 =====
 
 impl Adapter for ZcodeAdapter {
@@ -392,7 +302,7 @@ impl Adapter for ZcodeAdapter {
                         "agent 文件名不能作为安全 native_id: {stem}"
                     )));
                 }
-                let fm = common::read_text(path)
+                let fm = common::read_header(path)
                     .as_deref()
                     .and_then(parse_frontmatter);
                 let display = fm
@@ -436,7 +346,7 @@ impl Adapter for ZcodeAdapter {
                 let mut warnings = Vec::new();
                 let mut display = name.clone();
                 let mut description = None;
-                match common::read_text(&root.join("SKILL.md"))
+                match common::read_header(&root.join("SKILL.md"))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
@@ -514,7 +424,7 @@ impl ZcodeAdapter {
             Err(_) => return Ok(out), // 目录不存在 = 没有资源，不是错误
         };
         let mut names: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-        names.sort_by_key(|e| e.file_name());
+        names.sort_by_cached_key(|e| e.file_name());
         for entry in names {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
@@ -532,7 +442,7 @@ impl ZcodeAdapter {
                 continue; // 文件名无法构成安全包内路径（设备名/短名等）→ 不纳管
             }
             let (display, desc, mut warnings) = (stem.clone(), None, Vec::new());
-            let (display, desc) = match read_text(&path).as_deref().and_then(parse_frontmatter) {
+            let (display, desc) = match common::read_header(&path).as_deref().and_then(parse_frontmatter) {
                 Some(fm) => {
                     let display = fm
                         .entries
@@ -586,7 +496,7 @@ impl ZcodeAdapter {
                 Err(_) => continue,
             };
             let mut names: Vec<_> = rd.filter_map(|e| e.ok()).collect();
-            names.sort_by_key(|e| e.file_name());
+            names.sort_by_cached_key(|e| e.file_name());
             for entry in names {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') || !entry.path().is_dir() {
@@ -609,7 +519,7 @@ impl ZcodeAdapter {
                 seen.insert(name.clone(), root.to_string_lossy().into_owned());
                 let mut display = name.clone();
                 let mut desc: Option<String> = None;
-                if let Some(fm) = read_text(&entry.path().join("SKILL.md"))
+                if let Some(fm) = common::read_header(&entry.path().join("SKILL.md"))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
@@ -693,7 +603,7 @@ impl ZcodeAdapter {
         match kind {
             AssetKind::Agent => {
                 let path = root.join(&found.entry_path);
-                let text = read_text(&path);
+                let text = common::read_header(&path);
                 match text.as_deref().and_then(parse_frontmatter) {
                     Some(fm) => {
                         metadata.parsed_ok = true;
@@ -746,7 +656,7 @@ impl ZcodeAdapter {
             AssetKind::Skill => {
                 let skill_md = found.entry_path.clone(); // "SKILL.md"
                 let path = root.join(&skill_md);
-                match read_text(&path).as_deref().and_then(parse_frontmatter) {
+                match common::read_header(&path).as_deref().and_then(parse_frontmatter) {
                     Some(fm) => {
                         metadata.parsed_ok = true;
                         metadata.name = fm
@@ -773,7 +683,7 @@ impl ZcodeAdapter {
                         );
                     }
                 }
-                files = walk_skill_dir(root, &mut warnings)?;
+                files = common::walk_skill_dir(root, &mut warnings)?;
                 // 发现后入口文件被删（竞态）→ 明确报错而不是打出空入口的包
                 if !files.iter().any(|f| f.path == skill_md) {
                     return Err(AssetError::not_found(format!(

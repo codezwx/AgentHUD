@@ -250,12 +250,14 @@ pub async fn agent_assets_inspect(
 ) -> Result<InspectionReport, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
         let adapter = registry::adapter_for(&tool)?;
-        adapter.inspect(
-            kind,
-            scope,
-            &native_id,
-            project_root.as_deref().map(std::path::Path::new),
-        )
+        adapters::common::with_header_cache(|| {
+            adapter.inspect(
+                kind,
+                scope,
+                &native_id,
+                project_root.as_deref().map(std::path::Path::new),
+            )
+        })
     })
     .await
     .map_err(join_error)?
@@ -459,7 +461,7 @@ fn build_export_plan(
 ) -> Result<ExportPlan, AssetError> {
     registry::ensure_archivable(tool, kind, scope)?;
     let adapter = registry::adapter_for(tool)?;
-    match source_override {
+    adapters::common::with_header_cache(|| match source_override {
         Some(source) => {
             let plan = adapter.plan_export_from_source(kind, scope, source)?;
             if plan.tool != tool || plan.kind != kind || plan.native_id != native_id {
@@ -474,7 +476,7 @@ fn build_export_plan(
             Ok(plan)
         }
         None => adapter.plan_export(kind, scope, native_id, project_root),
-    }
+    })
 }
 
 /// 手选原生文件/目录导入预览：逐项解析，单项失败不影响整批。

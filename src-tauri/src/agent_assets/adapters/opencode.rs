@@ -634,7 +634,7 @@ impl Adapter for OpencodeAdapter {
                         "agent 文件名/相对路径不能作为安全 native_id: {native_id}"
                     )));
                 }
-                let fm = common::read_text(path)
+                let fm = common::read_header(path)
                     .as_deref()
                     .and_then(parse_frontmatter);
                 let description = match &fm {
@@ -740,7 +740,7 @@ impl OpencodeAdapter {
                 if !common::safe_relative_path(&id) {
                     continue;
                 }
-                let text = match common::read_text(&path) {
+                let text = match common::read_header(&path) {
                     Some(t) => t,
                     None => continue,
                 };
@@ -940,7 +940,7 @@ impl OpencodeAdapter {
         match kind {
             AssetKind::Agent => {
                 let path = root.join(&found.entry_path);
-                match common::read_text(&path)
+                match common::read_header(&path)
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
@@ -970,7 +970,7 @@ impl OpencodeAdapter {
             }
             AssetKind::Skill => {
                 let skill_md = found.entry_path.clone();
-                match common::read_text(&root.join(&skill_md))
+                match common::read_header(&root.join(&skill_md))
                     .as_deref()
                     .and_then(parse_frontmatter)
                 {
