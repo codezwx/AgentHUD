@@ -12,7 +12,7 @@
  *    表格下方为自动切换区（自悬浮窗 AccountsCard 迁入）：额度用满无人值守
  *    开关 + 卡头「智能切换」（pickAutoSwitchTarget 挑选 + 确认弹层）+ 最近
  *    一次自动切换记录；各账号额度经 account_quotas 命令自拉（主窗口无
- *    DataCache），挂载拉一次、切换/捕获成功后刷新。
+ *    DataCache），仅智能切换时查询，账号变化时作废。
  * ② 手动凭证——本应用保存的各服务凭证（~/.agenthud/credentials/）的增删改，
  *    与悬浮窗的录入入口同一套服务清单、同一份表单内核；独立组件
  *    ManualCredentialsSection，自管列表与弹层，增删改后广播 credentials-changed。
@@ -27,7 +27,7 @@
  * 不拖垮另一个，失败且无数据的那块在卡内走 AlertBanner + 重试；两者同时
  * 失败且无任何数据才落整页 db-errorstate 错误重试态。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useI18n, type TFn } from "../i18n";
 import { AlertBanner } from "../layout";
@@ -111,7 +111,7 @@ function formatDateTime(ms: number): string {
 type ConfirmState =
   | { kind: "switch"; account: AccountMeta }
   | { kind: "delete"; account: AccountMeta }
-  | { kind: "auto"; pick: AutoSwitchPick; account: AccountMeta };
+  | { kind: "auto"; pick: AutoSwitchPick; account: AccountMeta; expected?: string };
 
 /** 凭证类型 kind → 词条键（oauth / apiKey / unknown 之外的值按 unknown 兜底） */
 function kindLabelKey(kind: string) {
@@ -132,6 +132,9 @@ export function AccountsPage() {
   const [overviewError, setOverviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [overviewLoading, setOverviewLoading] = useState(false);
+  const overviewReq = useRef(0);
+  const eventTimer = useRef<number | undefined>(undefined);
 
   // ---- 操作状态 ----
   const [capturing, setCapturing] = useState(false);
@@ -162,19 +165,21 @@ export function AccountsPage() {
   const [autoLog, setAutoLog] = useState<AutoSwitchLogEntry | null>(() =>
     readAutoSwitchLog()
   );
-  // 各账号额度（智能挑选的数据源；主窗口无 DataCache，经 account_quotas
-  // 命令自拉）：挂载拉一次，切换/捕获成功后刷新；查询失败置 null（按
-  // 「额度数据未就绪」引导，不阻塞账号表本体）
-  const [quotas, setQuotas] = useState<AccountQuotaEntry[] | null>(null);
+  // 额度仅供智能切换使用。缓存限于当前页面、当前快照列表和一分钟内的完整结果。
+  const quotaCache = useRef<{
+    owner: AccountsState; entries: AccountQuotaEntry[]; at: number;
+  } | null>(null);
+  const pickReq = useRef(0);
+  const [picking, setPicking] = useState(false);
 
   /** Linux 的切换事务（进程退出/重启）后端未实现：开关禁用并提示（照
    *  AccountsCard 的同名判定） */
   const isLinux =
     typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
 
-  /** 任一写操作进行中：禁用全部行内操作与捕获键（防并发写快照目录） */
+  /** 额度挑选或任一写操作进行中：禁用全部行内操作与捕获键（防并发写快照目录） */
   const busy =
-    capturing || switchingId !== null || deletingId !== null || renamingBusy;
+    picking || capturing || switchingId !== null || deletingId !== null || renamingBusy;
 
   /** 页头轻提示（短暂展示后自动消失，照 SyncPage 的 flash 模式） */
   function showFlash(msg: string, ms = 2500) {
@@ -183,76 +188,81 @@ export function AccountsPage() {
     flashTimer.current = window.setTimeout(() => setFlash(null), ms);
   }
 
-  /** 全量刷新：账号列表与凭证概览并行拉取、各自独立容错；仅最新请求收尾
-   *  loading / refreshing（开头清一次操作错误，刷新即重试入口）。开头顺带
-   *  重读自动切换日志——事件收不到，刷新/操作是除重进页面外的同步时机 */
-  async function refreshAll() {
+  const invalidatePick = useCallback(() => {
+    pickReq.current++;
+    quotaCache.current = null;
+    setPicking(false);
+    setConfirm(null);
+  }, []);
+
+  // ZCode 快照变化不影响其他 CLI 的凭证概览。两路各自维护请求版本。
+  const refreshAccounts = useCallback(async () => {
+    window.clearTimeout(eventTimer.current);
     const reqId = ++loadReqId.current;
+    invalidatePick();
     setRefreshing(true);
-    setActionError(null);
     setAutoLog(readAutoSwitchLog());
-    const acc = listAccounts()
-      .then((s) => {
-        if (reqId !== loadReqId.current) return;
-        setAccounts(s);
-        setAccountsError(null);
-      })
-      .catch((e) => {
-        if (reqId !== loadReqId.current) return;
-        setAccounts(null);
-        setAccountsError(String(e));
-      });
-    const ov = fetchCredentialOverview()
-      .then((o) => {
-        if (reqId !== loadReqId.current) return;
-        setOverview(o);
-        setOverviewError(null);
-      })
-      .catch((e) => {
-        if (reqId !== loadReqId.current) return;
-        setOverview(null);
-        setOverviewError(String(e));
-      });
-    await Promise.all([acc, ov]);
-    if (reqId === loadReqId.current) {
-      setLoading(false);
-      setRefreshing(false);
+    try {
+      const next = await listAccounts();
+      if (reqId !== loadReqId.current) return;
+      setAccounts(next);
+      setAccountsError(null);
+    } catch (e) {
+      if (reqId !== loadReqId.current) return;
+      setAccounts(null);
+      setAccountsError(String(e));
+    } finally {
+      if (reqId === loadReqId.current) setRefreshing(false);
     }
-  }
+  }, [invalidatePick]);
+
+  const refreshOverview = useCallback(async () => {
+    const reqId = ++overviewReq.current;
+    setOverviewLoading(true);
+    try {
+      const next = await fetchCredentialOverview();
+      if (reqId !== overviewReq.current) return;
+      setOverview(next);
+      setOverviewError(null);
+    } catch (e) {
+      if (reqId !== overviewReq.current) return;
+      setOverview(null);
+      setOverviewError(String(e));
+    } finally {
+      if (reqId === overviewReq.current) setOverviewLoading(false);
+    }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    setActionError(null);
+    await Promise.all([refreshAccounts(), refreshOverview()]);
+    setLoading(false);
+  }, [refreshAccounts, refreshOverview]);
 
   useEffect(() => {
     void refreshAll();
-    return () => window.clearTimeout(flashTimer.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // 后台自动捕获到新登录时刷新（与 AccountsCard 同款监听；失败静默）
-  useEffect(() => {
-    let dispose: (() => void) | undefined;
     let cancelled = false;
-    listen(ACCOUNTS_AUTO_CAPTURED_EVENT, () => {
-      void refreshAll();
-    })
-      .then((unlisten) => {
-        if (cancelled) unlisten();
-        else dispose = unlisten;
-      })
-      .catch(() => {
-        /* 静默：保持手动捕获路径 */
-      });
+    const changed = () => {
+      if (cancelled) return;
+      // 后端切换成功先广播再返回；本窗写操作的直接刷新会取消排队的重复读取。
+      loadReqId.current++;
+      invalidatePick();
+      setRefreshing(true);
+      window.clearTimeout(eventTimer.current);
+      eventTimer.current = window.setTimeout(() => void refreshAccounts(), 80);
+    };
+    const subscriptions = [ACCOUNTS_AUTO_CAPTURED_EVENT, "zbar://account-changed"]
+      .map(event => listen(event, changed).catch(() => null));
     return () => {
       cancelled = true;
-      dispose?.();
+      loadReqId.current++;
+      overviewReq.current++;
+      pickReq.current++;
+      window.clearTimeout(eventTimer.current);
+      window.clearTimeout(flashTimer.current);
+      for (const listener of subscriptions) void listener.then(stop => stop?.()).catch(() => {});
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // ---- 区块①操作（复用 AccountsCard 的命令链路）----
-  useEffect(() => {
-    const subscription = listen("zbar://account-changed", () => void refreshAll());
-    return () => { void subscription.then((unlisten) => unlisten()); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [refreshAll, refreshAccounts, invalidatePick]);
 
   /** 手动捕获当前登录（同账号重复捕获为更新；成功后 flash 区分新建/更新） */
   async function handleCapture() {
@@ -265,9 +275,7 @@ export function AccountsPage() {
           ? t("dashboard.accounts.capturedUpdate")
           : t("dashboard.accounts.capturedNew")
       );
-      await refreshAll();
-      // 快照变化影响各账号额度（新快照纳入查询），智能挑选数据源一并刷新
-      refreshQuotasAfterWrite();
+      await refreshAccounts();
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -277,11 +285,11 @@ export function AccountsPage() {
 
   /** 切换登录（确认弹层后执行；成功 flash 在重启失败时追加手动打开提示，
    *  文案与 AccountsCard 一致） */
-  async function handleSwitch(account: AccountMeta) {
+  async function handleSwitch(account: AccountMeta, expected?: string) {
     setSwitchingId(account.id);
     setActionError(null);
     try {
-      const out = await switchAccount(account.id);
+      const out = await switchAccount(account.id, expected);
       showFlash(
         out.zcode_relaunched
           ? t("dashboard.accounts.switched", { name: out.switched_to })
@@ -289,11 +297,11 @@ export function AccountsPage() {
               t("dashboard.accounts.relaunchFail")
       );
       setConfirm(null);
-      await refreshAll();
-      // 切换改变 is_current 与各账号剩余：智能挑选数据源一并刷新
-      refreshQuotasAfterWrite();
+      await refreshAccounts();
     } catch (e) {
       setActionError(String(e));
+      setConfirm(null);
+      await refreshAccounts();
     } finally {
       setSwitchingId(null);
     }
@@ -307,7 +315,7 @@ export function AccountsPage() {
       await removeAccount(account.id);
       showFlash(t("dashboard.accounts.deleted", { name: account.display_name }));
       setConfirm(null);
-      await refreshAll();
+      await refreshAccounts();
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -321,10 +329,26 @@ export function AccountsPage() {
     setRenamingBusy(true);
     setActionError(null);
     try {
-      await renameAccount(id, name);
+      const version = loadReqId.current;
+      const renamed = await renameAccount(id, name);
       setRenameId(null);
-      showFlash(t("dashboard.accounts.renamed", { name }));
-      await refreshAll();
+      showFlash(t("dashboard.accounts.renamed", { name: renamed.display_name }));
+      if (!accounts || version !== loadReqId.current || refreshing ||
+          !accounts.accounts.some(a => a.id === id && a.fingerprint === renamed.fingerprint)) {
+        await refreshAccounts();
+        return;
+      }
+      // rename_account 返回落盘元信息，当前登录标记仅由 list_accounts 提供。
+      const next = { ...accounts, accounts: accounts.accounts.map(a =>
+        a.id === id ? { ...renamed, is_current: a.is_current } : a
+      ) };
+      const cached = quotaCache.current;
+      if (cached?.owner === accounts) {
+        quotaCache.current = { ...cached, owner: next, entries: cached.entries.map(entry =>
+          entry.id === id ? { ...entry, display_name: renamed.display_name } : entry
+        ) };
+      }
+      setAccounts(next);
     } catch (e) {
       setActionError(String(e));
     } finally {
@@ -333,29 +357,6 @@ export function AccountsPage() {
   }
 
   // ---- 区块①自动切换（自悬浮窗 AccountsCard 迁入）----
-  // 各账号额度：挂载拉一次（失败静默置 null，走「额度数据未就绪」引导）
-  useEffect(() => {
-    let cancelled = false;
-    accountQuotas()
-      .then((entries) => {
-        if (!cancelled) setQuotas(entries);
-      })
-      .catch(() => {
-        if (!cancelled) setQuotas(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  /** 写操作（捕获/切换）成功后的额度刷新：不塞进 refreshAll（概览/账号
-   *  列表与额度的容错域不同），单独轻量重拉智能挑选的数据源 */
-  function refreshQuotasAfterWrite() {
-    accountQuotas()
-      .then((entries) => setQuotas(entries))
-      .catch(() => setQuotas(null));
-  }
-
   /** 无人值守开关写入：localStorage 持久化（异常静默），悬浮窗 DataCache
    *  的触发检查每轮现读，改完即时生效 */
   function changeAutoEnabled(next: boolean) {
@@ -366,29 +367,63 @@ export function AccountsPage() {
   /** 卡头「智能切换」：按 5h/周剩余挑最合适的其他账号，确认后走现有切换
    *  弹层链路（与 AccountsCard 的 handleAutoSwitch 同口径：数据未就绪 /
    *  单账号 / 无目标分别给引导提示，落 actionError） */
-  function handleAutoPick() {
+  async function handleAutoPick() {
+    if (busy || refreshing) return;
     setActionError(null);
-    if (!quotas || quotas.length === 0 || !accounts) {
+    if (!accounts || !accounts.accounts.length) {
       setActionError(t("dashboard.accounts.autoNoData"));
       return;
     }
-    if (accounts.accounts.length <= 1) {
+    if (accounts.accounts.length === 1) {
       setActionError(t("dashboard.accounts.autoSingle"));
       return;
     }
-    const pick = pickAutoSwitchTarget(quotas);
+
+    const request = ++pickReq.current;
+    const cached = quotaCache.current;
+    const now = Date.now();
+    let entries: AccountQuotaEntry[];
+    if (cached?.owner === accounts && now >= cached.at && now - cached.at < 60_000) {
+      entries = cached.entries;
+    } else {
+      setPicking(true);
+      try {
+        entries = await accountQuotas();
+        if (request !== pickReq.current) return;
+      } catch {
+        if (request === pickReq.current) setActionError(t("dashboard.accounts.autoNoData"));
+        return;
+      } finally {
+        if (request === pickReq.current) setPicking(false);
+      }
+    }
+
+    // 额度查询期间可能切换登录或重新捕获，不能把另一份快照的额度用于当前确认。
+    const byId = new Map(accounts.accounts.map(account => [account.id, account]));
+    const expected = accounts.current?.fingerprint;
+    if (entries.length !== byId.size || new Set(entries.map(entry => entry.id)).size !== byId.size ||
+        entries.some(entry => !entry.fingerprint || byId.get(entry.id)?.fingerprint !== entry.fingerprint ||
+          entry.is_current !== (entry.fingerprint === expected))) {
+      setActionError(t("dashboard.accounts.autoNoData"));
+      void refreshAccounts();
+      return;
+    }
+    if (entries !== cached?.entries && entries.every(entry => entry.quota?.hour5 && entry.quota.weekly && !entry.error)) {
+      quotaCache.current = { owner: accounts, entries, at: Date.now() };
+    }
+    const pick = pickAutoSwitchTarget(entries);
     if (!pick) {
       setActionError(t("dashboard.accounts.autoNoTarget"));
       return;
     }
     // 额度条目按 id 找回快照元信息（切换命令以快照 id 为准；找不到说明
     // 额度数据与快照列表不一致，按无目标处理）
-    const meta = accounts.accounts.find((a) => a.id === pick.entry.id);
-    if (!meta) {
+    const meta = byId.get(pick.entry.id);
+    if (!meta || meta.is_current) {
       setActionError(t("dashboard.accounts.autoNoTarget"));
       return;
     }
-    setConfirm({ kind: "auto", pick, account: meta });
+    setConfirm({ kind: "auto", pick, account: meta, expected });
   }
 
   // ---- 派生状态 ----
@@ -432,10 +467,10 @@ export function AccountsPage() {
             type="button"
             className="db-btn"
             onClick={() => void refreshAll()}
-            disabled={refreshing}
+            disabled={refreshing || overviewLoading || busy}
           >
             <RefreshIcon
-              className={`h-3.5 w-3.5 ${refreshing ? "db-spin" : ""}`}
+              className={`h-3.5 w-3.5 ${refreshing || overviewLoading ? "db-spin" : ""}`}
             />
             {t("common.refresh")}
           </button>
@@ -457,6 +492,7 @@ export function AccountsPage() {
             type="button"
             className="db-btn"
             onClick={() => void refreshAll()}
+            disabled={refreshing || overviewLoading}
           >
             <RefreshIcon className="h-3.5 w-3.5" />
             {t("dashboard.accounts.retry")}
@@ -495,10 +531,11 @@ export function AccountsPage() {
                 <button
                   type="button"
                   className="db-btn"
-                  onClick={handleAutoPick}
-                  disabled={busy}
+                  data-action="smart-switch"
+                  onClick={() => void handleAutoPick()}
+                  disabled={busy || refreshing}
                 >
-                  {t("dashboard.accounts.autoPick")}
+                  {picking ? t("common.loading") : t("dashboard.accounts.autoPick")}
                 </button>
                 <button
                   type="button"
@@ -605,7 +642,7 @@ export function AccountsPage() {
                                     type="button"
                                     className="db-linkbtn"
                                     onClick={() => setConfirm({ kind: "switch", account: a })}
-                                    disabled={busy}
+                                    disabled={busy || refreshing}
                                     title={t("dashboard.accounts.switch")}
                                   >
                                     {switchingId === a.id
@@ -620,7 +657,7 @@ export function AccountsPage() {
                                     setRenameId(a.id);
                                     setRenameDraft(a.display_name);
                                   }}
-                                  disabled={busy}
+                                  disabled={busy || refreshing}
                                 >
                                   {t("dashboard.accounts.rename")}
                                 </button>
@@ -628,7 +665,7 @@ export function AccountsPage() {
                                   type="button"
                                   className="db-linkbtn db-acc-del"
                                   onClick={() => setConfirm({ kind: "delete", account: a })}
-                                  disabled={busy}
+                                  disabled={busy || refreshing}
                                 >
                                   {deletingId === a.id
                                     ? t("dashboard.accounts.deleting")
@@ -809,8 +846,8 @@ export function AccountsPage() {
           busy={busy}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
-            if (confirm.kind === "switch") void handleSwitch(confirm.account);
-            else void handleDelete(confirm.account);
+            if (confirm.kind === "delete") void handleDelete(confirm.account);
+            else void handleSwitch(confirm.account, confirm.kind === "auto" ? confirm.expected : undefined);
           }}
         />
       )}
@@ -840,11 +877,11 @@ function ConfirmDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
+      if (e.key === "Escape" && !busy) onCancel();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  }, [onCancel, busy]);
 
   const isSwitch = state.kind === "switch";
   const isAuto = state.kind === "auto";
@@ -891,13 +928,18 @@ function ConfirmDialog({
         <div className="db-confirm__title">{title}</div>
         <p className="db-confirm__desc">{desc}</p>
         {autoReason && <p className="db-confirm__desc">{autoReason}</p>}
+        {isAuto && (
+          <p className="db-confirm__desc">
+            {t("dashboard.accounts.confirmSwitchDesc", { name: state.account.display_name })}
+          </p>
+        )}
         <div className="db-confirm__actions">
           <button type="button" className="db-btn" onClick={onCancel} disabled={busy}>
             {t("common.cancel")}
           </button>
           <button
             type="button"
-            className={`db-btn ${isSwitch ? "db-btn--primary" : "db-btn--danger"}`}
+            className={`db-btn ${state.kind === "delete" ? "db-btn--danger" : "db-btn--primary"}`}
             onClick={onConfirm}
             disabled={busy}
           >

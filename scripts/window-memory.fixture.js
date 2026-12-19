@@ -2,6 +2,7 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 
+let accountFixture = null;
 const dashboard = TEST_SURFACE === "dashboard";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ranges = [];
@@ -137,6 +138,10 @@ mockIPC(async (cmd, args) => {
     const current = copilotPeriod;
     if (delayCopilotRead) await pause(400);
     return current;
+  }
+  if (accountFixture && ["list_accounts", "fetch_credential_overview", "account_quotas",
+      "switch_account", "remove_account", "rename_account"].includes(cmd)) {
+    return accountFixture(cmd, args);
   }
   if (cmd === "list_accounts") return { current: null, accounts: [] };
   if (cmd === "fetch_credential_overview") return [];
@@ -2306,6 +2311,96 @@ async function checkGeminiReports(shell, page) {
   geminiRow = null;
 }
 
+async function checkSmartSwitch(shell) {
+  const calls = [];
+  let current = "first";
+  let delay = false;
+  let count = 1;
+  accountFixture = async (command, args) => {
+    calls.push({ command, args });
+    const accounts = ["first", "second"].slice(0, count).map(id => ({
+      id, fingerprint: "fp-" + id, display_name: id, is_current: id === current, updated_at: 10,
+    }));
+    if (command === "list_accounts") return {
+      accounts, current: { fingerprint: "fp-" + current, matched_snapshot_id: current },
+    };
+    if (command === "fetch_credential_overview") return [];
+    if (command === "account_quotas") {
+      if (delay) await pause(350);
+      return accounts.map(a => ({ ...a, quota: { hour5: { percentage: 5 }, weekly: { percentage: 25 } } }));
+    }
+    if (command === "switch_account") {
+      current = args.id;
+      await emit("zbar://account-changed");
+      return { switched_to: current, zcode_relaunched: true };
+    }
+    if (command === "rename_account") return { ...accounts.find(a => a.id === args.id), display_name: args.name, is_current: false };
+    return null;
+  };
+  const reads = cmd => calls.filter(call => call.command === cmd).length;
+  const smart = () => shell.querySelector('[data-action="smart-switch"]').click();
+  const confirm = () => shell.querySelector(".db-acc-page .db-confirm__actions button:last-child");
+  try {
+    await emit("zbar://dashboard-navigate", "accounts");
+    await pause(500);
+    smart();
+    await pause(80);
+    assert(!reads("account_quotas"), "Single account queried remote quotas");
+    count = 2;
+    await emit("zbar://accounts-auto-captured");
+    await emit("zbar://account-changed");
+    await pause(250);
+    assert(reads("list_accounts") === 2 && reads("fetch_credential_overview") === 1,
+      "Account events triggered redundant reads");
+    smart();
+    await pause(100);
+    shell.querySelector(".db-acc-page .db-confirm__actions button").click();
+    await pause(80);
+    smart();
+    await pause(100);
+    assert(reads("account_quotas") === 1, "Did not reuse quota after cancel");
+    confirm().click();
+    await pause(300);
+    const switches = calls.filter(c => c.command === "switch_account");
+    assert(!reads("remove_account") && switches.length === 1 &&
+      switches[0].args.id === "second" && switches[0].args.expectFingerprint === "fp-first",
+      "Smart confirmation must switch the selected snapshot, never delete it");
+    assert(reads("list_accounts") === 3 && reads("fetch_credential_overview") === 1,
+      "Local switch and its event repeated the refresh");
+    delay = true;
+    smart();
+    await pause(60);
+    await emit("zbar://account-changed");
+    await pause(450);
+    assert(reads("account_quotas") === 2 && !confirm(), "Stale quota reopened switch dialog");
+    const beforeRename = reads("list_accounts");
+    const currentRow = () => shell.querySelector(".db-acc-accounts .db-acc-badge")?.closest("tr");
+    currentRow().querySelector("button").click();
+    await pause(100);
+    const input = shell.querySelector(".db-acc-rename input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "renamed");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await pause(80);
+    shell.querySelector(".db-acc-rename .db-btn--primary").click();
+    await pause(120);
+    assert(currentRow()?.textContent.includes("renamed") && reads("list_accounts") === beforeRename,
+      "Rename lost current marker or reloaded snapshots");
+    shell.querySelector(".db-acc-accounts tbody tr:first-child button").click();
+    await pause(100);
+    confirm().click();
+    await pause(250);
+    assert(reads("switch_account") === 2 && reads("remove_account") === 0 && current === "first",
+      "Manual switch routed to wrong action");
+    shell.querySelector(".db-acc-del").click();
+    await pause(100);
+    confirm().click();
+    await pause(200);
+    assert(reads("remove_account") === 1 && reads("switch_account") === 2, "Delete confirmation misrouted");
+  } finally {
+    accountFixture = null;
+  }
+}
+
 async function checkDeviceLogin(shell) {
   await emit("zbar://dashboard-navigate", "accounts");
   await pause(500);
@@ -3505,6 +3600,7 @@ async function run() {
     await checkGeminiReports(shell, "compare");
     await checkCursorWeeklyHelpers();
     await checkCursorWeeklyDashboard(shell);
+    await checkSmartSwitch(shell);
     await checkDeviceLogin(shell);
     await checkDashboardGrokDiscovery(shell);
     await checkDashboardDeepSeekBalance(shell);
