@@ -339,11 +339,10 @@ mod tests {
             130
         );
         let mut projects = BTreeMap::new();
-        query_source_project_usage(&all, "codex", from, now, &pricing, 1.0, &mut projects).unwrap();
+        let mut sessions = BTreeMap::new();
+        query_source_groups(&all, "codex", from, now, &pricing, 1.0, &mut projects, &mut sessions).unwrap();
         assert_eq!(projects["/remote/project"].total_tokens, 120);
         assert_eq!(projects["/local/project"].total_tokens, 10);
-        let mut sessions = BTreeMap::new();
-        query_source_session_usage(&all, "codex", from, now, &pricing, 1.0, &mut sessions).unwrap();
         assert_eq!(sessions["session-remote"].total_tokens, 100);
         assert_eq!(sessions["local-session"].total_tokens, 10);
 

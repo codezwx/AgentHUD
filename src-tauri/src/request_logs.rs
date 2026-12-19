@@ -490,7 +490,11 @@ fn project_expr(conn: &Connection, source: &str) -> Option<String> {
 /// 否则 NULL）。没有该列（如 codex）或值为 NULL / 0 的来源按无耗时下发，
 /// 不做任何估算回退。
 fn duration_expr(conn: &Connection) -> String {
-    if crate::db::has_column(conn, "model_usage", "duration_ms") {
+    duration_for_column(crate::db::has_column(conn, "model_usage", "duration_ms"))
+}
+
+fn duration_for_column(present: bool) -> String {
+    if present {
         "CASE WHEN COALESCE(duration_ms,0) > 0 THEN duration_ms END".to_string()
     } else {
         "NULL".to_string()
@@ -1684,8 +1688,16 @@ struct UsageTokenSql {
 }
 
 fn usage_token_sql(conn: &Connection, source: &str) -> UsageTokenSql {
+    // 只检查当前连接可见的表或临时视图，不跨设备缓存字段。
+    match conn.prepare("SELECT * FROM model_usage LIMIT 0") {
+        Ok(stmt) => token_sql_for_columns(source, |name| stmt.column_index(name).is_ok()),
+        Err(_) => token_sql_for_columns(source, |name| crate::db::has_column(conn, "model_usage", name)),
+    }
+}
+
+fn token_sql_for_columns(source: &str, has: impl Fn(&str) -> bool) -> UsageTokenSql {
     let raw_and_pos = |name: &str| -> (String, String) {
-        if crate::db::has_column(conn, "model_usage", name) {
+        if has(name) {
             (
                 format!("COALESCE({name}, 0)"),
                 format!("MAX(COALESCE({name}, 0), 0)"),
@@ -2403,157 +2415,43 @@ fn session_short_label(session_id: &str) -> String {
     }
 }
 
-/// 单来源按项目分组聚合：SQL 按 (项目键, provider_id, model_id) 分组，
-/// Rust 侧逐子组用现有 lookup_model_price + price_cost 计价后再汇总进 acc。
-/// project_expr 返回 None（如 zcode）或表达式为 NULL 时全部归入 key = ""（「未归类」）。
-fn usage_project_expr(conn: &Connection, source: &str) -> Option<String> {
-    if crate::db::has_column(conn, "model_usage", "usage_project") {
-        Some("usage_project".to_string())
-    } else {
-        project_expr(conn, source)
-    }
-}
-
-fn query_source_project_usage(
+/// 同一来源一次分组，项目与会话共享计费权重。无会话 ID 的请求只计入项目。
+fn query_source_groups(
     conn: &Connection,
     source: &str,
     from_ms: i64,
     to_ms: i64,
     pricing: &BTreeMap<String, crate::pricing::ModelPrice>,
     fx: f64,
-    acc: &mut BTreeMap<String, GroupAcc>,
+    projects: &mut BTreeMap<String, GroupAcc>,
+    sessions: &mut BTreeMap<String, GroupAcc>,
 ) -> rusqlite::Result<()> {
-    let provider_expr = if crate::db::has_column(conn, "model_usage", "provider_id") {
-        "COALESCE(provider_id, '')"
+    let columns = conn.prepare("SELECT * FROM model_usage LIMIT 0")?;
+    let has = |name: &str| columns.column_index(name).is_ok();
+    let provider_expr = if has("provider_id") { "COALESCE(provider_id, '')" } else { "''" };
+    let session = if has("session_id") { "COALESCE(session_id, '')" } else { "''" };
+    let project = if has("usage_project") {
+        Some("usage_project".to_owned())
     } else {
-        "''"
-    };
-    let tokens = usage_token_sql(conn, source);
-    let input_expr = &tokens.input;
-    let output_expr = &tokens.output;
-    let cache_read_expr = &tokens.cache_read;
-    let cache_write_expr = &tokens.cache_write;
-    let total_expr = &tokens.total;
-    let duration_sql = duration_expr(conn);
-    let status_sql = status_expr(conn);
-    let group_sql = match usage_project_expr(conn, source) {
-        Some(expr) => format!("COALESCE({expr}, '')"),
-        None => "''".to_string(),
-    };
-    let sql = format!(
-        "SELECT {group_sql} AS grp, {provider_expr}, COALESCE(model_id, ''), \
-                COUNT(*), \
-                MIN(started_at), MAX(started_at), \
-                COALESCE(SUM({input_expr}), 0), \
-                COALESCE(SUM({output_expr}), 0), \
-                COALESCE(SUM({cache_read_expr}), 0), \
-                COALESCE(SUM({cache_write_expr}), 0), \
-                COALESCE(SUM({total_expr}), 0), \
-                COALESCE(SUM({duration_sql}), 0), COUNT({duration_sql}), \
-                COALESCE(SUM(CASE WHEN {status_sql} = 'error' THEN 1 ELSE 0 END), 0), \
-                COALESCE(SUM({billed_non_cache_input}), 0), \
-                COALESCE(SUM({billed_cache_read}), 0), \
-                COALESCE(SUM({billed_cache_write}), 0), \
-                COALESCE(SUM({billed_output}), 0) \
-         FROM model_usage \
-         WHERE started_at >= ?1 AND started_at < ?2 AND COALESCE(model_id, '') != '' \
-         GROUP BY grp, {provider_expr}, COALESCE(model_id, '')",
-        billed_non_cache_input = &tokens.billed_non_cache_input,
-        billed_cache_read = &tokens.billed_cache_read,
-        billed_cache_write = &tokens.billed_cache_write,
-        billed_output = &tokens.billed_output,
-    );
-    let separate = matches!(source, "claude" | "kimi");
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params![from_ms, to_ms])?;
-    while let Some(r) = rows.next()? {
-        let raw_key: String = r.get(0)?;
-        let _provider_id: String = r.get(1)?;
-        let model_id: String = r.get(2)?;
-        if model_id.is_empty() {
-            continue;
+        match source {
+            "codex" | "kimi" if has("session_id") => session_meta_project_expr(conn),
+            "claude" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini" =>
+                combine_project(has("project_key"), has("cwd"), ""),
+            _ => None,
         }
-        let requests: i64 = r.get(3)?;
-        let first_seen_ms: i64 = r.get(4)?;
-        let last_seen_ms: i64 = r.get(5)?;
-        let input_tokens: i64 = r.get(6)?;
-        let output_tokens: i64 = r.get(7)?;
-        let cache_read_tokens: i64 = r.get(8)?;
-        let cache_write_tokens: i64 = r.get(9)?;
-        let total_tokens: i64 = r.get(10)?;
-        let duration_sum: f64 = r.get(11)?;
-        let duration_count: i64 = r.get(12)?;
-        let failed: i64 = r.get(13)?;
-        let weights = BillingWeights {
-            non_cache_input: r.get(14)?,
-            cache_read: r.get(15)?,
-            cache_write: r.get(16)?,
-            output: r.get(17)?,
-        };
-
-        let cost_usd = match lookup_model_price(&model_id, pricing) {
-            Some(p) => price_cost_from_billing_weights(separate, p, weights),
-            None => 0.0,
-        };
-        let cost_cny = cost_usd * fx;
-
-        let key = raw_key.trim().to_string();
-        let entry = acc.entry(key).or_default();
-        entry.models.insert(model_id);
-        entry.requests = entry.requests.saturating_add(requests);
-        entry.input_tokens = entry.input_tokens.saturating_add(input_tokens);
-        entry.output_tokens = entry.output_tokens.saturating_add(output_tokens);
-        entry.cache_read_tokens = entry.cache_read_tokens.saturating_add(cache_read_tokens);
-        entry.cache_write_tokens = entry.cache_write_tokens.saturating_add(cache_write_tokens);
-        entry.total_tokens = entry.total_tokens.saturating_add(total_tokens);
-        entry.cost_usd += cost_usd;
-        entry.cost_cny += cost_cny;
-        entry.failed_requests = entry.failed_requests.saturating_add(failed);
-        entry.first_seen_ms = if entry.first_seen_ms == 0 {
-            first_seen_ms
-        } else {
-            entry.first_seen_ms.min(first_seen_ms)
-        };
-        entry.last_seen_ms = entry.last_seen_ms.max(last_seen_ms);
-        entry.duration_sum += duration_sum;
-        entry.duration_count = entry.duration_count.saturating_add(duration_count);
-    }
-    Ok(())
-}
-
-/// 单来源按会话分组聚合：仅当 model_usage 有 session_id 列时查询，否则直接返回 Ok(())。
-/// SQL 按 (session_id, provider_id, model_id) 分组，subtitle 沿用 project_expr 取同会话任意非空项目。
-fn query_source_session_usage(
-    conn: &Connection,
-    source: &str,
-    from_ms: i64,
-    to_ms: i64,
-    pricing: &BTreeMap<String, crate::pricing::ModelPrice>,
-    fx: f64,
-    acc: &mut BTreeMap<String, GroupAcc>,
-) -> rusqlite::Result<()> {
-    if !crate::db::has_column(conn, "model_usage", "session_id") {
-        return Ok(());
-    }
-    let provider_expr = if crate::db::has_column(conn, "model_usage", "provider_id") {
-        "COALESCE(provider_id, '')"
-    } else {
-        "''"
-    };
-    let tokens = usage_token_sql(conn, source);
+    }.unwrap_or_else(|| "NULL".to_owned());
+    let tokens = token_sql_for_columns(source, has);
     let input_expr = &tokens.input;
     let output_expr = &tokens.output;
     let cache_read_expr = &tokens.cache_read;
     let cache_write_expr = &tokens.cache_write;
     let total_expr = &tokens.total;
-    let duration_sql = duration_expr(conn);
-    let status_sql = status_expr(conn);
-    let subtitle_sql = match usage_project_expr(conn, source) {
-        Some(expr) => format!("MAX({expr})"),
-        None => "NULL".to_string(),
-    };
+    let duration_sql = duration_for_column(has("duration_ms"));
+    let status_sql = if has("status") { "status" } else { "NULL" };
+    // 同一会话、供应商、模型下按项目倒序，保留原 MAX(project) 副标题优先级。
+    let mut prices = BTreeMap::new();
     let sql = format!(
-        "SELECT session_id, {subtitle_sql}, {provider_expr}, COALESCE(model_id, ''), \
+        "SELECT {session}, {project}, {provider_expr}, COALESCE(model_id, ''), \
                 COUNT(*), \
                 MIN(started_at), MAX(started_at), \
                 COALESCE(SUM({input_expr}), 0), \
@@ -2570,8 +2468,7 @@ fn query_source_session_usage(
          FROM model_usage \
          WHERE started_at >= ?1 AND started_at < ?2 \
            AND COALESCE(model_id, '') != '' \
-           AND COALESCE(session_id, '') != '' \
-         GROUP BY session_id, {provider_expr}, COALESCE(model_id, '')",
+         GROUP BY 1, 3, 4, 2 ORDER BY 1, 3, 4, 2 DESC",
         billed_non_cache_input = &tokens.billed_non_cache_input,
         billed_cache_read = &tokens.billed_cache_read,
         billed_cache_write = &tokens.billed_cache_write,
@@ -2582,12 +2479,8 @@ fn query_source_session_usage(
     let mut rows = stmt.query(params![from_ms, to_ms])?;
     while let Some(r) = rows.next()? {
         let session_id: String = r.get(0)?;
-        let raw_subtitle: Option<String> = r.get(1)?;
-        let _provider_id: String = r.get(2)?;
+        let raw_project: Option<String> = r.get(1)?;
         let model_id: String = r.get(3)?;
-        if session_id.trim().is_empty() || model_id.is_empty() {
-            continue;
-        }
         let requests: i64 = r.get(4)?;
         let first_seen_ms: i64 = r.get(5)?;
         let last_seen_ms: i64 = r.get(6)?;
@@ -2606,40 +2499,42 @@ fn query_source_session_usage(
             output: r.get(18)?,
         };
 
-        let cost_usd = match lookup_model_price(&model_id, pricing) {
-            Some(p) => price_cost_from_billing_weights(separate, p, weights),
-            None => 0.0,
-        };
+        let price = *prices.entry(model_id.clone())
+            .or_insert_with_key(|id| lookup_model_price(id, pricing));
+        let cost_usd = price.map_or(0.0, |p| price_cost_from_billing_weights(separate, p, weights));
         let cost_cny = cost_usd * fx;
-
-        let key = session_id.trim().to_string();
-        let entry = acc.entry(key).or_default();
-        if entry.subtitle.is_none() {
-            if let Some(sub) = raw_subtitle {
-                let trimmed = sub.trim();
-                if !trimmed.is_empty() {
-                    entry.subtitle = Some(trimmed.to_string());
-                }
+        let add = |entry: &mut GroupAcc| {
+            if !entry.models.contains(&model_id) {
+                entry.models.insert(model_id.clone());
             }
-        }
-        entry.models.insert(model_id);
-        entry.requests = entry.requests.saturating_add(requests);
-        entry.input_tokens = entry.input_tokens.saturating_add(input_tokens);
-        entry.output_tokens = entry.output_tokens.saturating_add(output_tokens);
-        entry.cache_read_tokens = entry.cache_read_tokens.saturating_add(cache_read_tokens);
-        entry.cache_write_tokens = entry.cache_write_tokens.saturating_add(cache_write_tokens);
-        entry.total_tokens = entry.total_tokens.saturating_add(total_tokens);
-        entry.cost_usd += cost_usd;
-        entry.cost_cny += cost_cny;
-        entry.failed_requests = entry.failed_requests.saturating_add(failed);
-        entry.first_seen_ms = if entry.first_seen_ms == 0 {
-            first_seen_ms
-        } else {
-            entry.first_seen_ms.min(first_seen_ms)
+            entry.requests = entry.requests.saturating_add(requests);
+            entry.input_tokens = entry.input_tokens.saturating_add(input_tokens);
+            entry.output_tokens = entry.output_tokens.saturating_add(output_tokens);
+            entry.cache_read_tokens = entry.cache_read_tokens.saturating_add(cache_read_tokens);
+            entry.cache_write_tokens = entry.cache_write_tokens.saturating_add(cache_write_tokens);
+            entry.total_tokens = entry.total_tokens.saturating_add(total_tokens);
+            entry.cost_usd += cost_usd;
+            entry.cost_cny += cost_cny;
+            entry.failed_requests = entry.failed_requests.saturating_add(failed);
+            entry.first_seen_ms = if entry.first_seen_ms == 0 {
+                first_seen_ms
+            } else {
+                entry.first_seen_ms.min(first_seen_ms)
+            };
+            entry.last_seen_ms = entry.last_seen_ms.max(last_seen_ms);
+            entry.duration_sum += duration_sum;
+            entry.duration_count = entry.duration_count.saturating_add(duration_count);
         };
-        entry.last_seen_ms = entry.last_seen_ms.max(last_seen_ms);
-        entry.duration_sum += duration_sum;
-        entry.duration_count = entry.duration_count.saturating_add(duration_count);
+        let key = raw_project.as_deref().unwrap_or_default().trim();
+        add(projects.entry(key.to_owned()).or_default());
+        let session = session_id.trim();
+        if !session.is_empty() {
+            let entry = sessions.entry(session.to_owned()).or_default();
+            if entry.subtitle.is_none() && !key.is_empty() {
+                entry.subtitle = Some(key.to_owned());
+            }
+            add(entry);
+        }
     }
     Ok(())
 }
@@ -2651,7 +2546,26 @@ fn finalize_group_rows(
     is_session: bool,
     max_rows: usize,
 ) -> ModelUsageGroupList {
-    let mut rows: Vec<ModelUsageGroupRow> = acc
+    // 跨来源归并后再截断，只为可见行构建标签和派生指标。
+    let mut groups: Vec<_> = acc.into_iter().collect();
+    let order = |(key_a, a): &(String, GroupAcc), (key_b, b): &(String, GroupAcc)| {
+        if is_session {
+            b.last_seen_ms.cmp(&a.last_seen_ms)
+                .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+                .then_with(|| key_a.cmp(key_b))
+        } else {
+            b.total_tokens.cmp(&a.total_tokens)
+                .then_with(|| b.requests.cmp(&a.requests))
+                .then_with(|| key_a.cmp(key_b))
+        }
+    };
+    let truncated = groups.len() > max_rows;
+    if truncated {
+        groups.select_nth_unstable_by(max_rows, order);
+        groups.truncate(max_rows);
+    }
+    groups.sort_unstable_by(order);
+    let rows = groups
         .into_iter()
         .map(|(key, item)| {
             let label = if is_session {
@@ -2681,25 +2595,6 @@ fn finalize_group_rows(
             }
         })
         .collect();
-    if is_session {
-        rows.sort_by(|a, b| {
-            b.last_seen_ms
-                .cmp(&a.last_seen_ms)
-                .then_with(|| b.total_tokens.cmp(&a.total_tokens))
-                .then_with(|| a.key.cmp(&b.key))
-        });
-    } else {
-        rows.sort_by(|a, b| {
-            b.total_tokens
-                .cmp(&a.total_tokens)
-                .then_with(|| b.requests.cmp(&a.requests))
-                .then_with(|| a.key.cmp(&b.key))
-        });
-    }
-    let truncated = rows.len() > max_rows;
-    if truncated {
-        rows.truncate(max_rows);
-    }
     ModelUsageGroupList { rows, truncated }
 }
 
@@ -3109,16 +3004,10 @@ pub fn collect_model_usage(
                 failed_sources.push(source.to_string());
             }
         }
-        if let Err(e) =
-            query_source_project_usage(&conn, source, from_ms, to_ms, &pricing.usd, fx, &mut project_acc)
-        {
-            eprintln!("[agenthud-request-logs] 来源 {source} 项目分组查询失败，已跳过: {e}");
-            failed_sources.push(source.to_string());
-        }
-        if let Err(e) =
-            query_source_session_usage(&conn, source, from_ms, to_ms, &pricing.usd, fx, &mut session_acc)
-        {
-            eprintln!("[agenthud-request-logs] 来源 {source} 会话分组查询失败，已跳过: {e}");
+        if let Err(e) = query_source_groups(
+            conn, source, from_ms, to_ms, &pricing.usd, fx, &mut project_acc, &mut session_acc,
+        ) {
+            eprintln!("[agenthud-request-logs] 来源 {source} 项目及会话分组失败: {e}");
             failed_sources.push(source.to_string());
         }
     }
@@ -7204,6 +7093,49 @@ mod tests {
         assert_eq!((empty.requests, empty.total_tokens), (0, 0));
     }
 
+    #[test]
+    fn joint_groups_keep_split_projects_and_requests_without_sessions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage(started_at, model_id, provider_id, session_id,
+             project_key, usage_project, computed_total_tokens, duration_ms, status);
+             INSERT INTO model_usage VALUES
+             (1,'m','p','s','old','A',3,100,'error'),
+             (2,'m','p','s','old','Z',7,200,'completed'),
+             (3,'m','p',NULL,'old','A',5,0,'completed'),
+             (4,'n','p','  ','old',NULL,1,NULL,'completed'),
+             (5,'','p','s','old','Z',99,300,'completed');"
+        ).unwrap();
+        let mut projects = BTreeMap::new();
+        let mut sessions = BTreeMap::new();
+        query_source_groups(&conn, "claude", 1, 6, &BTreeMap::new(), 7.0, &mut projects, &mut sessions).unwrap();
+        assert_eq!(projects.len(), 3);
+        assert_eq!(projects["A"].total_tokens, 8);
+        assert_eq!(projects["Z"].total_tokens, 7);
+        assert_eq!(projects[""].total_tokens, 1);
+        assert_eq!(sessions.len(), 1);
+        let row = &sessions["s"];
+        assert_eq!(row.subtitle.as_deref(), Some("Z"));
+        assert_eq!((row.requests, row.total_tokens, row.failed_requests), (2, 10, 1));
+        assert_eq!((row.duration_sum, row.duration_count), (300.0, 2));
+    }
+
+    #[test]
+    fn group_limit_uses_original_tie_breakers() {
+        for sessions in [false, true] {
+            let build = || (0..500).map(|n| (format!("g{n:03}"), GroupAcc {
+                total_tokens: n % 11, requests: n % 3, last_seen_ms: n % 7,
+                ..Default::default()
+            })).collect();
+            let full = finalize_group_rows(build(), sessions, 500);
+            let page = finalize_group_rows(build(), sessions, 200);
+            assert!(page.truncated && !full.truncated);
+            assert_eq!(page.rows.len(), 200);
+            assert!(page.rows.iter().zip(&full.rows).all(|(a, b)| a.key == b.key));
+            assert!(finalize_group_rows(build(), sessions, 0).rows.is_empty());
+        }
+    }
+
     /// B2 项目分组：含行内项目列（claude）、session_meta 子查询（codex）与无项目列（zcode→未归类），
     /// 断言未归类 key 为空串、跨来源同一项目合并、按 total_tokens 降序且花费走既有计价口径。
     #[test]
@@ -7282,9 +7214,9 @@ mod tests {
         let fx = 7.2;
 
         let mut acc = BTreeMap::new();
-        query_source_project_usage(&claude, "claude", 0, 10_000, &pricing, fx, &mut acc).unwrap();
-        query_source_project_usage(&codex, "codex", 0, 10_000, &pricing, fx, &mut acc).unwrap();
-        query_source_project_usage(&zcode, "zcode", 0, 10_000, &pricing, fx, &mut acc).unwrap();
+        query_source_groups(&claude, "claude", 0, 10_000, &pricing, fx, &mut acc, &mut BTreeMap::new()).unwrap();
+        query_source_groups(&codex, "codex", 0, 10_000, &pricing, fx, &mut acc, &mut BTreeMap::new()).unwrap();
+        query_source_groups(&zcode, "zcode", 0, 10_000, &pricing, fx, &mut acc, &mut BTreeMap::new()).unwrap();
 
         let list = finalize_group_rows(acc, false, 200);
         assert!(!list.truncated);
@@ -7321,7 +7253,7 @@ mod tests {
             )
             .unwrap();
         let mut empty_acc = BTreeMap::new();
-        query_source_session_usage(&legacy, "claude", 0, 10_000, &BTreeMap::new(), 7.2, &mut empty_acc)
+        query_source_groups(&legacy, "claude", 0, 10_000, &BTreeMap::new(), 7.2, &mut BTreeMap::new(), &mut empty_acc)
             .unwrap();
         let empty_list = finalize_group_rows(empty_acc, true, 200);
         assert!(empty_list.rows.is_empty(), "无 session_id 列时 sessions 应为空");
@@ -7367,9 +7299,9 @@ mod tests {
             .unwrap();
 
         let mut acc = BTreeMap::new();
-        query_source_session_usage(&claude, "claude", 0, 10_000, &BTreeMap::new(), 7.2, &mut acc)
+        query_source_groups(&claude, "claude", 0, 10_000, &BTreeMap::new(), 7.2, &mut BTreeMap::new(), &mut acc)
             .unwrap();
-        query_source_session_usage(&codex, "codex", 0, 10_000, &BTreeMap::new(), 7.2, &mut acc)
+        query_source_groups(&codex, "codex", 0, 10_000, &BTreeMap::new(), 7.2, &mut BTreeMap::new(), &mut acc)
             .unwrap();
         let list = finalize_group_rows(acc, true, 200);
         assert_eq!(list.rows.len(), 2);
@@ -7961,7 +7893,8 @@ mod tests {
             parity_close(bucket.cost_usd, row.cost_usd);
 
             let mut projects = BTreeMap::new();
-            query_source_project_usage(&conn, source, 0, i64::MAX, usd, fx, &mut projects).unwrap();
+            let mut sessions = BTreeMap::new();
+            query_source_groups(&conn, source, 0, i64::MAX, usd, fx, &mut projects, &mut sessions).unwrap();
             assert_eq!(projects.len(), 1, "{name}");
             assert_group_parity(
                 &projects["/workspace/demo"],
@@ -7972,8 +7905,6 @@ mod tests {
             assert_eq!(projects["/workspace/demo"].input_tokens, 200, "{name}");
             assert_eq!(projects["/workspace/demo"].output_tokens, 20, "{name}");
 
-            let mut sessions = BTreeMap::new();
-            query_source_session_usage(&conn, source, 0, i64::MAX, usd, fx, &mut sessions).unwrap();
             assert_eq!(sessions.len(), 1, "{name}");
             assert_group_parity(
                 &sessions["session-parity"],
@@ -8104,7 +8035,8 @@ mod tests {
         parity_close(buckets[1].cost_usd, 0.0);
 
         let mut projects = BTreeMap::new();
-        query_source_project_usage(&conn, "codex", 0, i64::MAX, usd, fx, &mut projects).unwrap();
+        let mut sessions = BTreeMap::new();
+        query_source_groups(&conn, "codex", 0, i64::MAX, usd, fx, &mut projects, &mut sessions).unwrap();
         assert_eq!(projects.len(), 1);
         let project = &projects["/workspace/demo"];
         assert_group_parity(project, 3, 212, 0.0001875);
@@ -8113,8 +8045,6 @@ mod tests {
         assert_eq!(project.models.len(), 3);
         parity_close(project.cost_cny, 0.00135);
 
-        let mut sessions = BTreeMap::new();
-        query_source_session_usage(&conn, "codex", 0, i64::MAX, usd, fx, &mut sessions).unwrap();
         assert_eq!(sessions.len(), 1);
         let session = &sessions["session-parity"];
         assert_group_parity(session, 3, 212, 0.0001875);
