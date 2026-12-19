@@ -7,12 +7,13 @@ import { useEffect } from "react";
 import type { CSSProperties } from "react";
 import type { BrandIconName } from "../../BrandIcon";
 import type { MessageKey, TFn } from "../../i18n";
-import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch, previewExportDestinations, previewInstallTarget } from "../../api";
+import { cancelAssetPreview, listRemoteAgentAssets, previewAssetBatch, previewExportDestinations, previewInstallTarget, previewRemoteAsset } from "../../api";
 import type {
   AssetErrorInfo,
   AssetManifest,
   DiskExportResult,
   InstallResult,
+  InstallPreview,
   ExportPlan,
   PlannedFile,
   SensitiveFieldHint,
@@ -215,6 +216,85 @@ export function installTargetProbe(
   return () => probe(manifest, scope, root);
 }
 
+type InstallCheck = {
+  asset: RemoteAsset;
+  preview?: InstallPreview;
+  error?: AssetErrorInfo;
+};
+
+// 同时检查显示路径和已有目标的规范路径。父目录整体替换也会影响后代文件。
+function conflictingInstallTargets(checks: InstallCheck[]) {
+  const paths = new Map<string, Set<number>>();
+  checks.forEach(({ preview }, index) => {
+    if (!preview) return;
+    for (const path of [preview.path, preview.identity]) {
+      if (!path) continue;
+      const key = path.replace(/\\/g, "/").replace(/^\/\/\?\//, "").normalize().toLowerCase();
+      const owners = paths.get(key) ?? new Set<number>();
+      owners.add(index);
+      paths.set(key, owners);
+    }
+  });
+  const conflicts = new Set<number>();
+  for (const [path, owners] of paths) {
+    if (owners.size > 1) owners.forEach(i => conflicts.add(i));
+    for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) {
+      const parent = paths.get(path.slice(0, end));
+      if (!parent) continue;
+      parent.forEach(i => conflicts.add(i));
+      owners.forEach(i => conflicts.add(i));
+    }
+  }
+  return conflicts;
+}
+
+export async function checkInstallTargets(
+  assets: RemoteAsset[], scope: AssetScope, root: string,
+  cancelled: () => boolean, progress: (done: number) => void,
+  cache: Map<RemoteAsset, AssetManifest>,
+  fetchPreview = previewRemoteAsset, probe = previewInstallTarget,
+) {
+  const checks: InstallCheck[] = [];
+  await runAssetPreviews(assets.length, async index => {
+    const asset = assets[index];
+    try {
+      let manifest = cache.get(asset);
+      if (!manifest) {
+        const response = await fetchPreview(asset.asset_id, asset.latest_version);
+        if (cancelled()) return;
+        if (response.manifest_sha256 !== asset.latest_manifest_sha256 ||
+            response.bundle_sha256 !== asset.latest_bundle_sha256) {
+          throw { code: "REVISION_CHANGED", message: "Asset revision changed" };
+        }
+        manifest = response.manifest;
+        // 仅在本弹窗内复用清单，不缓存旧服务端返回的文件内容或磁盘检查结果。
+        if (cache.size < 256 && manifest.files.length <= 100) cache.set(asset, manifest);
+      }
+      const run = installTargetProbe(manifest, scope, root, probe);
+      if (!run) throw new Error("Invalid installation target");
+      checks[index] = { asset, preview: await run() };
+    } catch (error) {
+      checks[index] = { asset, error: toAssetError(error) };
+    }
+  }, cancelled, progress);
+  if (cancelled()) return;
+  const conflicts = conflictingInstallTargets(checks);
+  const counts = { ready: 0, existing: 0, conflict: 0, invalid: 0 };
+  const rows = checks.map(({ asset, preview, error }, index) => {
+    const category: keyof typeof counts = !preview ? "invalid" : conflicts.has(index)
+      ? "conflict" : preview.exists ? "existing" : "ready";
+    counts[category]++;
+    return {
+      asset, preview, error, category,
+      get search() {
+        return [asset.display_name, asset.native_id, asset.tool, toolDisplayName(asset.tool),
+          pathSearchText(preview?.path ?? ""), error?.message].join(" ");
+      },
+    };
+  });
+  return { rows, counts, byAsset: new Map(rows.map(row => [row.asset, row])) };
+}
+
 export async function checkSingleDestination(
   asset: Pick<RemoteAsset, "tool" | "kind" | "native_id">,
   dir: string,
@@ -319,6 +399,8 @@ export function toAssetError(e: unknown): AssetErrorInfo {
 export function errorText(t: TFn, err: AssetErrorInfo): string {
   const base = err.message;
   switch (err.code) {
+    case "REVISION_CHANGED":
+      return t("dashboard.agentAssets.targets.revisionChanged");
     case "INSTALL_TARGET_CHANGED":
       return t("dashboard.agentAssets.targets.installChanged");
     case "DESTINATION_CHANGED":

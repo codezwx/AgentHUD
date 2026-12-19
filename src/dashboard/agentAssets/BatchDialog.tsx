@@ -23,6 +23,7 @@ import {
 } from "../../api";
 import type {
   AssetErrorInfo,
+  AssetManifest,
   AssetKind,
   AssetScope,
   CapabilityEntry,
@@ -51,6 +52,7 @@ import {
   isRemoteExportable,
   partitionInstallAssets,
   checkDownloadDestinations,
+  checkInstallTargets,
   downloadDestinations,
   kindLabel,
   numberDetail,
@@ -433,12 +435,36 @@ export function BatchDialog({
     );
   }, [remoteItems, snap.capabilities, snap.mode]);
 
-  const scopeSkipCount = useMemo(() => {
-    if (snap.mode !== "install") return 0;
-    return remoteItems.filter(
-      (a) => !installableScopes(snap.capabilities, a).includes(targetScope)
-    ).length;
-  }, [remoteItems, snap.capabilities, snap.mode, targetScope]);
+  const manifests = useRef(new Map<RemoteAsset, AssetManifest>());
+  const [installNonce, setInstallNonce] = useState(0);
+  const [checkedCount, setCheckedCount] = useState(0);
+  const eligible = useMemo(() => snap.mode === "install" ? remoteItems.filter(a =>
+    installableScopes(snap.capabilities, a).includes(targetScope)
+  ) : [], [remoteItems, snap.capabilities, snap.mode, targetScope]);
+  const scopeSkipCount = remoteItems.length - eligible.length;
+  const installRequest = useMemo(() =>
+    eligible.length && (targetScope === "user" || isAbsolutePath(installProjectRoot))
+      ? { eligible, targetScope, installProjectRoot, installNonce } : null,
+    [eligible, targetScope, installProjectRoot, installNonce]);
+  const [installResult, setInstallResult] = useState<{
+    request: typeof installRequest;
+    checks: NonNullable<Awaited<ReturnType<typeof checkInstallTargets>>>;
+  }>();
+  const installChecks = installResult?.request === installRequest ? installResult?.checks : undefined;
+  useEffect(() => {
+    if (!installRequest) return;
+    let stale = false;
+    setCheckedCount(0);
+    const timer = setTimeout(() => {
+      const { eligible, targetScope, installProjectRoot } = installRequest;
+      void checkInstallTargets(eligible, targetScope, installProjectRoot, () => stale,
+        setCheckedCount, manifests.current).then(checks => {
+        if (!stale && checks) setInstallResult({ request: installRequest, checks });
+      });
+    }, 300);
+    return () => { stale = true; clearTimeout(timer); };
+  }, [installRequest]);
+  const installCount = installChecks ? installChecks.counts.ready + installChecks.counts.existing : 0;
 
   const hasUnverifiedInstallTool = useMemo(() => {
     if (snap.mode !== "install") return false;
@@ -714,6 +740,7 @@ export function BatchDialog({
               name: asset.display_name,
             });
           }
+          const check = installChecks?.byAsset.get(asset);
           if (installBlockedByFormat(asset)) {
             record(idx, {
               key: asset.asset_id,
@@ -742,6 +769,13 @@ export function BatchDialog({
               warnings: [],
               retryable: false,
             });
+          } else if (!check?.preview || check.category === "conflict") {
+            record(idx, {
+              key: asset.asset_id, tool: asset.tool, displayName: asset.display_name,
+              nativeId: asset.native_id, status: check?.error ? "failed" : "skipped",
+              detail: check?.error ? errorText(t, check.error) : t("dashboard.agentAssets.targets.conflictSkipped"),
+              warnings: [], retryable: false,
+            });
           } else {
             try {
               const res = await installRemoteAsset(
@@ -749,8 +783,9 @@ export function BatchDialog({
                 asset.latest_version,
                 targetScope,
                 trimmedRoot,
-                overwrite,
-                revisionFingerprint(asset)
+                overwrite && check.preview.exists,
+                revisionFingerprint(asset),
+                check.preview
               );
               if (res.installed_paths.length === 0 && res.skipped.length > 0) {
                 record(idx, {
@@ -802,7 +837,7 @@ export function BatchDialog({
                 status: "failed",
                 detail: actionErrorText(t, toAssetError(e)),
                 warnings: [],
-                retryable: true,
+                retryable: !["INSTALL_TARGET_CHANGED", "CONTENT_CHANGED"].includes(toAssetError(e).code),
               });
             }
           }
@@ -826,6 +861,7 @@ export function BatchDialog({
     },
     [
       destinations,
+      installChecks,
       installProjectRoot,
       onDestDirUsed,
       onUploadCompleted,
@@ -842,7 +878,7 @@ export function BatchDialog({
 
   const handleStart = useCallback(() => {
     setFormError(null);
-    if (actionableCount === 0) return;
+    if (actionableCount === 0 || (snap.mode === "install" && !installCount)) return;
     if (snap.mode === "upload" && hasSensitive && !sensitiveConfirmed) return;
     if (snap.mode === "download") {
       if (!destDir.trim()) {
@@ -901,6 +937,7 @@ export function BatchDialog({
     void executeBatch(allIndices, emptyBase);
   }, [
     actionableCount,
+    installCount,
     targets,
     destinations,
     destDir,
@@ -972,7 +1009,7 @@ export function BatchDialog({
     prepareError != null ||
     (targets != null && !destinations) ||
     (snap.mode === "upload" && hasSensitive && !sensitiveConfirmed) ||
-    (snap.mode === "install" && availableInstallScopes.length === 0);
+    (snap.mode === "install" && !installCount);
 
   const percent =
     runProgress.total > 0
@@ -1034,7 +1071,7 @@ export function BatchDialog({
                           n: actionableCount,
                         })
                       : t("dashboard.agentAssets.batch.startInstall", {
-                          n: actionableCount,
+                          n: installCount,
                         })}
                 </button>
               )}
@@ -1414,6 +1451,7 @@ export function BatchDialog({
                               }`}
                               onClick={() => {
                                 setTargetScope(s);
+                                setOverwrite(false);
                                 setFormError(null);
                               }}
                               aria-pressed={targetScope === s}
@@ -1450,6 +1488,7 @@ export function BatchDialog({
                               )}
                               onChange={(e) => {
                                 setInstallProjectRoot(e.target.value);
+                                setOverwrite(false);
                                 setFormError(null);
                               }}
                             />
@@ -1459,6 +1498,7 @@ export function BatchDialog({
                               onClick={() =>
                                 void pickDirectory((dir) => {
                                   setInstallProjectRoot(dir);
+                                  setOverwrite(false);
                                   setFormError(null);
                                 })
                               }
@@ -1474,17 +1514,59 @@ export function BatchDialog({
                         </label>
                       )}
 
-                      <label
-                        className="flex items-center gap-2 text-[11px]"
-                        style={dimText}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={overwrite}
-                          onChange={(e) => setOverwrite(e.target.checked)}
-                        />
-                        {t("dashboard.agentAssets.plan.overwrite")}
-                      </label>
+                      {!installRequest ? (
+                        <p className="text-[11px]" style={dimText}>{t("dashboard.agentAssets.batch.absolutePathRequired")}</p>
+                      ) : !installChecks ? (
+                        <p role="status" className="text-[11px]" style={dimText}>
+                          {t("dashboard.agentAssets.targets.installChecking")} {checkedCount} / {eligible.length}
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-2 text-[11px]">
+                          <p>
+                            {t("dashboard.agentAssets.targets.summary", installChecks.counts)}
+                            <button className="db-linkbtn ml-2" type="button" onClick={() => {
+                              setOverwrite(false);
+                              setInstallNonce(n => n + 1);
+                            }}>
+                              {t("dashboard.agentAssets.targets.refresh")}
+                            </button>
+                          </p>
+                          {installChecks.counts.conflict > 0 && (
+                            <p className="text-amber-600">{t("dashboard.agentAssets.targets.conflictSkipped")}</p>
+                          )}
+                          <DetailList rows={installChecks.rows} searchHint={t("dashboard.agentAssets.targets.search")}
+                            labels={{
+                              conflict: t("dashboard.agentAssets.targets.conflict"),
+                              existing: t("dashboard.agentAssets.targets.existing"),
+                              invalid: t("dashboard.agentAssets.targets.invalid"),
+                              ready: t("dashboard.agentAssets.targets.ready"),
+                            }}>
+                            {row => (
+                              <div key={row.asset.asset_id} className="break-all border-b p-2 last:border-b-0">
+                                <strong>{toolDisplayName(row.asset.tool)} · {row.asset.display_name} · {row.asset.native_id}</strong>
+                                <span className={row.category === "ready" ? "ml-2" : "ml-2 text-amber-600"}>
+                                  {t(`dashboard.agentAssets.targets.${row.category}` as const)}
+                                </span>
+                                {row.preview && (
+                                  <p className="num db-mono">
+                                    {t(row.preview.directory ? "dashboard.agentAssets.targets.installDir"
+                                      : "dashboard.agentAssets.targets.installFile")} · {row.preview.path}
+                                  </p>
+                                )}
+                                {row.preview?.shared && <p className="text-amber-600">{t("dashboard.agentAssets.targets.shared")}</p>}
+                                {row.error && <p className="text-rose-600">{errorText(t, row.error)}</p>}
+                              </div>
+                            )}
+                          </DetailList>
+                          {installChecks.counts.existing > 0 && (
+                            <label className="flex items-center gap-2 text-amber-600">
+                              <input type="checkbox" checked={overwrite}
+                                onChange={e => setOverwrite(e.target.checked)} />
+                              {t("dashboard.agentAssets.targets.installOverwrite")}
+                            </label>
+                          )}
+                        </div>
+                      )}
 
                       <p className="text-[11px]" style={dimText}>
                         {t("dashboard.agentAssets.transfer.installHint")}

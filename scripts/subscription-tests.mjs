@@ -51,7 +51,7 @@ try {
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
       groupToolInstructions, transferWarnings, partitionInstallAssets, downloadDestinations, checkDownloadDestinations,
-      checkSingleDestination, installTargetProbe } =
+      checkSingleDestination, installTargetProbe, checkInstallTargets } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -330,6 +330,44 @@ try {
     assert.equal((await userProbe()).directory, false);
     assert.equal((await projectProbe()).exists, true);
     assert.deepEqual(requests, [[manifest, "user", null], [manifest, "project", "D:/project"]]);
+
+    const installList = ["A", "a", "team", "team/sub", "team2", "old", "stale", "bad", "alias"]
+      .map((id, index) => ({ asset_id: id, latest_version: index + 1, native_id: id,
+        latest_manifest_sha256: "manifest", latest_bundle_sha256: "bundle" }));
+    const cachedManifests = new Map();
+    let fetched = 0, probed = 0;
+    const fetchManifest = async (id, version) => {
+      fetched++;
+      assert.equal(installList[version - 1].asset_id, id);
+      return { manifest: { files: [], native_id: id }, contents: ["legacy"],
+        manifest_sha256: id === "stale" ? "different" : "manifest", bundle_sha256: "bundle" };
+    };
+    const checkDisk = async ({ native_id: id }, scope, root) => {
+      probed++;
+      if (id === "bad") throw { code: "IO", message: "denied" };
+      return { path: (root ?? "D:/user") + "/" + id, exists: id === "old",
+        identity: id === "alias" ? "D:\\user\\A" : null, shared: id === "team2" };
+    };
+    const inspectBatch = (scope, root) => checkInstallTargets(installList, scope, root,
+      () => false, () => {}, cachedManifests, fetchManifest, checkDisk);
+    const targetsChecked = await inspectBatch("user", "");
+    assert.deepEqual(targetsChecked.counts, { ready: 1, existing: 1, conflict: 5, invalid: 2 });
+    assert.equal(targetsChecked.byAsset.get(installList[6]).error.code, "REVISION_CHANGED");
+    assert.equal(targetsChecked.byAsset.get(installList[4]).preview.shared, true);
+    assert.equal(targetsChecked.byAsset.get(installList[3]).category, "conflict");
+    assert.ok(!("contents" in cachedManifests.get(installList[0])));
+    const projectChecks = await inspectBatch("project", "D:/project");
+    assert.equal(projectChecks.rows[8].category, "ready");
+    assert.equal(projectChecks.rows[5].preview.path, "D:/project/old");
+    assert.equal(fetched, 10);
+    assert.equal(probed, 16);
+    let stopInstall = false;
+    const interrupted = await checkInstallTargets(installList, "user", "", () => stopInstall,
+      () => assert.fail("progress after cancel"), new Map(), async (...args) => {
+        stopInstall = true;
+        return fetchManifest(...args);
+      }, () => assert.fail("probe after cancel"));
+    assert.equal(interrupted, undefined);
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },
