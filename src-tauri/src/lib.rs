@@ -2998,45 +2998,25 @@ fn toggle_panel(app: &AppHandle, click_pos: Option<(f64, f64)>) {
     }
 }
 
-/// 采集今日（自然日）的总花费（已按币种偏好折算成展示币种的数值）+
-/// 总 token + 来源明细。只读 DB/同步服务；共享缓存、种子与事件由
-/// `refresh_today_usage` 在提交批次时统一写入/发布。
-fn collect_today_usage() -> (crate::today_usage::TodayUsageCollected, i64, f64) {
-    let now_ms = crate::today_usage::now_ms();
-    let today_start = crate::today_usage::local_day_start(now_ms);
-
-    // 先完成本机增量导入，再核对上传游标。云端不可用时保留本机统计。
-    let mut local = local_agents::stats(local_agents::all(), today_start, now_ms);
-    for (source, result) in [
-        ("zcode", db::query_stats(today_start, now_ms)),
-        ("codex", codex::query_stats(today_start, now_ms)),
-        ("claude", claude::query_stats(today_start, now_ms)),
-    ] {
-        if let Ok(stats) = result {
-            local.push((source, stats));
-        }
-    }
+/// 增量导入后先核对云端，只有需要本机统计的来源才查询计费分组。
+fn collect_today_usage(now_ms: i64) -> today_usage::Sample {
+    let today_start = today_usage::local_day_start(now_ms);
+    let ready = today_usage::prepare_sources();
     let synced = combined_usage::tray_usage(&[(today_start, now_ms)], None)
         .ok()
         .flatten();
     let pricing = pricing::shared_pricing().unwrap_or_default();
-    // 货币偏好决定面板 / 灵动岛显示 ¥ 还是 $；人民币花费 = 美元花费 × 当前汇率
-    let is_usd = pricing::load_currency() == "usd";
-    let fx = load_fx_rate();
-    let to_display = |cost_usd: f64| if is_usd { cost_usd } else { cost_usd * fx };
-
     let mut total = 0;
     let mut cost = 0.0;
     let mut by_source = BTreeMap::new();
-    for (source, stats) in local {
-        if synced.is_some() && request_logs::is_remote_source(source) {
-            continue;
-        }
-        total += stats.overall.total_tokens;
-        for model in &stats.by_model {
+    for (source, models) in today_usage::local_groups(ready, synced.is_some(), today_start, now_ms) {
+        let mut tokens = 0;
+        for model in &models {
+            tokens += model.total_tokens;
             cost += cost_for_source(model, &pricing.usd, source);
         }
-        today_usage::add_source_tokens(&mut by_source, source, stats.overall.total_tokens);
+        total += tokens;
+        today_usage::add_source_tokens(&mut by_source, source, tokens);
     }
     if let Some(usage) = synced {
         for chunk in usage.chunks {
@@ -3051,41 +3031,34 @@ fn collect_today_usage() -> (crate::today_usage::TodayUsageCollected, i64, f64) 
 
     // 托盘只统计请求日志来源，灵动岛另外保留 Cursor 实时用量。
     let tray_tokens = total;
-    let tray_cost = to_display(cost);
+    let tray_usd = cost;
     let (cursor_cost_usd, cursor_tokens) =
         cursor::fetch_cursor_usage_totals(today_start, now_ms).unwrap_or_default();
     total += cursor_tokens;
     cost += cursor_cost_usd;
     today_usage::add_source_tokens(&mut by_source, "cursor", cursor_tokens);
 
-    let display_cost = to_display(cost);
-    (
-        crate::today_usage::TodayUsageCollected {
-            day_start: today_start,
-            tokens: by_source,
-            total_tokens: total,
-            display_cost,
-            is_usd,
-        },
+    today_usage::Sample {
+        day_start: today_start,
+        observed_at: now_ms,
+        tokens: by_source,
+        total_tokens: total,
+        cost_usd: cost,
         tray_tokens,
-        tray_cost,
-    )
+        tray_usd,
+    }
 }
 
-/// 刷新今日（自然日）用量：先取批次序号再采集；采集、提交与发布分离，
-/// 只有最新批次能写快照/种子/汇总并推给灵动岛（后者服务首帧补拉）。
-///
-/// 菜单栏不再显示任何文字（只有图标），所以这里不返回标题、也不调用
-/// `set_title`；函数保留是因为「采集 + 推岛」这套副作用仍需要 30 秒一轮。
-fn refresh_today_usage(app: &AppHandle) {
-    let batch = crate::today_usage::begin_collection();
-    let (collected, tray_tokens, tray_cost) = collect_today_usage();
+fn publish_today_usage(app: &AppHandle, batch: u64, sample: &today_usage::Sample) {
+    let is_usd = pricing::load_currency() == "usd";
+    let fx = if is_usd { 1.0 } else { load_fx_rate() };
+    let (collected, tray_cost) = sample.display(is_usd, fx);
     let _ = crate::today_usage::commit_collection(
         batch,
         collected,
         crate::today_usage::now_ms,
         |summary| {
-            update_tray_tooltip(app, tray_tokens, tray_cost, &summary.currency);
+            update_tray_tooltip(app, sample.tray_tokens, tray_cost, &summary.currency);
             let _ = app.emit("zbar://island-today-usage", summary.clone());
         },
     );
@@ -3313,12 +3286,29 @@ fn spawn_today_usage_updater(app: AppHandle) {
     std::thread::spawn(move || {
         // 首次读库让出窗口初始化时间，币种发生变化可提前唤醒。
         let mut delay = Duration::from_millis(750);
+        let mut cache: Option<(std::time::Instant, today_usage::Sample)> = None;
         loop {
-            if matches!(rx.recv_timeout(delay), Err(RecvTimeoutError::Disconnected)) {
-                return;
+            let currency_change = match rx.recv_timeout(delay) {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => false,
+                Ok(()) => true,
+            };
+            let batch = today_usage::begin_collection();
+            let now = today_usage::now_ms();
+            if currency_change {
+                if let Some((at, sample)) = &cache {
+                    if sample.reusable(now, at.elapsed()) {
+                        publish_today_usage(&app, batch, sample);
+                        // 币种连切不能推迟正常的 30 秒采集。
+                        delay = today_usage::REFRESH_INTERVAL.saturating_sub(at.elapsed());
+                        continue;
+                    }
+                }
             }
-            refresh_today_usage(&app);
-            delay = Duration::from_secs(30);
+            let sample = collect_today_usage(now);
+            publish_today_usage(&app, batch, &sample);
+            cache = Some((std::time::Instant::now(), sample));
+            delay = today_usage::REFRESH_INTERVAL;
         }
     });
 }

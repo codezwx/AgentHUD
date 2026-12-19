@@ -4178,7 +4178,7 @@ where
 }
 
 /// 直接打开已有来源库。只读标志也覆盖文件在 exists 检查后消失的情况。
-fn open_source_read_only(source: &str) -> Result<Option<Connection>, String> {
+pub(crate) fn open_source_read_only(source: &str) -> Result<Option<Connection>, String> {
     let path = if source == "zcode" {
         match crate::db::db_path() {
             Ok(path) => path,

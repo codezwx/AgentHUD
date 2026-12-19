@@ -2,13 +2,26 @@
 use crate::{db, local_agents::LocalAgentSource, projects};
 use rusqlite::{Connection, OptionalExtension};
 
-pub(crate) fn stats_at(conn: &Connection, from: i64, to: i64) -> rusqlite::Result<db::Stats> {
-    let mut stmt = conn.prepare(
+/// 今日用量只需要计费分组。Copilot 和 Gemini 的汇总视图还包含明细表之外的历史。
+pub(crate) fn billing_groups(
+    conn: &Connection,
+    from: i64,
+    to: i64,
+    use_session_totals: bool,
+) -> rusqlite::Result<Vec<db::ModelStat>> {
+    let sql = if use_session_totals {
         "SELECT model_id,SUM(requests),SUM(input_tokens),SUM(output_tokens),
-        SUM(cache_read_input_tokens),SUM(cache_creation_input_tokens),SUM(reasoning_tokens),
-        SUM(computed_total_tokens),provider_id FROM usage_total WHERE started_at>=?1 AND started_at<?2
-        GROUP BY model_id,provider_id ORDER BY 8 DESC,model_id",
-    )?;
+         SUM(cache_read_input_tokens),SUM(cache_creation_input_tokens),SUM(reasoning_tokens),
+         SUM(computed_total_tokens),provider_id FROM usage_total WHERE started_at>=?1 AND started_at<?2
+         GROUP BY model_id,provider_id ORDER BY 8 DESC,model_id"
+    } else {
+        "SELECT model_id,COUNT(*),COALESCE(SUM(input_tokens),0),COALESCE(SUM(output_tokens),0),
+         COALESCE(SUM(cache_read_input_tokens),0),COALESCE(SUM(cache_creation_input_tokens),0),
+         COALESCE(SUM(reasoning_tokens),0),COALESCE(SUM(computed_total_tokens),0),provider_id
+         FROM model_usage WHERE started_at>=?1 AND started_at<?2
+         GROUP BY provider_id,model_id ORDER BY 8 DESC"
+    };
+    let mut stmt = conn.prepare(sql)?;
     let by_model = stmt
         .query_map([from, to], |r| {
             Ok(db::ModelStat {
@@ -25,6 +38,11 @@ pub(crate) fn stats_at(conn: &Connection, from: i64, to: i64) -> rusqlite::Resul
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(by_model)
+}
+
+pub(crate) fn stats_at(conn: &Connection, from: i64, to: i64) -> rusqlite::Result<db::Stats> {
+    let by_model = billing_groups(conn, from, to, true)?;
     let overall = db::OverallStat {
         requests: by_model.iter().map(|m| m.requests).sum(),
         input_tokens: by_model.iter().map(|m| m.input_tokens).sum(),

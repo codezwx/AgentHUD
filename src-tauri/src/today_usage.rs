@@ -18,6 +18,7 @@
 //! 「不知道」误判成「没用量」而把用户的图标藏掉。
 
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -92,8 +93,79 @@ fn commit_lock() -> &'static Mutex<()> {
     COMMIT_LOCK.get_or_init(|| Mutex::new(()))
 }
 
+/// 后台线程仅保留当前周期的美元合计，不缓存连接、价格表或请求明细。
+pub(crate) struct Sample {
+    pub day_start: i64,
+    pub observed_at: i64,
+    pub tokens: BTreeMap<String, i64>,
+    pub total_tokens: i64,
+    pub cost_usd: f64,
+    pub tray_tokens: i64,
+    pub tray_usd: f64,
+}
+
+pub(crate) const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+impl Sample {
+    pub fn reusable(&self, now: i64, elapsed: Duration) -> bool {
+        elapsed < REFRESH_INTERVAL
+            && (0..REFRESH_INTERVAL.as_millis() as i64).contains(&now.saturating_sub(self.observed_at))
+            && local_day_start(now) == self.day_start
+    }
+
+    pub fn display(&self, is_usd: bool, fx: f64) -> (TodayUsageCollected, f64) {
+        let rate = if is_usd { 1.0 } else { fx };
+        let collected = TodayUsageCollected {
+            observed_at: self.observed_at,
+            day_start: self.day_start,
+            tokens: self.tokens.clone(),
+            total_tokens: self.total_tokens,
+            display_cost: self.cost_usd * rate,
+            is_usd,
+        };
+        (collected, self.tray_usd * rate)
+    }
+}
+
+/// 先完成派生库导入，云端核对待上传行时必须能读到本轮新增数据。
+pub(crate) fn prepare_sources() -> Vec<&'static str> {
+    crate::request_logs::SOURCES.into_iter().filter(|source| {
+        crate::request_logs::import_fn_for_source(source).is_none_or(|import| import().is_ok())
+    }).collect()
+}
+
+/// 云端合并成功后仅保留本机专属来源，避免再次聚合已包含的本地账本。
+pub(crate) fn local_groups(
+    ready: Vec<&'static str>,
+    synced: bool,
+    from: i64,
+    to: i64,
+) -> Vec<(&'static str, Vec<crate::db::ModelStat>)> {
+    use crate::{local_agents, request_logs, session_usage};
+    let mut groups = Vec::with_capacity(ready.len());
+    for source in ready {
+        if synced && request_logs::is_remote_source(source) {
+            continue;
+        }
+        let Ok(Some(conn)) = request_logs::open_source_read_only(source) else { continue };
+        let session_totals = matches!(source, "gemini" | "copilot");
+        if let Ok(models) = session_usage::billing_groups(&conn, from, to, session_totals) {
+            groups.push((source, models));
+        }
+    }
+    // 新注册且没有请求日志库的来源仍走自身实现。
+    let other: Vec<_> = local_agents::all().iter().copied()
+        .filter(|agent| !request_logs::SOURCES.contains(&agent.source()))
+        .collect();
+    for (source, stats) in local_agents::stats(&other, from, to) {
+        groups.push((source, stats.by_model));
+    }
+    groups
+}
+
 /// 一次采集的结果。提交前不得写任何共享状态。
 pub(crate) struct TodayUsageCollected {
+    pub(crate) observed_at: i64,
     pub(crate) day_start: i64,
     pub(crate) tokens: BTreeMap<String, i64>,
     pub(crate) total_tokens: i64,
@@ -133,9 +205,9 @@ where
         tokens: collected.total_tokens,
         cost: collected.display_cost,
         currency: if collected.is_usd { "USD" } else { "CNY" }.to_string(),
-        updated_at: now,
+        updated_at: collected.observed_at,
     };
-    store(collected.day_start, collected.tokens);
+    store(collected.day_start, collected.tokens, collected.observed_at);
     store_totals_value(summary.clone());
     publish(&summary);
     true
@@ -245,25 +317,14 @@ pub(crate) use crate::local_day::{
     local_day_start_on_date, local_day_start_on_or_after_date,
 };
 
-/// 生产端：托盘标题线程每次算完覆盖写一份（`now` 由本函数取，保证
-/// 新鲜度判定与写入时刻一致）。
-fn store(day_start: i64, tokens: BTreeMap<String, i64>) {
-    // 内容没变就不落盘：空闲时每 30s 一拍不该产生磁盘写入
-    let unchanged = slot()
-        .lock()
-        .map(|guard| {
-            guard
-                .as_ref()
-                .is_some_and(|prev| prev.day_start == day_start && prev.tokens == tokens)
-        })
-        .unwrap_or(false);
-    let mut guard = match slot().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+/// 仅按原始采样时间计算新鲜度，切换币种不延长快照寿命。
+fn store(day_start: i64, tokens: BTreeMap<String, i64>, observed_at: i64) {
+    let mut guard = slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let unchanged = guard.as_ref()
+        .is_some_and(|prev| prev.day_start == day_start && prev.tokens == tokens);
     guard.replace(TodayUsage {
         day_start,
-        at: now_ms(),
+        at: observed_at,
         tokens: tokens.clone(),
     });
     drop(guard);
@@ -415,6 +476,56 @@ mod tests {
         let base = local_day_start(1_700_000_000_000);
         let now = base + 12 * 60 * 60 * 1000;
         (local_day_start(now), now)
+    }
+
+    #[test]
+    fn currency_reuse_keeps_sample_time_and_cursor_boundary() {
+        let (day_start, now) = test_day_and_now();
+        let sample = Sample {
+            day_start,
+            observed_at: now,
+            tokens: BTreeMap::from([("cursor".into(), 5)]),
+            total_tokens: 15,
+            cost_usd: 3.0,
+            tray_tokens: 10,
+            tray_usd: 2.0,
+        };
+        assert!(sample.reusable(now + 29999, Duration::from_secs(29)));
+        assert!(!sample.reusable(now + 30000, Duration::ZERO));
+        assert!(!sample.reusable(now, REFRESH_INTERVAL));
+        assert!(!sample.reusable(now - 1, Duration::ZERO));
+        let (cny, tray) = sample.display(false, 7.0);
+        assert_eq!((cny.display_cost, tray, cny.observed_at), (21.0, 14.0, now));
+        let (usd, tray) = sample.display(true, 7.0);
+        assert_eq!((usd.display_cost, tray, usd.total_tokens), (3.0, 2.0, 15));
+        let yesterday = Sample {
+            day_start: local_day_start(day_start - 1),
+            observed_at: day_start - 1,
+            ..sample
+        };
+        assert!(!yesterday.reusable(day_start, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn billing_groups_preserve_providers_session_counts_and_time_bounds() {
+        use crate::session_usage::billing_groups;
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE model_usage(model_id,provider_id,started_at,input_tokens,output_tokens,
+             cache_read_input_tokens,cache_creation_input_tokens,reasoning_tokens,computed_total_tokens);
+             INSERT INTO model_usage VALUES
+             ('m','a',0,1,2,3,4,5,15), ('m','a',1,1,2,3,4,5,15),
+             ('m','a',2,1,2,3,4,5,15), ('m','b',2,1,2,3,4,5,15),
+             ('m','b',3,1,2,3,4,5,15);
+             CREATE VIEW usage_total AS SELECT *,3 AS requests FROM model_usage;",
+        ).unwrap();
+        let rows = billing_groups(&conn, 1, 3, false).unwrap();
+        assert_eq!(rows.len(), 2);
+        let first = &rows[0];
+        assert_eq!((first.requests, first.total_tokens, rows[1].total_tokens), (2, 30, 15));
+        assert_eq!((first.cache_read_tokens, first.cache_write_tokens, first.reasoning_tokens), (6, 8, 10));
+        let sessions = billing_groups(&conn, 1, 3, true).unwrap();
+        assert_eq!((sessions[0].requests, sessions[1].requests), (6, 3));
     }
 
     /// 三域名字两两互查：HUD id / 服务端 source / 本地 source 都能落到同一行。
@@ -705,6 +816,7 @@ mod tests {
         assert!(commit_collection(
             begin_collection(),
             TodayUsageCollected {
+                observed_at: now,
                 day_start,
                 tokens: BTreeMap::from([("zai".to_string(), 132)]),
                 total_tokens: 132,
@@ -726,6 +838,7 @@ mod tests {
         assert!(commit_collection(
             begin_collection(),
             TodayUsageCollected {
+                observed_at: now,
                 day_start,
                 tokens: BTreeMap::from([("zai".to_string(), 132)]),
                 total_tokens: 200,
@@ -745,6 +858,7 @@ mod tests {
         assert!(commit_collection(
             begin_collection(),
             TodayUsageCollected {
+                observed_at: now,
                 day_start,
                 tokens: BTreeMap::new(),
                 total_tokens: 0,
@@ -768,6 +882,7 @@ mod tests {
         assert!(commit_collection(
             begin_collection(),
             TodayUsageCollected {
+                observed_at: now,
                 day_start,
                 tokens: BTreeMap::from([("zai".to_string(), 1)]),
                 total_tokens: 1,
@@ -798,6 +913,7 @@ mod tests {
         assert!(commit_collection(
             b_sequence,
             TodayUsageCollected {
+                observed_at: now,
                 day_start,
                 tokens: BTreeMap::from([("zai".to_string(), 98765)]),
                 total_tokens: 98765,
@@ -815,6 +931,7 @@ mod tests {
         assert!(!commit_collection(
             a_sequence,
             TodayUsageCollected {
+                observed_at: now,
                 day_start,
                 tokens: BTreeMap::from([("zai".to_string(), 132)]),
                 total_tokens: 132,
@@ -845,6 +962,7 @@ mod tests {
         assert!(!commit_collection(
             begin_collection(),
             TodayUsageCollected {
+                observed_at: now,
                 day_start: day_start - 86_400_000,
                 tokens: BTreeMap::from([("zai".to_string(), 42)]),
                 total_tokens: 42,
@@ -870,6 +988,7 @@ mod tests {
         store(
             day_start,
             BTreeMap::from([("codex".to_string(), 7), ("kimi".to_string(), 3)]),
+            now,
         );
         let got = snapshot().expect("刚写入的快照必须读得到");
         assert_eq!(got.day_start, day_start);
@@ -877,7 +996,7 @@ mod tests {
         assert!(got.used("kimi"));
         assert!(got.fresh());
 
-        store(day_start, BTreeMap::new());
+        store(day_start, BTreeMap::new(), now);
         let got = snapshot().unwrap();
         assert!(got.tokens.is_empty());
         assert!(!got.used("codex"));
