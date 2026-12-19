@@ -48,7 +48,7 @@ try {
   }
   {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
-      filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults } =
+      filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -141,6 +141,27 @@ try {
     assert.deepEqual(filterBatchDetails(large, "remote", "HELPER 10000"), [large[10000]]);
     assert.equal(filterBatchDetails(large, "remote", "helper").length, 5001);
     assert.equal(builds, 5001);
+
+    const warning = { file: "config.json", field: "token", reason: "credential" };
+    const flagged = (id, tool, scope, fields) => ({
+      requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
+      plan: { sensitive_fields: fields },
+    });
+    const risks = summarizeSensitiveFields([
+      flagged("one", "codex", "user", Array(10001).fill(warning)),
+      flagged("two", "codex", "project", [warning, { ...warning, file: "nested/key.json" }]),
+      flagged("three", "kimi", "user", [warning]),
+      flagged("clean", "kimi", "user", []),
+    ], key => key);
+    assert.deepEqual([risks.assets, risks.files, risks.rows.length], [3, 4, 10004]);
+    assert.equal(batchDetailPage(risks.rows, 1).items.length, 50);
+    assert.equal(batchDetailPage(risks.rows, 201).items.length, 4);
+    assert.equal(risks.rows.filter(row => row.requestId === "two").length, 2);
+    assert.deepEqual(filterBatchDetails(risks.rows, "codex", "DEMO nested TOKEN credential")
+      .map(row => row.requestId), ["two"]);
+    assert.equal(filterBatchDetails(risks.rows, "kimi", "nested").length, 0);
+    assert.equal(risks.assets, 3);
+    assert.equal(summarizeSensitiveFields([], key => key).assets, 0);
 
     const failure = { status: "failed", retryable: true };
     const initial = [failure, null, failure, { ...failure, retryable: false }, null];

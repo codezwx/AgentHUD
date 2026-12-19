@@ -38,6 +38,7 @@ import {
   createRemoteMatcher,
   prepareUploadPreviews,
   summarizePreviews,
+  summarizeSensitiveFields,
   filterBatchDetails,
   batchDetailPage,
   createBatchProgress,
@@ -103,10 +104,12 @@ function revisionFingerprint(asset: RemoteAsset) {
 
 /** 只筛选展示明细，执行和重试保持完整队列。 */
 function BatchDetails<T extends { category: string; search: string }>({
-  rows, labels, children,
+  rows, labels, children, searchHint, allLabel,
 }: {
   rows: T[];
-  labels: Record<string, string>;
+  labels?: Record<string, string>;
+  searchHint?: string;
+  allLabel?: string;
   children: (row: T) => React.ReactNode;
 }) {
   const { t } = useI18n();
@@ -119,17 +122,19 @@ function BatchDetails<T extends { category: string; search: string }>({
   );
   const { page, total, items } = useMemo(() => batchDetailPage(visible, requested), [visible, requested]);
   const content = useMemo(() => items.map(children), [items, children]);
-  const hint = t("dashboard.agentAssets.batch.searchDetails");
+  const hint = searchHint ?? t("dashboard.agentAssets.batch.searchDetails");
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <select className={selectClass} value={category} onChange={e => { setCategory(e.target.value); setRequested(1); }}
-          aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
-          <option value="">{t("dashboard.agentAssets.batch.allDetails")}</option>
-          {Object.entries(labels).map(([key, label]) => (
-            <option key={key} value={key}>{label}</option>
-          ))}
-        </select>
+        {labels && (
+          <select className={selectClass} value={category} onChange={e => { setCategory(e.target.value); setRequested(1); }}
+            aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
+            <option value="">{allLabel ?? t("dashboard.agentAssets.batch.allDetails")}</option>
+            {Object.entries(labels).map(([key, label]) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+        )}
         <input type="search" className={inputClass + " min-w-0 flex-1"} value={query}
           placeholder={hint} aria-label={hint} onChange={e => { setQuery(e.target.value); setRequested(1); }} />
         <span className="num text-[11px]" style={dimText} aria-live="polite">
@@ -156,6 +161,49 @@ function BatchDetails<T extends { category: string; search: string }>({
         </div>
       )}
     </>
+  );
+}
+
+function SensitiveDetails({ summary }: { summary: ReturnType<typeof summarizeSensitiveFields> }) {
+  const { t } = useI18n();
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const rows = useMemo(() => focusId == null ? summary.rows :
+    summary.rows.filter(row => row.requestId === focusId), [summary, focusId]);
+  return (
+    <div className="flex flex-col gap-2">
+      <p className="font-semibold">
+        {t("dashboard.agentAssets.batch.sensitiveWarningTitle", {
+          assets: summary.assets, files: summary.files, hints: summary.rows.length,
+        })}
+      </p>
+      {focusId != null && (
+        <button className="db-linkbtn self-start" type="button" onClick={() => setFocusId(null)}>
+          {t("dashboard.agentAssets.batch.showAllSensitive")}
+        </button>
+      )}
+      <BatchDetails
+        key={focusId ?? "all"}
+        rows={rows}
+        labels={focusId == null && Object.keys(summary.labels).length > 1 ? summary.labels : undefined}
+        allLabel={t("dashboard.agentAssets.remote.allTools")}
+        searchHint={t("dashboard.agentAssets.batch.searchSensitive")}
+      >
+        {({ asset, context, requestId, hint, index, count }) => (
+          <div key={requestId + "-" + index} className="break-words border-b px-3 py-2 last:border-b-0">
+            <div className="flex flex-wrap items-center gap-x-2">
+              <strong>{asset.display_name}</strong>
+              <span style={dimText}>{asset.native_id} · {context}</span>
+              {focusId == null && summary.assets > 1 && (
+                <button type="button" className="db-linkbtn" onClick={() => setFocusId(requestId)}>
+                  {t("dashboard.agentAssets.batch.focusSensitive", { n: count })}
+                </button>
+              )}
+            </div>
+            <p className="break-all"><span className="num db-mono">{hint.file} · {hint.field}</span> · {hint.reason}</p>
+          </div>
+        )}
+      </BatchDetails>
+    </div>
   );
 }
 
@@ -341,15 +389,10 @@ export function BatchDialog({
     [readyUploadItems]
   );
 
-  const sensitiveGroups = useMemo(
-    () =>
-      readyUploadItems.filter(
-        (item) => item.plan != null && item.plan.sensitive_fields.length > 0
-      ),
-    [readyUploadItems]
+  const sensitive = useMemo(
+    () => summarizeSensitiveFields(readyUploadItems, t), [readyUploadItems, t]
   );
-
-  const hasSensitive = sensitiveGroups.length > 0;
+  const hasSensitive = sensitive.assets > 0;
 
   const involvedToolsText = useMemo(() => {
     const tools =
@@ -1171,35 +1214,7 @@ export function BatchDialog({
                       </p>
                       {hasSensitive && (
                         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-[11px] text-rose-600">
-                          <div className="font-semibold">
-                            {t(
-                              "dashboard.agentAssets.batch.sensitiveWarningTitle"
-                            )}
-                          </div>
-                          <div className="mt-1.5 max-h-44 space-y-1.5 overflow-y-auto">
-                            {sensitiveGroups.map((item) => (
-                              <div
-                                key={`${item.asset.tool}:${item.asset.native_id}`}
-                              >
-                                <div className="font-medium">
-                                  {item.asset.display_name}{" "}
-                                  <span className="num db-mono opacity-80">
-                                    ({item.asset.native_id})
-                                  </span>
-                                </div>
-                                <ul className="list-disc break-all pl-4">
-                                  {item.plan!.sensitive_fields.map((f, i) => (
-                                    <li key={`${f.file}-${f.field}-${i}`}>
-                                      <span className="num db-mono">
-                                        {f.file}
-                                      </span>{" "}
-                                      · {f.field}: {f.reason}
-                                    </li>
-                                  ))}
-                                </ul>
-                              </div>
-                            ))}
-                          </div>
+                          <SensitiveDetails summary={sensitive} />
                           <label className="mt-2.5 flex cursor-pointer items-center gap-2 font-medium">
                             <input
                               type="checkbox"

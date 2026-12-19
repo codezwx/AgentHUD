@@ -354,6 +354,32 @@ export function summarizePreviews(items: UploadPrepItem[]) {
   return { ready, issues, counts };
 }
 
+/** 按提示分页，同一路径在不同资源中分别计数。统计始终覆盖整个可上传队列。 */
+export function summarizeSensitiveFields(items: UploadPrepItem[], t: TFn) {
+  const tools = new Map<string, number>();
+  let assets = 0;
+  let files = 0;
+  const rows = items.flatMap(({ asset, requestId, plan }) => {
+    const fields = plan?.sensitive_fields;
+    if (!fields?.length) return [];
+    assets++;
+    files += new Set(fields.map(hint => hint.file)).size;
+    tools.set(asset.tool, (tools.get(asset.tool) ?? 0) + fields.length);
+    const context = [toolDisplayName(asset.tool), kindLabel(t, asset.kind), scopeLabel(t, asset.scope)].join(" / ");
+    return fields.map((hint, index) => ({
+      asset, requestId, hint, index, context, count: fields.length, category: asset.tool,
+      get search() {
+        return [asset.display_name, asset.native_id, asset.tool, context,
+          hint.file, hint.field, hint.reason].join(" ");
+      },
+    }));
+  });
+  const labels = Object.fromEntries(Array.from(tools, ([tool, count]) =>
+    [tool, toolDisplayName(tool) + " (" + count + ")"]
+  ));
+  return { rows, labels, assets, files };
+}
+
 // 明细行在本轮内不可变。仅在首次文本查询时建立小写索引，行释放后缓存随之释放。
 const detailText = new WeakMap<object, string>();
 

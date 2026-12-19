@@ -356,9 +356,12 @@ export const agentAssets = {
   "dashboard.agentAssets.batch.largeCountWarning":
     "本次共匹配 {count} 项资源（超过 {n} 项），逐个处理可能需要较长时间，请确认后继续。",
   "dashboard.agentAssets.batch.sensitiveWarningTitle":
-    "以下资源检测到敏感字段，可能包含凭据或私密配置：",
+    "{assets} 项资源的 {files} 个文件中有 {hints} 条敏感提示，可能包含凭据或私密配置。",
+  "dashboard.agentAssets.batch.searchSensitive": "搜索资源名称、ID、文件、字段或原因",
+  "dashboard.agentAssets.batch.focusSensitive": "只看此资源（{n}）",
+  "dashboard.agentAssets.batch.showAllSensitive": "返回全部敏感提示",
   "dashboard.agentAssets.batch.sensitiveConfirm":
-    "我已检查以上敏感字段，确认继续上传",
+    "我已检查全部敏感提示（含其他页面和筛选隐藏项），确认继续上传",
   "dashboard.agentAssets.batch.downloadSkipExistingHint":
     "目标目录中已存在的文件将跳过。",
   "dashboard.agentAssets.batch.absolutePathRequired":
@@ -762,9 +765,12 @@ export const agentAssetsEn: { [K in keyof typeof agentAssets]: string } = {
   "dashboard.agentAssets.batch.largeCountWarning":
     "{count} assets matched (over {n}). Processing items one by one may take a while; please confirm before continuing.",
   "dashboard.agentAssets.batch.sensitiveWarningTitle":
-    "Sensitive fields detected in the following assets (may contain credentials or private settings):",
+    "{hints} warnings across {files} files in {assets} assets. These may contain credentials or private settings.",
+  "dashboard.agentAssets.batch.searchSensitive": "Search asset name, ID, file, field or reason",
+  "dashboard.agentAssets.batch.focusSensitive": "Only this asset ({n})",
+  "dashboard.agentAssets.batch.showAllSensitive": "Back to all sensitive warnings",
   "dashboard.agentAssets.batch.sensitiveConfirm":
-    "I have reviewed the sensitive fields above and confirm upload",
+    "I have reviewed all warnings, including other pages and filtered items, and confirm upload",
   "dashboard.agentAssets.batch.downloadSkipExistingHint":
     "Files that already exist in the target folder will be skipped.",
   "dashboard.agentAssets.batch.absolutePathRequired":
