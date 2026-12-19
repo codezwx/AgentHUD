@@ -2187,9 +2187,18 @@ INDEX_AGENT_ASSETS_IDENTITY = (
     "CREATE INDEX IF NOT EXISTS idx_agent_assets_identity "
     "ON agent_assets(tool, kind, native_id, origin_scope)"
 )
-INDEX_AGENT_ASSETS_CREATED = (
-    "CREATE INDEX IF NOT EXISTS idx_agent_assets_created "
-    "ON agent_assets(created_at)"
+INDEX_AGENT_ASSETS_PAGE = (
+    "CREATE INDEX IF NOT EXISTS idx_agent_assets_page "
+    "ON agent_assets(created_at DESC, asset_id)"
+)
+INDEX_AGENT_ASSETS_TOOL_PAGE = (
+    "CREATE INDEX IF NOT EXISTS idx_agent_assets_tool_page "
+    "ON agent_assets(tool, created_at DESC, asset_id)"
+)
+# 容量核算和旧版本淘汰只需读取索引，不扫描存有 bundle_blob 的数据页。
+INDEX_AGENT_REVISION_SIZES = (
+    "CREATE INDEX IF NOT EXISTS idx_agent_revision_sizes "
+    "ON agent_asset_revisions(asset_id, version, total_size)"
 )
 INDEX_AGENT_ASSET_IDEMPOTENCY_CREATED = (
     "CREATE INDEX IF NOT EXISTS idx_agent_asset_idempotency_created "
@@ -2201,7 +2210,10 @@ AGENT_ASSET_SCHEMA = [
     SCHEMA_AGENT_ASSET_REVISIONS,
     SCHEMA_AGENT_ASSET_IDEMPOTENCY,
     INDEX_AGENT_ASSETS_IDENTITY,
-    INDEX_AGENT_ASSETS_CREATED,
+    INDEX_AGENT_ASSETS_PAGE,
+    INDEX_AGENT_ASSETS_TOOL_PAGE,
+    INDEX_AGENT_REVISION_SIZES,
+    "DROP INDEX IF EXISTS idx_agent_assets_created",
     INDEX_AGENT_ASSET_IDEMPOTENCY_CREATED,
 ]
 
@@ -2271,6 +2283,25 @@ def _agent_asset_to_dict(row):
         "updated_at": row["updated_at"],
         "updated_by_device": row["updated_by_device"],
     }
+
+
+_REVISION_COLUMNS = (
+    "asset_id, version, bundle_sha256, manifest_sha256, "
+    "total_size, entry_count, created_at, created_by_device"
+)
+
+
+def _revision_metadata(conn, asset_id, version):
+    return conn.execute(
+        f"SELECT {_REVISION_COLUMNS} FROM agent_asset_revisions "
+        "WHERE asset_id = ? AND version = ?", (asset_id, version),
+    ).fetchone()
+
+
+def _asset_library_bytes(conn):
+    return conn.execute(
+        "SELECT COALESCE(SUM(total_size), 0) FROM agent_asset_revisions"
+    ).fetchone()[0]
 
 
 def _agent_asset_revision_to_dict(row):
@@ -2410,7 +2441,7 @@ def insert_agent_asset(
             # 相同内容去重：仅比较同身份资源 latest 版本的双指纹（§8.6）
             dedup = conn.execute(
                 """
-                SELECT a.asset_id, a.latest_version
+                SELECT a.*
                 FROM agent_assets a
                 JOIN agent_asset_revisions r
                   ON r.asset_id = a.asset_id AND r.version = a.latest_version
@@ -2430,17 +2461,9 @@ def insert_agent_asset(
                 ),
             ).fetchone()
             if dedup is not None:
-                asset_row = conn.execute(
-                    "SELECT * FROM agent_assets WHERE asset_id = ?",
-                    (dedup["asset_id"],),
-                ).fetchone()
-                rev_row = conn.execute(
-                    "SELECT * FROM agent_asset_revisions "
-                    "WHERE asset_id = ? AND version = ?",
-                    (dedup["asset_id"], dedup["latest_version"]),
-                ).fetchone()
+                rev_row = _revision_metadata(conn, dedup["asset_id"], dedup["latest_version"])
                 result = {
-                    "asset": _agent_asset_to_dict(asset_row),
+                    "asset": _agent_asset_to_dict(dedup),
                     "revision": _agent_asset_revision_to_dict(rev_row),
                     "replayed": False,
                     "deduplicated": True,
@@ -2451,9 +2474,7 @@ def insert_agent_asset(
                 conn.execute("COMMIT")
                 return result
 
-            used = conn.execute(
-                "SELECT COALESCE(SUM(total_size), 0) FROM agent_asset_revisions"
-            ).fetchone()[0]
+            used = _asset_library_bytes(conn)
             needed = revision_meta["total_size"]
             if used + needed > library_quota_bytes:
                 raise AgentAssetQuotaExceeded(used, library_quota_bytes, needed)
@@ -2508,11 +2529,7 @@ def insert_agent_asset(
             asset_row = conn.execute(
                 "SELECT * FROM agent_assets WHERE asset_id = ?", (asset_id,)
             ).fetchone()
-            rev_row = conn.execute(
-                "SELECT * FROM agent_asset_revisions "
-                "WHERE asset_id = ? AND version = 1",
-                (asset_id,),
-            ).fetchone()
+            rev_row = _revision_metadata(conn, asset_id, 1)
             result = {
                 "asset": _agent_asset_to_dict(asset_row),
                 "revision": _agent_asset_revision_to_dict(rev_row),
@@ -2534,6 +2551,9 @@ def insert_agent_asset(
             conn.close()
 
 
+AGENT_ASSET_ATOMIC_DEDUP = True
+
+
 def update_agent_asset(
     asset_id,
     device_id,
@@ -2552,7 +2572,7 @@ def update_agent_asset(
     latest+1；版本数超过 max_revisions_per_asset 时淘汰最旧若干版本，
     容量按「已用 - 被淘汰版本字节 + 新版本字节」核算，超限抛
     AgentAssetQuotaExceeded。返回 RemoteAssetResult（replayed/deduplicated
-    恒为 False）。
+    中 replayed 恒为 False，双指纹相同时返回已有版本）。
     """
     with _db_lock:
         conn = get_conn()
@@ -2568,17 +2588,31 @@ def update_agent_asset(
             if expected_version != current_version:
                 raise AgentAssetVersionConflict(current_version)
 
-            revisions = conn.execute(
-                "SELECT version, total_size FROM agent_asset_revisions "
-                "WHERE asset_id = ? ORDER BY version ASC",
-                (asset_id,),
-            ).fetchall()
+            # 版本检查与去重共用同一写事务，避免并发更新后返回旧版本。
+            if (asset_row["latest_bundle_sha256"] == revision_meta["bundle_sha256"]
+                    and asset_row["latest_manifest_sha256"] == revision_meta["manifest_sha256"]):
+                existing = _revision_metadata(conn, asset_id, current_version)
+                if existing is not None:
+                    conn.execute("COMMIT")
+                    return {
+                        "asset": _agent_asset_to_dict(asset_row),
+                        "revision": _agent_asset_revision_to_dict(existing),
+                        "replayed": False,
+                        "deduplicated": True,
+                    }
+
+            # 新版本占一个名额。按实际版本排序，兼容有缺号的历史。
             keep = max(1, int(max_revisions_per_asset))
-            evict_count = max(0, len(revisions) + 1 - keep)
-            freed = sum(r["total_size"] for r in revisions[:evict_count])
-            used = conn.execute(
-                "SELECT COALESCE(SUM(total_size), 0) FROM agent_asset_revisions"
-            ).fetchone()[0]
+            cutoff, freed = conn.execute(
+                """
+                SELECT MAX(version), COALESCE(SUM(total_size), 0) FROM (
+                    SELECT version, total_size FROM agent_asset_revisions
+                    WHERE asset_id = ? ORDER BY version DESC LIMIT -1 OFFSET ?
+                )
+                """,
+                (asset_id, keep - 1),
+            ).fetchone()
+            used = _asset_library_bytes(conn)
             needed = revision_meta["total_size"] - freed
             if used + needed > library_quota_bytes:
                 raise AgentAssetQuotaExceeded(used, library_quota_bytes, needed)
@@ -2604,12 +2638,11 @@ def update_agent_asset(
                     device_id,
                 ),
             )
-            if evict_count:
-                # 版本号单调递增：删掉最旧的 evict_count 个（version <= 分界）
+            if cutoff is not None:
                 conn.execute(
                     "DELETE FROM agent_asset_revisions "
                     "WHERE asset_id = ? AND version <= ?",
-                    (asset_id, revisions[evict_count - 1]["version"]),
+                    (asset_id, cutoff),
                 )
             conn.execute(
                 """
@@ -2637,11 +2670,7 @@ def update_agent_asset(
             updated_row = conn.execute(
                 "SELECT * FROM agent_assets WHERE asset_id = ?", (asset_id,)
             ).fetchone()
-            rev_row = conn.execute(
-                "SELECT * FROM agent_asset_revisions "
-                "WHERE asset_id = ? AND version = ?",
-                (asset_id, new_version),
-            ).fetchone()
+            rev_row = _revision_metadata(conn, asset_id, new_version)
             result = {
                 "asset": _agent_asset_to_dict(updated_row),
                 "revision": _agent_asset_revision_to_dict(rev_row),
@@ -2733,9 +2762,6 @@ def query_agent_assets(tool=None, kind=None, scope=None, q=None, page=1, page_si
     conn = get_conn()
     try:
         conn.execute("BEGIN")  # 总数和分页数据读取同一快照。
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM agent_assets {where}", params
-        ).fetchone()[0]
         offset = (page - 1) * page_size
         rows = conn.execute(
             f"""
@@ -2743,8 +2769,15 @@ def query_agent_assets(tool=None, kind=None, scope=None, q=None, page=1, page_si
             ORDER BY created_at DESC, asset_id ASC
             LIMIT ? OFFSET ?
             """,
-            params + [page_size, offset],
+            params + [page_size + 1, min(offset, (1 << 63) - 1)],
         ).fetchall()
+        if len(rows) <= page_size and (rows or offset == 0):
+            total = offset + len(rows)
+        else:
+            del rows[page_size:]
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM agent_assets {where}", params
+            ).fetchone()[0]
         return {
             "items": [_agent_asset_to_dict(r) for r in rows],
             "page": page,
@@ -2766,15 +2799,14 @@ def query_agent_asset_revisions(asset_id):
         if exists is None:
             return None
         rows = conn.execute(
-            """
-            SELECT asset_id, version, bundle_sha256, manifest_sha256,
-                   total_size, entry_count, created_at, created_by_device
+            f"""
+            SELECT {_REVISION_COLUMNS}
             FROM agent_asset_revisions
             WHERE asset_id = ?
             ORDER BY version DESC
             """,
             (asset_id,),
-        ).fetchall()
+        )
         return [_agent_asset_revision_to_dict(r) for r in rows]
     finally:
         conn.close()
@@ -2798,8 +2830,6 @@ def agent_asset_library_bytes():
     """资源库当前占用字节数（全部资源全部保留版本的 total_size 之和）。"""
     conn = get_conn()
     try:
-        return conn.execute(
-            "SELECT COALESCE(SUM(total_size), 0) FROM agent_asset_revisions"
-        ).fetchone()[0]
+        return _asset_library_bytes(conn)
     finally:
         conn.close()

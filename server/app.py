@@ -1878,10 +1878,10 @@ def update_agent_asset(asset_id):
                 },
             )
 
-    # 相同内容去重（契约 §8.6）：本次信封与该资源当前 latest 的双指纹完全
-    # 一致时不新增版本（避免无意义的版本膨胀挤掉历史）。
+    # 新版 db.py 在写事务内判断双指纹，仅旧模块需要在这里读取历史。
     if (
-        context["revision_meta"]["bundle_sha256"]
+        not getattr(db, "AGENT_ASSET_ATOMIC_DEDUP", False)
+        and context["revision_meta"]["bundle_sha256"]
         == current["latest_bundle_sha256"]
         and context["revision_meta"]["manifest_sha256"]
         == current["latest_manifest_sha256"]
