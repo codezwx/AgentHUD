@@ -50,7 +50,7 @@ try {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
       singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
-      groupToolInstructions, transferWarnings } =
+      groupToolInstructions, transferWarnings, partitionInstallAssets, hasExportCollision } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -253,6 +253,29 @@ try {
       createElement(ToolInstructions, { sources })));
     assert.equal(renderSteps(manual.slice(4)), "");
     assert.equal(renderSteps(manual).split(steps).length - 1, 2);
+
+    const capability = { tool: "opencode", kind: "agent", scope: "user", status: "verified",
+      native_format: "markdown-frontmatter", native_exportable: true, installable: true };
+    const caps = [capability, { ...capability, native_format: "jsonc-inline", installable: false },
+      { ...capability, tool: "dsh", native_format: "dsh-preset", installable: false },
+      { ...capability, native_format: "unsupported", native_exportable: false, installable: false }];
+    const resources = caps.map((cap, i) => ({
+      tool: cap.tool, kind: cap.kind, native_format: cap.native_format, native_id: "demo",
+      asset_id: "id-" + i, latest_version: i + 1, latest_manifest_sha256: "manifest-" + i,
+      latest_bundle_sha256: "bundle-" + i,
+    }));
+    const split = partitionInstallAssets(caps, [...resources, { ...resources[0], tool: "unknown" }]);
+    assert.deepEqual(split.install, [resources[0]]);
+    assert.deepEqual(split.manual, [resources[1], resources[2]]);
+    assert.equal(split.manual[0], resources[1]);
+    assert.deepEqual(partitionInstallAssets(null, resources), { install: [], manual: [] });
+    assert.deepEqual(partitionInstallAssets(caps, split.manual).install, []);
+    assert.equal(hasExportCollision(split.manual), false);
+    const names = ids => ids.map(native_id => ({ ...resources[1], native_id }));
+    assert.equal(hasExportCollision(names(["Team/reviewer", "team-reviewer"])), true);
+    assert.equal(hasExportCollision(names(["..", "asset"])), true);
+    assert.equal(hasExportCollision(names(["中文 名", "中文-名"])), true);
+    assert.equal(hasExportCollision(names(["a", "b"])), false);
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

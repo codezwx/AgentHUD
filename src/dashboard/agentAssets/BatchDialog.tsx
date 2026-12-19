@@ -49,6 +49,8 @@ import {
   installBlockedByFormat,
   isAbsolutePath,
   isRemoteExportable,
+  partitionInstallAssets,
+  hasExportCollision,
   kindLabel,
   numberDetail,
   PROJECT_DATALIST_ID,
@@ -185,7 +187,10 @@ export function BatchDialog({
     remoteFilter,
     capabilities,
   });
-  const snap = initSnapshotRef.current;
+  const [manualDownload, setManualDownload] = useState(false);
+  const snap = useMemo(() => manualDownload
+    ? { ...initSnapshotRef.current, mode: "download" as const }
+    : initSnapshotRef.current, [manualDownload]);
 
   const [phase, setPhase] = useState<BatchPhase>("preparing");
   const retrySnapshot = useRef<UploadPrepItem[]>([]);
@@ -198,8 +203,11 @@ export function BatchDialog({
 
   // 阶段 1 准备好的候选数据
   const [uploadItems, setUploadItems] = useState<UploadPrepItem[]>([]);
-  const [remoteItems, setRemoteItems] = useState<RemoteAsset[]>([]);
+  const [primaryItems, setPrimaryItems] = useState<RemoteAsset[]>([]);
   const [manualAssets, setManualAssets] = useState<RemoteAsset[]>([]);
+  const remoteItems = manualDownload ? manualAssets : primaryItems;
+  const collision = useMemo(() => manualDownload && hasExportCollision(manualAssets),
+    [manualDownload, manualAssets]);
   const [excludedCount, setExcludedCount] = useState(0);
 
   // 阶段 1 确认表单状态
@@ -267,23 +275,15 @@ export function BatchDialog({
           (current, total) => setPrepareProgress({ current, total })
         );
         if (aborted) return;
-        const filtered =
-          currentSnap.mode === "download"
-            ? collected.filter((a) =>
-                isRemoteExportable(currentSnap.capabilities, a)
-              )
-            : collected.filter(
-                (a) =>
-                  !installBlockedByFormat(a) &&
-                  installableScopes(currentSnap.capabilities, a).length > 0
-              );
-        setRemoteItems(filtered);
-        setExcludedCount(collected.length - filtered.length);
-        if (currentSnap.mode === "install") {
-          const included = new Set(filtered);
-          setManualAssets(collected.filter(asset =>
-            !included.has(asset) && isRemoteExportable(currentSnap.capabilities, asset)
-          ));
+        if (currentSnap.mode === "download") {
+          const downloads = collected.filter(asset => isRemoteExportable(currentSnap.capabilities, asset));
+          setPrimaryItems(downloads);
+          setExcludedCount(collected.length - downloads.length);
+        } else {
+          const { install: filtered, manual } = partitionInstallAssets(currentSnap.capabilities, collected);
+          setPrimaryItems(filtered);
+          setExcludedCount(collected.length - filtered.length);
+          setManualAssets(manual);
           const scopes = SCOPE_ORDER.filter((s) =>
             filtered.some((a) =>
               installableScopes(currentSnap.capabilities, a).includes(s)
@@ -411,7 +411,7 @@ export function BatchDialog({
   // ===== 阶段 2 串行执行引擎 =====
   const executeBatch = useCallback(
     async (indices: number[], baseResults: (BatchItemResult | null)[]) => {
-      const currentSnap = initSnapshotRef.current;
+      const currentSnap = snap;
       cancelRef.current = false;
       setCancelling(false);
       setPhase("running");
@@ -604,7 +604,7 @@ export function BatchDialog({
                 baseline: revisionFingerprint(asset),
               },
               trimmedDest,
-              false
+              manualDownload && overwrite && !collision
             );
             if (res.written.length > 0) downloadHadWritten = true;
             if (res.written.length === 0 && res.skipped.length > 0) {
@@ -782,6 +782,9 @@ export function BatchDialog({
       installProjectRoot,
       onDestDirUsed,
       onUploadCompleted,
+      snap,
+      manualDownload,
+      collision,
       overwrite,
       remoteItems,
       t,
@@ -896,8 +899,18 @@ export function BatchDialog({
     }] : []);
   }, [phase, results, snap.mode]);
 
-  const title =
-    snap.mode === "upload"
+  function switchManualDownload(enabled: boolean) {
+    // 两个操作使用独立确认，不能把安装覆盖授权带到下载目录。
+    setManualDownload(enabled);
+    setOverwrite(false);
+    setFormError(null);
+    setResults([]);
+    setPhase("confirm");
+  }
+
+  const title = manualDownload
+    ? t("dashboard.agentAssets.transfer.manualTitle")
+    : snap.mode === "upload"
       ? t("dashboard.agentAssets.batch.uploadTitle")
       : snap.mode === "download"
         ? t("dashboard.agentAssets.batch.downloadTitle")
@@ -992,6 +1005,11 @@ export function BatchDialog({
           )}
           {phase === "result" && (
             <>
+              {manualDownload && primaryItems.length > 0 && (
+                <button type="button" className="db-btn" onClick={() => switchManualDownload(false)}>
+                  {t("dashboard.agentAssets.transfer.backToInstall")}
+                </button>
+              )}
               {stats.retryableFailed > 0 && (
                 <button
                   type="button"
@@ -1057,7 +1075,7 @@ export function BatchDialog({
               >
                 <p className="mb-1 text-[11px]" style={dimText}>
                   {t("dashboard.agentAssets.batch.scopeLabel", {
-                    scope: scopeSummaryText,
+                    scope: manualDownload ? t("dashboard.agentAssets.transfer.manualScope") : scopeSummaryText,
                   })}
                 </p>
                 <div className="flex flex-wrap gap-x-4 gap-y-1">
@@ -1089,7 +1107,7 @@ export function BatchDialog({
                     })}
                   </p>
                 )}
-                {snap.mode === "download" && excludedCount > 0 && (
+                {snap.mode === "download" && !manualDownload && excludedCount > 0 && (
                   <p className="mt-1 text-[11px]" style={dimText}>
                     {t("dashboard.agentAssets.batch.excludedExport", {
                       n: excludedCount,
@@ -1106,9 +1124,18 @@ export function BatchDialog({
               </div>
 
               {manualRows.length > 0 && (
+                <button type="button" className="db-btn self-start"
+                  onClick={() => switchManualDownload(!manualDownload)}>
+                  {manualDownload ? t("dashboard.agentAssets.transfer.backToInstall")
+                    : t("dashboard.agentAssets.transfer.reviewManual", { n: manualRows.length })}
+                </button>
+              )}
+              {manualRows.length > 0 && (
                 <details className="text-[11px]">
                   <summary className="cursor-pointer text-amber-600">
-                    {t("dashboard.agentAssets.transfer.manualDownload", { n: manualRows.length })}
+                    {manualDownload
+                      ? t("dashboard.agentAssets.transfer.manualList", { n: manualRows.length })
+                      : t("dashboard.agentAssets.transfer.manualDownload", { n: manualRows.length })}
                   </summary>
                   <div className="mt-2 flex flex-col gap-1">
                     <DetailList rows={manualRows}
@@ -1158,9 +1185,7 @@ export function BatchDialog({
               )}
 
               {actionableCount === 0 ? (
-                <p className="db-empty">
-                  {t("dashboard.agentAssets.batch.noEligibleItems")}
-                </p>
+                manualRows.length ? null : <p className="db-empty">{t("dashboard.agentAssets.batch.noEligibleItems")}</p>
               ) : (
                 <>
                   {actionableCount > LARGE_BATCH_THRESHOLD && (
@@ -1221,6 +1246,7 @@ export function BatchDialog({
                             )}
                             onChange={(e) => {
                               setDestDir(e.target.value);
+                              setOverwrite(false);
                               setFormError(null);
                             }}
                           />
@@ -1230,6 +1256,7 @@ export function BatchDialog({
                             onClick={() =>
                               void pickDirectory((dir) => {
                                 setDestDir(dir);
+                                setOverwrite(false);
                                 setFormError(null);
                               })
                             }
@@ -1245,11 +1272,18 @@ export function BatchDialog({
                       </label>
                       <div className="space-y-1 text-[11px]" style={dimText}>
                         <p>{t("dashboard.agentAssets.transfer.downloadHint")}</p>
-                        <p>
-                          {t(
-                            "dashboard.agentAssets.batch.downloadSkipExistingHint"
-                          )}
-                        </p>
+                        {manualDownload && !collision && (
+                          <label className="flex items-center gap-2">
+                            <input type="checkbox" checked={overwrite}
+                              onChange={e => setOverwrite(e.target.checked)} />
+                            {t("dashboard.agentAssets.transfer.replaceFolder")}
+                          </label>
+                        )}
+                        {collision ? (
+                          <p className="text-amber-600">{t("dashboard.agentAssets.transfer.collision")}</p>
+                        ) : !overwrite && (
+                          <p>{t("dashboard.agentAssets.batch.downloadSkipExistingHint")}</p>
+                        )}
                       </div>
                     </>
                   )}

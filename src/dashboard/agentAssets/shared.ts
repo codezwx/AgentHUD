@@ -189,6 +189,33 @@ export function installableScopes(
     .map((c) => c.scope);
 }
 
+/** 安装预览只分流明确可导出、没有自动安装目标的资源，保留预览时版本和指纹。 */
+export function partitionInstallAssets(capabilities: CapabilityEntry[] | null, assets: RemoteAsset[]) {
+  const install: RemoteAsset[] = [];
+  const manual: RemoteAsset[] = [];
+  for (const asset of assets) {
+    if (installableScopes(capabilities, asset).length) {
+      install.push(asset);
+    } else if (capsForRemote(capabilities, asset).some(c => c.status === "verified" && c.native_exportable)) {
+      manual.push(asset);
+    }
+  }
+  return { install, manual };
+}
+
+/** 与导出目录的 slugify 规则对应。批内有同名目标时保持默认跳过，避免后写覆盖先写。 */
+export function hasExportCollision(assets: RemoteAsset[]) {
+  const seen = new Set<string>();
+  for (const asset of assets) {
+    const slug = asset.native_id.replace(/[^\p{Alphabetic}\p{N}_.-]+/gu, "-")
+      .replace(/^-+|-+$/g, "").replace(/^\.+|\.+$/g, "") || "asset";
+    const key = [asset.tool, asset.kind, slug].join("-").normalize().toLowerCase();
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
 /** 该工具未在本机实测（verified_versions 全空）：安装弹层展示知情提示。 */
 export function toolUnverified(
   capabilities: CapabilityEntry[] | null,
