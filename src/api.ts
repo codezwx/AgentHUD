@@ -1158,13 +1158,14 @@ export async function getSessionHudConfig(): Promise<SessionHudConfig> {
 
 /**
  * 保存并应用会话悬浮窗配置（改完即生效）：开关切换即时建/关窗并启停
- * 会话快照轮询；透明度/显示项/活跃档位变化经 zbar://session-hud-params
+ * 会话快照轮询；显示项/活跃档位变化经 zbar://session-hud-params
  * 热推悬浮窗（档位影响下一轮查询）。返回收敛后的最终配置。
  */
 export async function setSessionHudConfig(
-  config: SessionHudConfig
+  config: SessionHudConfig,
+  updateEnabled: boolean,
 ): Promise<SessionHudConfig> {
-  return invoke<SessionHudConfig>("set_session_hud_config", { config });
+  return invoke<SessionHudConfig>("set_session_hud_config", { config, updateEnabled });
 }
 
 /**

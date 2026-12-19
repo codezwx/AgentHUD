@@ -463,15 +463,10 @@ function handleFontSliderInput(): void {
   const v = parseFloat(fontSliderEl.value);
   if (!Number.isFinite(v)) return;
   fontSliderDirty = true;
+  cfg = { ...cfg, fontScale: v };
   applyFontScale(v);
   if (fontSaveTimer !== undefined) window.clearTimeout(fontSaveTimer);
-  fontSaveTimer = window.setTimeout(() => {
-    fontSaveTimer = undefined;
-    fontSliderDirty = false;
-    invoke("set_session_hud_font_scale", { scale: v }).catch(() => {
-      /* 落盘失败静默：本次缩放已生效，下次拖动再试 */
-    });
-  }, 300);
+  fontSaveTimer = window.setTimeout(saveFont, 300);
 }
 
 /** 透明度读数与滑块刻度回填（刻度 = 配置值百分比；滑块聚焦/拖动中不
@@ -496,13 +491,38 @@ function handleOpacitySliderInput(): void {
   applyOpacity();
   if (opacityValueEl) opacityValueEl.textContent = `${Math.round(pct)}%`;
   if (opacitySaveTimer !== undefined) window.clearTimeout(opacitySaveTimer);
-  opacitySaveTimer = window.setTimeout(() => {
-    opacitySaveTimer = undefined;
-    opacitySliderDirty = false;
-    invoke("set_session_hud_opacity", { opacity: pct / 100 }).catch(() => {
-      /* 落盘失败静默：本次调整已生效，下次拖动再试 */
-    });
-  }, 300);
+  opacitySaveTimer = window.setTimeout(saveOpacity, 300);
+}
+
+let sliderWrites = Promise.resolve();
+function saveFont() {
+  window.clearTimeout(fontSaveTimer);
+  fontSaveTimer = undefined;
+  const scale = cfg.fontScale;
+  sliderWrites = sliderWrites.then(async () => {
+    try {
+      await invoke("set_session_hud_font_scale", { scale });
+    } catch { /* 保留本地预览 */ }
+    if (fontSaveTimer === undefined && cfg.fontScale === scale) fontSliderDirty = false;
+  });
+}
+
+function saveOpacity() {
+  window.clearTimeout(opacitySaveTimer);
+  opacitySaveTimer = undefined;
+  const opacity = cfg.opacity;
+  sliderWrites = sliderWrites.then(async () => {
+    try {
+      await invoke("set_session_hud_opacity", { opacity });
+    } catch { /* 保留本地预览 */ }
+    if (opacitySaveTimer === undefined && cfg.opacity === opacity) opacitySliderDirty = false;
+  });
+}
+
+function flushSliders() {
+  if (fontSaveTimer !== undefined) saveFont();
+  if (opacitySaveTimer !== undefined) saveOpacity();
+  return sliderWrites;
 }
 
 function applyOpacity(): void {
@@ -754,7 +774,9 @@ function renderModels(visible: boolean): void {
   modelsEl.style.display = rows.length > 0 ? "flex" : "none";
 }
 
-/** 重建分组列表（textContent 写入外部字符串，无 innerHTML 注入面）。
+const renderedGroups = new Map<string, { key: string; node: HTMLDivElement }>();
+
+/** 增量更新分组列表（textContent 写入外部字符串，无 innerHTML 注入面）。
  *  每组一个 .hud-group 容器：组头（agent 名 + 今日 Σ）+ 会话行（复用
  *  三行制构建）+ 该组溢出折叠行（"还有 N 个会话"）。prevFields 的 key
  *  为 `${agent}:${sessionId}`——跨源 sessionId 可能撞名，必须带 agent
@@ -763,7 +785,20 @@ function renderRows(): void {
   if (!listEl) return;
   const groups = snapshot?.groups ?? [];
   const usedKeys = new Set<string>();
+  const nextGroups = new Set(groups.map((g) => g.agent));
+  for (const [agent, group] of renderedGroups) {
+    if (!nextGroups.has(agent)) {
+      group.node.remove();
+      renderedGroups.delete(agent);
+    }
+  }
   const containers = groups.map((g) => {
+    const key = JSON.stringify([msg === MESSAGES.en, cfg.showTokens, cfg.showModel, g]);
+    const old = renderedGroups.get(g.agent);
+    if (old?.key === key) {
+      for (const session of g.sessions) usedKeys.add(g.agent + ":" + session.sessionId);
+      return old.node;
+    }
     const groupEl = document.createElement("div");
     groupEl.className = "hud-group";
 
@@ -818,9 +853,14 @@ function renderRows(): void {
       more.textContent = msg.more(overflow);
       groupEl.append(more);
     }
+    old?.node.replaceWith(groupEl);
+    renderedGroups.set(g.agent, { key, node: groupEl });
     return groupEl;
   });
-  listEl.replaceChildren(...containers);
+  for (const [index, node] of containers.entries()) {
+    const current = listEl.children.item(index);
+    if (node !== current) listEl.insertBefore(node, current);
+  }
   // 清理已消失会话的 diff 状态（防 Map 随历史会话无限增长）
   if (prevFields.size > usedKeys.size) {
     for (const key of prevFields.keys()) {
@@ -971,10 +1011,51 @@ function buildSessionRow(
   return row;
 }
 
+let shellKey = "";
 function render(): void {
-  applyOpacity();
-  renderShell();
+  if (document.hidden) return;
+  const key = JSON.stringify([msg === MESSAGES.en, cfg.showTokens, snapshot?.totalActive,
+    snapshot?.groups.length, snapshot?.groups.some((g) => g.sessions.length > 0),
+    snapshot?.todayTotal, snapshot?.modelSpeeds]);
+  if (shellKey !== key) {
+    shellKey = key;
+    renderShell();
+  }
   renderRows();
+}
+
+function syncVisibility() {
+  if (document.hidden) {
+    void flushSliders();
+    snapshot = null;
+    shellKey = "";
+    renderedGroups.clear();
+    prevFields.clear();
+    listEl?.replaceChildren();
+    modelsEl?.replaceChildren();
+  } else {
+    render();
+  }
+  void invoke("session_hud_visibility", { visible: !document.hidden }).catch(() => {});
+}
+
+function syncParams(params: HudParams) {
+  const previous = cfg;
+  cfg = { ...params };
+  if (opacitySliderDirty) cfg.opacity = previous.opacity;
+  if (fontSliderDirty) cfg.fontScale = previous.fontScale;
+  if (cfg.fontScale !== previous.fontScale) applyFontScale(cfg.fontScale);
+  if (cfg.opacity !== previous.opacity) {
+    syncOpacityReadout();
+    applyOpacity();
+  }
+  if (previous.showModel !== cfg.showModel || previous.showTokens !== cfg.showTokens) render();
+}
+
+function initControls() {
+  applyOpacity();
+  applyFontScale(cfg.fontScale);
+  syncOpacityReadout();
 }
 
 const main = async () => {
@@ -1005,7 +1086,7 @@ const main = async () => {
     setSettingsOpen(!settingsOpen());
   });
   wireHeaderButton(closeBtnEl, () => {
-    invoke("close_session_hud").catch(() => {
+    void flushSliders().then(() => invoke("close_session_hud")).catch(() => {
       /* 窗口即将销毁：响应丢失属预期；异常时保持窗口不动 */
     });
   });
@@ -1033,53 +1114,26 @@ const main = async () => {
     if (e.key === "Escape") setSettingsOpen(false);
   });
 
-  // 初始配置（失败按默认渲染，防御式与 pet-main.ts 同风格）：fontScale
-  // 写入 CSS 变量并回填滑块刻度、透明度回填读数与刻度
-  try {
-    const full = await invoke<HudConfigFull>("get_session_hud_config");
-    cfg = {
-      opacity: full.opacity,
-      windowMinutes: full.windowMinutes,
-      showTokens: full.showTokens,
-      showModel: full.showModel,
-      fontScale: full.fontScale,
-    };
-  } catch {
-    /* 静默：保持默认参数 */
-  }
-  applyFontScale(cfg.fontScale);
-  syncOpacityReadout();
-  render();
-
-  // 数据流：轮询器推送的会话快照（内容变化才推，事件停流保持最后内容）
-  try {
-    await listen<HudSnapshot>("zbar://session-hud-usage", (e) => {
+  // 先订阅再读取，避免初始化期间遗漏推送或用旧配置覆盖热更新。
+  let pushed = false;
+  await Promise.allSettled([
+    listen<HudSnapshot>("zbar://session-hud-usage", (e) => {
+      if (document.hidden) return;
       snapshot = e.payload;
       render();
-    });
-  } catch {
-    /* 监听失败保持空态（与 pet 同款降级） */
-  }
-
-  // 参数流：设置卡变更 / 滑块落盘回推（透明度/显示项/字体缩放即时生效）。
-  // 拖动中（dirty）保留本地值不回填刻度——回推带回的是刚刚落盘的同一
-  // 值，正常不会有视觉变化，保留本地值只为防在途旧回推打断手感
+    }),
+    listen<HudParams>("zbar://session-hud-params", (e) => {
+      pushed = true;
+      syncParams(e.payload);
+    }),
+  ]);
+  document.addEventListener("visibilitychange", syncVisibility);
+  syncVisibility();
   try {
-    await listen<HudParams>("zbar://session-hud-params", (e) => {
-      const next: HudParams = { ...cfg, ...e.payload };
-      if (opacitySliderDirty) next.opacity = cfg.opacity;
-      cfg = next;
-      if (!fontSliderDirty || document.activeElement !== fontSliderEl) {
-        applyFontScale(cfg.fontScale);
-      }
-      if (!opacitySliderDirty || document.activeElement !== opacitySliderEl) {
-        syncOpacityReadout();
-      }
-      render(); // render → applyOpacity 应用 cfg.opacity
-    });
-  } catch {
-    /* 静默：参数保持初始值 */
-  }
+    const full = await invoke<HudConfigFull>("get_session_hud_config");
+    if (!pushed) syncParams(full);
+  } catch { /* 维持默认值 */ }
+  initControls();
 
   // 外观同步流：主面板语言（setLocale）/主题（applyTheme）切换后广播
   // zbar://appearance-changed（无 payload，接收方重读 localStorage 自行

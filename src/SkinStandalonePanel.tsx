@@ -13,6 +13,7 @@
  * 子页（ThemePanel）。
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   getPetConfig,
@@ -52,6 +53,9 @@ const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
  * PetSizeLevelPicker 分段控件（与字号档位同风格）；档位存 PetConfig
  * （pet.json），改完经 setPetConfig 即时生效。
  */
+
+// 快速切换页签时，新页面等上一页最后一次窗口操作结束。
+let hudWrites = Promise.resolve();
 
 export function SkinStandalonePanel() {
   const { t } = useI18n();
@@ -109,6 +113,7 @@ export function SkinStandalonePanel() {
   // applyHud 提交代数：仅最新一次提交的响应可写回状态，防止在途慢响
   // 应（先发出的提交后返回）覆盖用户已提交/拖动到的新值
   const hudApplySeq = useRef(0);
+  const hudCloseSeq = useRef(0);
 
   // 挂载：开启面板粘滞（拖宠物包进窗口导入时需切窗，失焦不自动隐藏）
   // + 订阅 Tauri 拖放事件；卸载恢复默认失焦隐藏并注销订阅（参照
@@ -147,14 +152,37 @@ export function SkinStandalonePanel() {
     return () => { active.current = false; };
   }, [readPet]);
 
-  // 会话悬浮窗配置加载（挂载即拉取；失败不阻塞页面其余功能，卡片停在
-  // 本地面板不渲染——该功能不依赖皮肤安装）
-  useEffect(() => {
-    getSessionHudConfig()
-      .then((c) => setHudCfg(c))
-      .catch((e) => setError(t("theme.hudLoadFail", { msg: String(e) })));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const [hudReadError, setHudReadError] = useState<string | null>(null);
+  const readHud = useCallback(async () => {
+    const seq = ++hudApplySeq.current;
+    const closeSeq = hudCloseSeq.current;
+    setHudReadError(null);
+    await hudWrites;
+    if (!active.current || seq !== hudApplySeq.current) return;
+    try {
+      const back = await getSessionHudConfig();
+      if (seq === hudApplySeq.current) {
+        setHudCfg(closeSeq === hudCloseSeq.current ? back : { ...back, enabled: false });
+      }
+    } catch (e) {
+      if (seq !== hudApplySeq.current) return;
+      setHudCfg(null);
+      setHudReadError(String(e));
+    }
   }, []);
+  useEffect(() => {
+    let disposed = false;
+    const stop = listen("zbar://session-hud-closed", () => {
+      if (disposed) return;
+      hudCloseSeq.current++;
+      setHudCfg((prev) => prev?.enabled ? { ...prev, enabled: false } : prev);
+    }).catch(() => undefined);
+    void stop.then(() => { if (!disposed) void readHud(); });
+    return () => {
+      disposed = true;
+      void stop.then((unlisten) => unlisten?.());
+    };
+  }, [readHud]);
 
   // 卸载清理：冲掉未触发的成功反馈清除 timer
   useEffect(() => {
@@ -229,24 +257,28 @@ export function SkinStandalonePanel() {
    * 命令，只改对应字段）。
    */
   const applyHud = async (next: SessionHudConfig) => {
+    if (!hudCfg) return;
+    const updateEnabled = hudCfg.enabled !== next.enabled;
+    if (!updateEnabled && hudCfg.windowMinutes === next.windowMinutes &&
+        hudCfg.showTokens === next.showTokens && hudCfg.showModel === next.showModel) return;
     setHudCfg(next);
-    // 记下提交代数：返回时仅当代数仍为最新才写回（快速连续提交场景下，
-    // 先发出的慢响应不得覆盖后发出的新值）
     const seq = ++hudApplySeq.current;
+    const closeSeq = hudCloseSeq.current;
+    const write = hudWrites.then(() => {
+      // 开关操作必须按顺序执行，显示设置仅写入最后一份。
+      if (!updateEnabled && seq !== hudApplySeq.current) return null;
+      return setSessionHudConfig(next, updateEnabled);
+    });
+    hudWrites = write.then(() => {}, () => {});
     try {
-      const back = await setSessionHudConfig(next);
-      if (seq !== hudApplySeq.current) return;
-      setHudCfg(back);
+      const back = await write;
+      if (back && seq === hudApplySeq.current) {
+        setHudCfg(closeSeq === hudCloseSeq.current ? back : { ...back, enabled: false });
+      }
     } catch (e) {
       if (seq !== hudApplySeq.current) return;
       setError(t("theme.hudApplyFail", { msg: String(e) }));
-      try {
-        const back = await getSessionHudConfig();
-        if (seq !== hudApplySeq.current) return;
-        setHudCfg(back);
-      } catch {
-        /* 回读失败保持当前态（下次切换再对齐） */
-      }
+      await readHud();
     }
   };
 
@@ -303,6 +335,12 @@ export function SkinStandalonePanel() {
             见 session-hud.html）。配置读取成功即渲染（不依赖皮肤安装）；
             改完经 set_session_hud_config 即时生效——开关即时建/关窗并
             启停轮询，其余经参数事件热推悬浮窗 */}
+        {hudReadError !== null && (
+          <AlertBanner>
+            {t("theme.hudLoadFail", { msg: hudReadError })}{" "}
+            <button className="db-btn" type="button" onClick={readHud}>{t("common.retry")}</button>
+          </AlertBanner>
+        )}
         {hudCfg && (
           <SettingsCard
             title={t("theme.hudTitle")}
@@ -358,6 +396,7 @@ export function SkinStandalonePanel() {
                     ).map(([minutes, key]) => (
                       <PillButton
                         key={key}
+                        disabled={!hudCfg.enabled}
                         active={hudCfg.windowMinutes === minutes}
                         onClick={() =>
                           void applyHud({ ...hudCfg, windowMinutes: minutes })
@@ -400,6 +439,7 @@ export function SkinStandalonePanel() {
                     </span>
                     <input
                       type="checkbox"
+                      disabled={!hudCfg.enabled}
                       checked={Boolean(hudCfg[field])}
                       onChange={(e) =>
                         void applyHud({

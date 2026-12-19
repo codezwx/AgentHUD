@@ -318,6 +318,24 @@ fn apply_partial_update(
     next.clamped()
 }
 
+// 不同窗口可能同时写入，锁只覆盖配置读改写，不跨窗口调用或等待主线程。
+static CONFIG_EDIT: Mutex<()> = Mutex::new(());
+
+fn merge_panel_config(
+    current: SessionHudConfig,
+    panel: &SessionHudConfig,
+    update_enabled: bool,
+) -> SessionHudConfig {
+    apply_partial_update(current, |cfg| {
+        if update_enabled {
+            cfg.enabled = panel.enabled;
+        }
+        cfg.window_minutes = panel.window_minutes;
+        cfg.show_model = panel.show_model;
+        cfg.show_tokens = panel.show_tokens;
+    })
+}
+
 /// 局部更新落盘的公共管道（字体缩放 / 透明度两个悬浮窗内滑块共用）：
 /// 读盘 → 更新单个字段并 clamp → 落盘 → 热推参数。不走
 /// set_session_hud_config 的建/关窗流程（滑块在悬浮窗内，用户拖动的瞬间
@@ -327,8 +345,12 @@ fn save_partial_update(
     app: &AppHandle,
     update: impl FnOnce(&mut SessionHudConfig),
 ) -> Result<SessionHudConfig, String> {
-    let cfg = apply_partial_update(load_session_hud_config(), update);
-    save_session_hud_config(&cfg)?;
+    let cfg = {
+        let _guard = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = apply_partial_update(load_session_hud_config(), update);
+        save_session_hud_config(&cfg)?;
+        cfg
+    };
     push_session_hud_params(app, &cfg);
     Ok(cfg)
 }
@@ -355,9 +377,7 @@ pub fn set_session_hud_opacity(opacity: f64, app: AppHandle) -> Result<SessionHu
 /// 前端不处理返回（Destroyed 挂点读到的开关已关，幂等不改写）。
 #[tauri::command]
 pub async fn close_session_hud(app: AppHandle) -> Result<SessionHudConfig, String> {
-    let mut cfg = load_session_hud_config().clamped();
-    cfg.enabled = false;
-    apply_session_hud_config(app, cfg).await
+    apply_session_hud_config(app, None, true).await
 }
 
 /// 用户拖拽热区调整尺寸：会话开始（悬浮窗热区 pointerdown 调用）。置位
@@ -505,9 +525,10 @@ fn read_window_logical_size(app: &AppHandle) -> Result<Option<(f64, f64)>, Strin
 #[tauri::command]
 pub async fn set_session_hud_config(
     config: SessionHudConfig,
+    update_enabled: Option<bool>,
     app: AppHandle,
 ) -> Result<SessionHudConfig, String> {
-    apply_session_hud_config(app, config).await
+    apply_session_hud_config(app, Some(config), update_enabled.unwrap_or(true)).await
 }
 
 /// apply 主体：见 set_session_hud_config 的 doc。
@@ -516,22 +537,26 @@ pub async fn set_session_hud_config(
 /// 防护（同步命令在 Windows 上占用主线程，建窗需要主线程事件循环处理
 /// 消息，直接调窗口 API 会自等待死锁，pet.rs 有事故记载）。配置先落盘再
 /// 动窗口：窗口操作失败配置不丢（下次启动 start_if_enabled 按 enabled
-/// 恢复）；关闭分支先停轮询再落盘，Destroyed 复位路径
+/// 恢复）；关闭分支落盘后停轮询，Destroyed 复位路径
 /// （handle_session_hud_window_destroyed）读到已关的开关不再改写，幂等。
 async fn apply_session_hud_config(
     app: AppHandle,
-    config: SessionHudConfig,
+    panel: Option<SessionHudConfig>,
+    update_enabled: bool,
 ) -> Result<SessionHudConfig, String> {
-    let next = config.clamped();
-
-    // 非开启态先停轮询（只是置位原子标志，线程安全；Destroyed 挂点
-    // 还会再停一次，幂等）
+    let next = {
+        let _guard = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+        let current = load_session_hud_config();
+        let next = match panel {
+            Some(config) => merge_panel_config(current, &config, update_enabled),
+            None => apply_partial_update(current, |cfg| cfg.enabled = false),
+        };
+        save_session_hud_config(&next)?;
+        next
+    };
     if !next.enabled {
         stop_feed();
     }
-
-    // 先落盘再动窗口（见函数 doc：失败可恢复 + Destroyed 幂等前提）
-    save_session_hud_config(&next)?;
 
     // 窗口创建/关闭投递主线程事件循环执行
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
@@ -962,10 +987,12 @@ fn default_bottom_right(mon: Option<&tauri::Monitor>, width: f64, height: f64) -
 fn ensure_session_hud_window(app: &AppHandle, cfg: &SessionHudConfig) -> Result<(), String> {
     if app.get_webview_window(SESSION_HUD_WINDOW_LABEL).is_some() {
         // 已存在：仅热推参数（尺寸维护见函数 doc）
-        push_session_hud_params(app, cfg);
+        // 主线程排队期间窗口滑块可能已保存新值。
+        push_session_hud_params(app, &load_session_hud_config().clamped());
         return Ok(());
     }
 
+    HUD_HIDDEN.store(false, Ordering::Release);
     // 建窗初始尺寸：用户拖拽过（height 已持久化）→ 按用户尺寸恢复；
     // 自适应模式 → 高度沿用最后已知高度（关后再开恢复原列表高度），
     // 无记录时空态最小高（首帧即"暂无活跃会话"，2 秒内数据到达后由
@@ -1127,7 +1154,7 @@ pub fn handle_session_hud_window_moved(win: &tauri::Window, pos: tauri::Physical
 /// 悬浮窗 Destroyed 事件挂点：冲刷最终位置与尺寸（无节流）+ 停轮询 +
 /// 开关复位（窗口没了 = 功能关闭，防面板显示与实况脱节；用户 alt+F4 等
 /// 旁路关闭后开关能如实回读为关）。
-pub fn handle_session_hud_window_destroyed(_app: &AppHandle) {
+pub fn handle_session_hud_window_destroyed(app: &AppHandle) {
     stop_feed();
     // 递增窗口代数：销毁后快速重开时旧 feed 线程可能被复用（sleep 窗口
     // 内未及感知 stop），代数变化令其清空变化检测缓存重发一帧，新页面
@@ -1153,8 +1180,14 @@ pub fn handle_session_hud_window_destroyed(_app: &AppHandle) {
     // 拖前快照随窗口销毁清理：须在上方冲刷落盘之后（persist 依赖它做
     // 高度轴判定），残留快照会污染下次建窗后首次拖拽的判定
     clear_resize_snapshot();
+    let _ = app.emit_to(
+        crate::main_window::MAIN_WINDOW_LABEL,
+        "zbar://session-hud-closed",
+        (),
+    );
     // 开关复位：仅开启态（旁路关闭如实反映）；set_session_hud_config
     // 的正常关闭流程已先落盘新开关，此处读到的已关不动（幂等）
+    let _guard = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = load_session_hud_config();
     if cfg.enabled {
         cfg.enabled = false;
@@ -1165,6 +1198,7 @@ pub fn handle_session_hud_window_destroyed(_app: &AppHandle) {
 /// 把位置合并进 session-hud.json（保留其它字段）。落盘失败静默（下次
 /// Moved 再试）。
 fn persist_hud_pos(pos: (f64, f64)) {
+    let _guard = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = load_session_hud_config();
     if cfg.pos == Some(pos) {
         return;
@@ -1261,6 +1295,7 @@ pub fn handle_session_hud_window_resized(win: &tauri::Window, size: tauri::Physi
 /// 静默（下次 Resized 再试）；成功后把当前实际尺寸记为程序侧目标
 ///（LAST_SIZE），避免同尺寸回声反复落盘。
 fn persist_hud_size(size: (f64, f64)) {
+    let _guard = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = load_session_hud_config();
     let (width, height) = merge_persist_axes(cfg.height, size, resize_snapshot());
     if cfg.width == width && cfg.height == height {
@@ -1311,6 +1346,20 @@ pub fn stop_feed() {
     FEED_STOP.store(true, Ordering::Relaxed);
 }
 
+static HUD_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// 页面订阅完成或恢复显示后重新发送首帧，避免初次推送早于监听器注册。
+#[tauri::command]
+pub fn session_hud_visibility(window: tauri::WebviewWindow, visible: bool) {
+    if window.label() != SESSION_HUD_WINDOW_LABEL {
+        return;
+    }
+    if visible {
+        bump_window_epoch();
+    }
+    HUD_HIDDEN.store(!visible, Ordering::Release);
+}
+
 fn feed_loop(app: AppHandle) {
     // 变化检测缓存（快照序列化字节）与最后同步的窗口逻辑尺寸
     let mut cache: Option<String> = None;
@@ -1333,9 +1382,19 @@ fn feed_loop(app: AppHandle) {
         if FEED_STOP.load(Ordering::Relaxed) {
             return;
         }
+        if HUD_HIDDEN.load(Ordering::Acquire) {
+            if last_snapshot.take().is_some() {
+                monitor = RolloutMonitor::default();
+                last_fallback.clear();
+                cache = None;
+            }
+            thread::sleep(Duration::from_millis(FEED_TICK_MS));
+            continue;
+        }
         let now_epoch = window_epoch();
         if now_epoch != epoch {
             epoch = now_epoch;
+            db_tick = false;
             cache = None; // 新窗口尚未收到任何数据，下一拍必重发
         }
         let now_size_epoch = size_epoch();
@@ -3816,6 +3875,21 @@ mod tests {
             show_model: false,
         };
 
+        let panel = SessionHudConfig {
+            enabled: false,
+            window_minutes: 5,
+            show_tokens: true,
+            show_model: true,
+            ..Default::default()
+        };
+        let merged = merge_panel_config(base.clone(), &panel, false);
+        assert!(merged.enabled && merged.show_tokens && merged.show_model);
+        assert_eq!(merged.window_minutes, 5);
+        assert_eq!(merged.pos, base.pos);
+        assert_eq!((merged.width, merged.height), (base.width, base.height));
+        assert_eq!((merged.font_scale, merged.opacity), (base.font_scale, base.opacity));
+        assert!(!merge_panel_config(base.clone(), &panel, true).enabled);
+
         // 字体缩放：只动 font_scale，其余字段逐字段保留
         let font = apply_partial_update(base.clone(), |cfg| cfg.font_scale = 1.05);
         assert_eq!(font.font_scale, 1.05);
@@ -4131,8 +4205,12 @@ mod tests {
         assert!(user_size_active(false, 20_000, 10_000));
     }
 
+    // 以下时序用例共用最后调整时间和待核校标志，不能互相复位。
+    static RESIZE_TIMING_TEST: Mutex<()> = Mutex::new(());
+
     #[test]
     fn 用户活动宽限期_锚点刷新驱动poll持续让路() {
+        let _guard = RESIZE_TIMING_TEST.lock().unwrap_or_else(|e| e.into_inner());
         // 复现根因 A 时序并锁定拦截链路：N 向原生 startResizeDragging 的
         // promise 提前 settle（Windows 竞态）→ end 提前清标志 → 用户继续
         // 拖。期间每帧 Resized 经挂点刷新锚点（此处直接驱动
@@ -4188,6 +4266,7 @@ mod tests {
 
     #[test]
     fn 宽限期待核校标志_置位与消费生命周期() {
+        let _guard = RESIZE_TIMING_TEST.lock().unwrap_or_else(|e| e.into_inner());
         // 挂点置位（record_user_size 判定为用户尺寸时与 mark_user_resized
         // 同处）→ poll_db 到期核校消费（无论是否落盘、无论读取成败都必须
         // 消费——否则空闲期每拍重复核校）；置位可重复（拖拽每帧都置，幂等）
@@ -4204,6 +4283,7 @@ mod tests {
 
     #[test]
     fn 宽限期到期核校_终值丢失形态的触发时序() {
+        let _guard = RESIZE_TIMING_TEST.lock().unwrap_or_else(|e| e.into_inner());
         // 复现修复目标的完整时序（根因兜底链路）：promise 提前 settle →
         // resize_end 提前执行（清标志/快照 + persist 当时值）→ 用户继续拖
         // 的最后一段距上次节流 persist < 1 秒、松手后没有第二次 end → 终值

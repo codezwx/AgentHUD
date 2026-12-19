@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 let accountFixture = null;
 let themeFixture = null;
 let petFixture = null;
+let sessionFixture = null;
 const dashboard = TEST_SURFACE === "dashboard";
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const ranges = [];
@@ -109,6 +110,7 @@ let proxyReads = 0, shortcutReads = 0;
 const fxWrites = [];
 mockWindows(dashboard ? "main-window" : "panel");
 mockIPC(async (cmd, args) => {
+  if (sessionFixture && cmd.includes("session_hud")) return sessionFixture(cmd, args);
   if (petFixture && (cmd.includes("pet") || cmd === "get_session_hud_config")) return petFixture(cmd, args);
   if (themeFixture && (cmd.includes("agent_theme") || cmd.includes("agent_wallpaper"))) {
     return themeFixture(cmd, args);
@@ -333,6 +335,115 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("plugin:window|") || cmd.startsWith("set_")) return false;
   throw Error("No fixture for " + cmd);
 }, { shouldMockEvents: true });
+
+async function checkSessionSettings() {
+  const { SkinStandalonePanel } = await import("../src/SkinStandalonePanel");
+  const { I18nProvider } = await import("../src/i18n");
+  const { createElement: h } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  let reads = 0, writing = false, overlap = false;
+  const writes = [];
+  sessionFixture = async (cmd, args) => {
+    if (cmd === "get_session_hud_config") {
+      if (++reads === 1) throw Error("session read failed");
+      return { enabled: true, windowMinutes: 10, showTokens: true, showModel: true };
+    }
+    if (cmd === "set_session_hud_config") {
+      if (writing) overlap = true;
+      writing = true;
+      writes.push(args);
+      await pause(120);
+      writing = false;
+      return args.config;
+    }
+    throw Error(cmd);
+  };
+  try {
+    root.render(h(I18nProvider, null, h(SkinStandalonePanel)));
+    await pause(180);
+    host.querySelector(".db-btn").click();
+    await pause(180);
+    const levels = host.querySelectorAll(".p-pill");
+    levels[1].click();
+    levels[0].click();
+    await pause(30);
+    levels[1].click();
+    levels[2].click();
+    await pause(300);
+    assert(!overlap && writes.map(w => w.config.windowMinutes).join() === "5,30" &&
+      writes.every(w => w.updateEnabled === false), "Session settings overlapped or toggled the window");
+    host.querySelectorAll("input")[1].click();
+    await pause(30);
+    await emit("zbar://session-hud-closed");
+    await pause(160);
+    assert(!host.querySelector("input").checked && levels[0].disabled, "Stale save undid HUD close");
+  } finally {
+    root.unmount();
+    host.remove();
+    sessionFixture = null;
+  }
+}
+
+async function checkSessionHud() {
+  const host = document.body.appendChild(document.createElement("div"));
+  host.id = "hud-root";
+  for (const name of ["list", "empty", "today", "models", "count", "font-slider", "opacity-slider", "close-btn"]) {
+    const el = document.createElement(name.includes("slider") ? "input" : "div");
+    el.id = "hud-" + name;
+    host.append(el);
+  }
+  const calls = [];
+  const config = { opacity: 0.8, fontScale: 1, showTokens: true, showModel: true, windowMinutes: 10 };
+  sessionFixture = async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "get_session_hud_config") return config;
+  };
+  visible = true;
+  await import("../src/session-hud-main");
+  await pause(100);
+  const today = { total: 3, in: 1, out: 2, cacheRead: 0, reqCount: 1 };
+  const groups = ["codex", "claude"].map(agent => ({
+    agent, today, totalActive: 1, sessions: [{
+      sessionId: "same", project: agent, short: "123", inTokens: 1, outTokens: 2,
+      total: 3, cacheRead: 0, reqCount: 1, speed: null, ttftMs: null,
+    }],
+  }));
+  const push = () => emit("zbar://session-hud-usage", { groups, totalActive: 2, todayTotal: today, modelSpeeds: [] });
+  await push();
+  const list = host.querySelector("#hud-list");
+  const [first, second] = list.children;
+  assert(first && second, "Missing session HUD rows");
+  await push();
+  await emit("zbar://session-hud-params", { ...config, opacity: 0.6 });
+  assert(first === list.firstChild && second === list.lastChild && host.style.opacity === "0.6", "HUD rebuilt unchanged rows");
+  groups[1].sessions[0].total++;
+  await push();
+  assert(first === list.firstChild && second !== list.lastChild, "HUD rebuilt unrelated group");
+  const font = host.querySelector("#hud-font-slider");
+  font.value = "1.2";
+  font.dispatchEvent(new Event("input"));
+  await emit("zbar://session-hud-params", config);
+  assert(host.style.getPropertyValue("--hud-scale") === "1.2", "HUD stale push replaced local slider");
+  visible = false;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await push();
+  assert(!list.childElementCount, "Hidden HUD retained rows");
+  visible = true;
+  document.dispatchEvent(new Event("visibilitychange"));
+  await push();
+  assert(list.childElementCount === 2, "HUD resume did not restore rows");
+  const opacity = host.querySelector("#hud-opacity-slider");
+  opacity.value = "75";
+  opacity.dispatchEvent(new Event("input"));
+  host.querySelector("#hud-close-btn").click();
+  await pause(100);
+  assert(calls.filter(([cmd]) => cmd === "session_hud_visibility").map(([,args]) => args.visible).join() === "true,false,true", "HUD visibility mismatch");
+  assert(calls.slice(-2).map(([cmd]) => cmd).join() === "set_session_hud_opacity,close_session_hud", "Pending slider write lost on close");
+  host.remove();
+  sessionFixture = null;
+}
 
 async function checkPetPanel() {
   const { SkinStandalonePanel } = await import("../src/SkinStandalonePanel");
@@ -3854,6 +3965,7 @@ async function run() {
     await checkWallpaperPreviews();
     await checkThemePanel();
     await checkPetPanel();
+    await checkSessionSettings();
   }
   if (dashboard) await import("../src/dashboard-main");
   else await import("../src/main");
@@ -3934,6 +4046,7 @@ async function run() {
   }
   await checkCopilotLogin(shell);
   if (!dashboard) await checkPanelIdleRelease(shell);
+  else await checkSessionHud();
 }
 const report = document.querySelector("#report");
 run().then(

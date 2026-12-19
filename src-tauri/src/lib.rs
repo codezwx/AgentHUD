@@ -4251,6 +4251,7 @@ pub fn run() {
             speed_hud::speed_character_atlas,
             speed_hud::speed_local_image_data,
             speed_hud::get_speed_hud_snapshot,
+            session_hud::session_hud_visibility,
             session_hud::get_session_hud_config,
             session_hud::set_session_hud_config,
             // 悬浮窗设置面板滑块专用轻量命令（只改一个字段 + 落盘 + 热推）
