@@ -297,9 +297,11 @@ def sync():
         agent_quota_snapshots = []
     if callable(getattr(db, "insert_sync_batch", None)):
         try:
-            accepted, accepted_snaps, accepted_agent_quota_snapshots = db.insert_sync_batch(
-                device_id, records, snapshots, agent_quota_snapshots, now
-            )
+            write = getattr(db, "insert_registered_sync_batch", db.insert_sync_batch)
+            counts = write(device_id, records, snapshots, agent_quota_snapshots, now)
+            if counts is None:
+                return jsonify(error="device_token 无效"), 401
+            accepted, accepted_snaps, accepted_agent_quota_snapshots = counts
         except (OverflowError, ValueError, TypeError):
             return jsonify(error="同步字段类型或数值范围错误"), 400
     else:
@@ -1012,11 +1014,16 @@ def revoke():
 def merge():
     """合并设备：把来源设备数据并入目标设备，再删除来源。master token 鉴权。"""
     data = request.get_json(force=True)
+    if not isinstance(data, dict):
+        return jsonify(error="设备合并参数必须是对象"), 400
     err = require_master_token(data)
     if err:
         return err
-    source = (data.get("source_device_id") or "").strip()
-    target = (data.get("target_device_id") or "").strip()
+    source = data.get("source_device_id")
+    target = data.get("target_device_id")
+    if not isinstance(source, str) or not isinstance(target, str):
+        return jsonify({"error": "设备 ID 必须是字符串"}), 400
+    source, target = source.strip(), target.strip()
     if not source or not target:
         return jsonify({"error": "source_device_id / target_device_id 缺失"}), 400
     try:

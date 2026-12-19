@@ -1432,7 +1432,13 @@ def _write_agent_rows(conn, rows):
     return accepted
 
 
-def insert_sync_batch(device_id, records, snapshots, agent_snapshots, uploaded_at):
+def insert_registered_sync_batch(device_id, records, snapshots, agent_snapshots, uploaded_at):
+    return insert_sync_batch(device_id, records, snapshots, agent_snapshots, uploaded_at,
+                             require_registered=True)
+
+
+def insert_sync_batch(device_id, records, snapshots, agent_snapshots, uploaded_at, *,
+                      require_registered=False):
     """锁外清洗，按上传顺序执行修订，一次提交三类数据及各自的实际写入数。"""
     usage = _usage_rows(device_id, records, uploaded_at)
     quota = _quota_rows(device_id, snapshots)
@@ -1442,6 +1448,12 @@ def insert_sync_batch(device_id, records, snapshots, agent_snapshots, uploaded_a
     conn = get_conn()
     try:
         with _db_lock, conn:
+            if require_registered:
+                # 请求鉴权后可能等待合并或注销完成。在同一写事务内重查，
+                # 防止向已经消失的来源设备写入孤立记录。
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM devices WHERE device_id = ?", (device_id,)).fetchone() is None:
+                    return None
             accepted = conn.executemany(_USAGE_INSERT, usage).rowcount if usage else 0
             snaps = conn.executemany(_QUOTA_INSERT, quota).rowcount if quota else 0
             windows = _write_agent_rows(conn, agent)
@@ -1998,171 +2010,98 @@ def revoke_device(device_id):
             conn.close()
 
 
+def _merge_usage(conn, source_id, target_id):
+    # 保留目标端后续真实上传的编号空间。用临时表冻结旧顺序，避免在更新
+    # 主键时遍历正在变化的索引，也无需把全部历史主键加载到 Python。
+    conn.execute("CREATE TEMP TABLE merge_ids(seq INTEGER PRIMARY KEY, rid INTEGER UNIQUE)")
+    count = conn.execute(
+        "INSERT INTO merge_ids(rid) SELECT rowid FROM usage_records "
+        "WHERE device_id = ? ORDER BY local_rowid, source", (source_id,)
+    ).rowcount
+    if not count:
+        return 0
+    highest = conn.execute(
+        "SELECT COALESCE(MAX(local_rowid), 0) FROM usage_records WHERE device_id = ?",
+        (target_id,),
+    ).fetchone()[0]
+    base = max(0, highest) + 2_000_000_000
+    if base + count > (1 << 63) - 1:
+        raise ValueError("目标设备的历史记录编号空间不足")
+    return conn.execute(
+        """
+        UPDATE usage_records
+        SET device_id = ?,
+            local_rowid = ? + (SELECT seq FROM merge_ids WHERE rid = usage_records.rowid)
+        WHERE device_id = ?
+        """,
+        (target_id, base, source_id),
+    ).rowcount
+
+
+def _merge_agent_windows(conn, source_id, target_id):
+    # 先整体移动无冲突窗口，剩下的源行必有同来源、时间、标签和窗口的目标行。
+    conn.execute(
+        "UPDATE OR IGNORE agent_quota_snapshots SET device_id = ? WHERE device_id = ?",
+        (target_id, source_id),
+    )
+    # 每批读完再写，兼容没有 UPSERT 的旧版 SQLite。窗口取较高用量，
+    # 余额和错误提示独立补空，不能因哨兵行双方用量均为零而丢弃。
+    while True:
+        rows = conn.execute(
+            """
+            SELECT rowid, plan_type, used_pct, reset_at, plan_name, balance_json,
+                   message, source, ts, label, window_key
+            FROM agent_quota_snapshots WHERE device_id = ? LIMIT 512
+            """,
+            (source_id,),
+        ).fetchall()
+        if not rows:
+            break
+        conn.executemany(
+            """
+            UPDATE agent_quota_snapshots
+            SET plan_type = CASE WHEN used_pct < :used_pct THEN :plan_type ELSE plan_type END,
+                used_pct = MAX(used_pct, :used_pct),
+                reset_at = CASE WHEN used_pct < :used_pct THEN :reset_at ELSE reset_at END,
+                plan_name = COALESCE(plan_name, :plan_name),
+                balance_json = COALESCE(balance_json, :balance_json),
+                message = COALESCE(message, :message)
+            WHERE device_id = :target AND source = :source AND ts = :ts
+              AND label = :label AND window_key = :window_key
+            """,
+            (dict(row, target=target_id) for row in rows),
+        )
+        conn.executemany(
+            "DELETE FROM agent_quota_snapshots WHERE rowid = ?",
+            ((row[0],) for row in rows),
+        )
+
+
 def merge_devices(source_id, target_id):
-    """把 source 设备的全部数据合并到 target，然后删除 source。
-
-    用量明细的主键是 (device_id, source, local_rowid)，而 local_rowid 来自
-    各机本地的库 rowid（zcode 与 codex 两个来源各自从 1 开始递增）。直接改
-    device_id 会撞主键；但若简单地接在 target 现有最大值之后（base+1..base+N）
-    也不行——target 客户端的增量上传游标仍是 base，它接下来会用 rowid =
-    base+1, base+2, ... 上传自己的真实记录，而服务端用 INSERT OR IGNORE
-    去重，这些真实记录会被合并进来的历史记录占用而**静默丢弃、且因游标推进
-    而永久丢失**。
-
-    因此这里把合并记录放到一个 target 客户端在可预见未来都不可能触达的远端
-    区段（当前最大值 + MERGE_ROWID_OFFSET）。重编号遍历 (source, local_rowid)
-    组合按序分配编号——所有来源混在同一个编号序列里即可保证唯一，无需按来源
-    分段。sqlite rowid 上限是 2^63，偏移量取 20 亿（即便每秒一条用量也要
-    ~63 年才会长到），个人监控工具绝无可能撞上。额度快照主键是
-    (device_id, ts)，先丢弃来源中与 target 同 ts 的条目再迁移。Agent 额度
-    快照按完整主键 INSERT OR IGNORE 合并，冲突时保留 target 已有值。整个
-    操作在一个事务内完成。
-
-    返回 (records_moved, snapshots_moved)。source/target 不存在时抛 ValueError。
-    """
-    # 远超任何真实客户端 rowid 上限，避免与 target 后续真实上传撞主键
-    MERGE_ROWID_OFFSET = 2_000_000_000
-
+    """原子合并历史后删除来源设备，返回迁移的明细和普通快照数。"""
     if source_id == target_id:
         raise ValueError("来源设备与目标设备不能相同")
 
     with _db_lock:
         conn = get_conn()
         try:
+            conn.execute("BEGIN IMMEDIATE")
             exists = conn.execute(
-                "SELECT COUNT(*) AS c FROM devices WHERE device_id IN (?, ?)",
+                "SELECT COUNT(*) FROM devices WHERE device_id IN (?, ?)",
                 (source_id, target_id),
-            ).fetchone()["c"]
-            if exists < 2:
+            ).fetchone()[0]
+            if exists != 2:
                 raise ValueError("来源或目标设备不存在")
 
-            # 1) 用量明细：重编号到 target 客户端不可达的远端区段，再迁移。
-            #    遍历 (source, local_rowid) 组合，混合编号保证跨来源唯一
-            max_row = conn.execute(
-                "SELECT COALESCE(MAX(local_rowid), 0) AS m "
-                "FROM usage_records WHERE device_id = ?",
-                (target_id,),
-            ).fetchone()["m"]
-            start = max_row + MERGE_ROWID_OFFSET
-            src_rows = conn.execute(
-                "SELECT source, local_rowid FROM usage_records WHERE device_id = ? "
-                "ORDER BY local_rowid, source",
-                (source_id,),
-            ).fetchall()
-            for i, r in enumerate(src_rows, start=1):
-                conn.execute(
-                    "UPDATE usage_records SET device_id = ?, local_rowid = ? "
-                    "WHERE device_id = ? AND source = ? AND local_rowid = ?",
-                    (target_id, start + i, source_id, r["source"], r["local_rowid"]),
-                )
-            records_moved = len(src_rows)
-
-            # 2) 额度快照：丢弃与 target 同 ts 的来源条目，再迁移
-            conn.execute(
-                "DELETE FROM quota_snapshots WHERE device_id = ? "
-                "AND ts IN (SELECT ts FROM quota_snapshots WHERE device_id = ?)",
-                (source_id, target_id),
-            )
-            snap = conn.execute(
-                "UPDATE quota_snapshots SET device_id = ? WHERE device_id = ?",
+            records_moved = _merge_usage(conn, source_id, target_id)
+            # 同毫秒的不同账号必须共存，仅同 ts + account 时保留目标快照。
+            snapshots_moved = conn.execute(
+                "UPDATE OR IGNORE quota_snapshots SET device_id = ? WHERE device_id = ?",
                 (target_id, source_id),
-            )
-            snapshots_moved = snap.rowcount
-
-            # 3) Agent 额度快照：按完整窗口主键（含 proto 7 的 label 维度）
-            # 迁移，冲突时保留较高用量。不使用 INSERT ... SELECT ... ON CONFLICT，
-            # 兼容旧版 SQLite。
-            agent_rows = conn.execute(
-                """
-                SELECT source, ts, label, plan_type, plan_name, window_key,
-                       used_pct, reset_at, balance_json, message
-                FROM agent_quota_snapshots
-                WHERE device_id = ?
-                """,
-                (source_id,),
-            ).fetchall()
-            for row in agent_rows:
-                values = (
-                    target_id,
-                    row["source"],
-                    row["ts"],
-                    row["label"],
-                    row["plan_type"],
-                    row["plan_name"],
-                    row["window_key"],
-                    row["used_pct"],
-                    row["reset_at"],
-                    row["balance_json"],
-                    row["message"],
-                )
-                inserted = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO agent_quota_snapshots
-                        (device_id, source, ts, label, plan_type, plan_name,
-                         window_key, used_pct, reset_at, balance_json, message)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    values,
-                ).rowcount
-                if not inserted:
-                    # 冲突时分两步走，各自守自己的语义：
-                    # a) 窗口值修订：较高用量者胜（used_pct < ? 门控——
-                    #    哨兵行双方 used_pct 都是 0，此分支对哨兵行天然不生效，
-                    #    窗口行行为与旧版完全一致）；
-                    conn.execute(
-                        """
-                        UPDATE agent_quota_snapshots
-                        SET plan_type = ?, used_pct = ?, reset_at = ?
-                        WHERE device_id = ? AND source = ? AND ts = ?
-                          AND label = ? AND window_key = ? AND used_pct < ?
-                        """,
-                        (
-                            values[4],
-                            values[7],
-                            values[8],
-                            values[0],
-                            values[1],
-                            values[2],
-                            values[3],
-                            values[6],
-                            values[7],
-                        ),
-                    )
-                    # b) proto 7 扩展载荷回填：仅来源行携带且目标行为空时覆盖
-                    #    （COALESCE 判空，不带 used_pct 门控——余额型 / 错误态
-                    #    哨兵行的 used_pct 恒为 0，若沿用 used_pct < ? 条件将
-                    #    永假，余额与错误原因在设备合并时会被静默丢掉）。
-                    if values[5] or values[9] or values[10]:
-                        conn.execute(
-                            """
-                            UPDATE agent_quota_snapshots
-                            SET plan_name = COALESCE(plan_name, ?),
-                                balance_json = COALESCE(balance_json, ?),
-                                message = COALESCE(message, ?)
-                            WHERE device_id = ? AND source = ? AND ts = ?
-                              AND label = ? AND window_key = ?
-                            """,
-                            (
-                                values[5],
-                                values[9],
-                                values[10],
-                                values[0],
-                                values[1],
-                                values[2],
-                                values[3],
-                                values[6],
-                            ),
-                        )
-            conn.execute(
-                "DELETE FROM agent_quota_snapshots WHERE device_id = ?",
-                (source_id,),
-            )
-
-            # 4) 删除来源设备记录
-            conn.execute(
-                "DELETE FROM devices WHERE device_id = ?", (source_id,)
-            )
-
+            ).rowcount
+            conn.execute("DELETE FROM quota_snapshots WHERE device_id = ?", (source_id,))
+            _merge_agent_windows(conn, source_id, target_id)
+            conn.execute("DELETE FROM devices WHERE device_id = ?", (source_id,))
             conn.commit()
             return records_moved, snapshots_moved
         finally:
