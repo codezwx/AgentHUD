@@ -448,7 +448,33 @@ function pathSearchText(value: string) {
 }
 
 export type TransferResult = DiskExportResult | InstallResult;
-export type TransferSource = { resource: string; result: TransferResult };
+export type TransferSource = { resource: string; result: TransferResult; tool: string };
+
+export function transferWarnings(result: TransferResult) {
+  return result.warnings.filter(warning => warning !== result.tool_instructions);
+}
+
+/** 只收集实际写入成功的资源。同一工具内合并相同说明，保留每个资源的对应关系。 */
+export function groupToolInstructions(sources: TransferSource[]) {
+  const groups = new Map<string, Map<string, string[]>>();
+  for (const { tool, resource, result } of sources) {
+    const steps = result.tool_instructions;
+    const paths = "written" in result ? result.written : result.installed_paths;
+    if (!steps?.trim() || !paths.length) continue;
+    const byText = groups.get(tool) ?? new Map<string, string[]>();
+    groups.set(tool, byText);
+    const names = byText.get(steps) ?? [];
+    names.push(resource);
+    byText.set(steps, names);
+  }
+  return Array.from(groups, ([tool, byText]) => ({
+    tool,
+    instructions: Array.from(byText, ([steps, names]) => ({
+      steps,
+      rows: names.map((name, index) => ({ index, search: name, category: tool })),
+    })),
+  }));
+}
 
 export function transferPathRows(sources: TransferSource[]) {
   const counts = { written: 0, skipped: 0, backup: 0 };

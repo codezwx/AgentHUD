@@ -37,6 +37,9 @@ pub struct SkipItem {
 /// `agent_assets_export_to_disk` 的返回。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskExportResult {
+    /// 成功写出后需手动完成的步骤，旧客户端仍可从 warnings 读取。
+    #[serde(default)]
+    pub tool_instructions: Option<String>,
     /// 已写出的文件绝对路径。
     pub written: Vec<String>,
     #[serde(default)]
@@ -836,36 +839,17 @@ pub(super) fn export_verified(
         common::slugify(&m.native_id)
     );
     let target = dest_dir.join(&dir_name);
-    let mut warnings = Vec::new();
-    if m.native_format == "dsh-preset" {
-        warnings.push("仅导出了选中的 Agent Preset。请检查插件依赖后按 DeepSeek Harness 的 profile 或 bundle 流程注册。".into());
-    } else if m.tool == MINIMAX && m.kind == AssetKind::Agent {
-        warnings.push("仅导出 agent.md。请在 MiniMax Code 内创建或配置对应的自定义 Agent。".into());
-    } else if m.native_format == "minimax-agent-skill" {
-        warnings.push("Agent 专属 Skill 请放回所属 Agent 的 skills 目录。".into());
-    }
-    if m.native_format == JSONC_INLINE {
-        warnings.push(
-            "内联配置片段已按单条提取导出，请手动合并回 OpenCode 配置（首期不改写整份配置）"
-                .to_string(),
-        );
-    }
-    if m.native_format == YAML_LEGACY {
-        warnings.push(
-            "旧 kimi-cli YAML 已原样导出，需按旧版 --agent-file 显式加载（安装待验证）".to_string(),
-        );
-    }
-
     let exists = std::fs::symlink_metadata(&target).is_ok();
     if exists && !overwrite {
         return Ok(DiskExportResult {
+            tool_instructions: None,
             written: Vec::new(),
             skipped: vec![SkipItem {
                 path: target.to_string_lossy().into_owned(),
                 reason: "目标目录已存在（overwrite=false，默认跳过）".to_string(),
             }],
             backup_dir: None,
-            warnings,
+            warnings: Vec::new(),
         });
     }
 
@@ -916,7 +900,17 @@ pub(super) fn export_verified(
         )));
     }
 
+    let tool_instructions = match m.native_format.as_str() {
+        "dsh-preset" => Some("仅导出了选中的 Agent Preset。请检查插件依赖后按 DeepSeek Harness 的 profile 或 bundle 流程注册。"),
+        "minimax-agent-skill" => Some("Agent 专属 Skill 请放回所属 Agent 的 skills 目录。"),
+        JSONC_INLINE => Some("内联配置片段已按单条提取导出，请手动合并回 OpenCode 配置（首期不改写整份配置）"),
+        YAML_LEGACY => Some("旧 kimi-cli YAML 已原样导出，需按旧版 --agent-file 显式加载（安装待验证）"),
+        _ if m.tool == MINIMAX && m.kind == AssetKind::Agent => Some("仅导出 agent.md。请在 MiniMax Code 内创建或配置对应的自定义 Agent。"),
+        _ => None,
+    }.map(str::to_owned);
+    let warnings = tool_instructions.iter().cloned().collect();
     Ok(DiskExportResult {
+        tool_instructions,
         written: parsed
             .files
             .iter()
@@ -1450,6 +1444,10 @@ mod tests {
         let result = export_bundle(&envelope, &dest, false).unwrap();
         assert_eq!(result.written.len(), 1);
         assert!(result.warnings.iter().any(|w| w.contains("手动合并")));
+        assert_eq!(result.tool_instructions.as_ref(), result.warnings.first());
+        let skipped = export_bundle(&envelope, &dest, false).unwrap();
+        assert!(skipped.tool_instructions.is_none());
+        assert!(skipped.warnings.is_empty());
         let content =
             std::fs::read_to_string(dest.join("opencode-agent-reviewer/reviewer.jsonc")).unwrap();
         assert!(content.contains("\"agents\""));

@@ -29,7 +29,7 @@ import type {
   DiscoveredAsset,
   RemoteAsset,
 } from "../../api";
-import { AssetNotices, DetailList, Modal, TransferPaths } from "./Modal";
+import { AssetNotices, DetailList, Modal, ToolInstructions, TransferPaths } from "./Modal";
 import {
   actionErrorText,
   dimText,
@@ -43,6 +43,7 @@ import {
   orderedBatchResults,
   type UploadPrepItem,
   type TransferResult,
+  transferWarnings,
   inputClass,
   installableScopes,
   installBlockedByFormat,
@@ -198,6 +199,7 @@ export function BatchDialog({
   // 阶段 1 准备好的候选数据
   const [uploadItems, setUploadItems] = useState<UploadPrepItem[]>([]);
   const [remoteItems, setRemoteItems] = useState<RemoteAsset[]>([]);
+  const [manualAssets, setManualAssets] = useState<RemoteAsset[]>([]);
   const [excludedCount, setExcludedCount] = useState(0);
 
   // 阶段 1 确认表单状态
@@ -278,6 +280,10 @@ export function BatchDialog({
         setRemoteItems(filtered);
         setExcludedCount(collected.length - filtered.length);
         if (currentSnap.mode === "install") {
+          const included = new Set(filtered);
+          setManualAssets(collected.filter(asset =>
+            !included.has(asset) && isRemoteExportable(currentSnap.capabilities, asset)
+          ));
           const scopes = SCOPE_ORDER.filter((s) =>
             filtered.some((a) =>
               installableScopes(currentSnap.capabilities, a).includes(s)
@@ -611,7 +617,7 @@ export function BatchDialog({
                 detail: t("dashboard.agentAssets.batch.downloadSkippedExisting", {
                   n: res.skipped.length,
                 }),
-                warnings: res.warnings,
+                warnings: transferWarnings(res),
                 transfer: res,
                 retryable: false,
               });
@@ -634,7 +640,7 @@ export function BatchDialog({
                     : t("dashboard.agentAssets.batch.downloadWritten", {
                         n: res.written.length,
                       }),
-                warnings: res.warnings,
+                warnings: transferWarnings(res),
                 transfer: res,
                 retryable: false,
               });
@@ -712,7 +718,7 @@ export function BatchDialog({
                       n: res.skipped.length,
                     }
                   ),
-                  warnings: res.warnings,
+                  warnings: transferWarnings(res),
                   transfer: res,
                   retryable: false,
                 });
@@ -735,7 +741,7 @@ export function BatchDialog({
                       : t("dashboard.agentAssets.batch.installWritten", {
                           n: res.installed_paths.length,
                         }),
-                  warnings: res.warnings,
+                  warnings: transferWarnings(res),
                   transfer: res,
                   retryable: false,
                 });
@@ -877,11 +883,16 @@ export function BatchDialog({
     }));
   }, [phase, results]);
 
+  const manualRows = useMemo(() => manualAssets.map(asset => ({
+    asset, category: asset.tool,
+    search: [asset.tool, toolDisplayName(asset.tool), asset.display_name, asset.native_id, asset.native_format].join(" "),
+  })), [manualAssets]);
+
   const transferSources = useMemo(() => {
     if (phase !== "result" || snap.mode === "upload") return [];
     return results.flatMap(item => item?.transfer ? [{
       resource: [toolDisplayName(item.tool), item.displayName, item.nativeId].join(" / "),
-      result: item.transfer,
+      tool: item.tool, result: item.transfer,
     }] : []);
   }, [phase, results, snap.mode]);
 
@@ -1093,6 +1104,26 @@ export function BatchDialog({
                   </p>
                 )}
               </div>
+
+              {manualRows.length > 0 && (
+                <details className="text-[11px]">
+                  <summary className="cursor-pointer text-amber-600">
+                    {t("dashboard.agentAssets.transfer.manualDownload", { n: manualRows.length })}
+                  </summary>
+                  <div className="mt-2 flex flex-col gap-1">
+                    <DetailList rows={manualRows}
+                      labels={Object.fromEntries(manualRows.map(({ asset }) => [asset.tool, toolDisplayName(asset.tool)]))}
+                      allLabel={t("dashboard.agentAssets.remote.allTools")}
+                      searchHint={t("dashboard.agentAssets.remote.searchPlaceholder")}>
+                      {({ asset }) => (
+                        <p className="break-all p-1" key={asset.asset_id}>
+                          {toolDisplayName(asset.tool)} · {asset.display_name} · {asset.native_id} · {asset.native_format}
+                        </p>
+                      )}
+                    </DetailList>
+                  </div>
+                </details>
+              )}
 
               {issueRows.length > 0 && (
                 <div className="flex flex-col gap-2 text-[11px]">
@@ -1391,6 +1422,7 @@ export function BatchDialog({
             </span>
           </div>
 
+          <ToolInstructions sources={transferSources} />
           <TransferPaths source={transferSources} />
           <DetailList rows={sortedResults} labels={{
             failed: t("dashboard.agentAssets.batch.statusFailed"),

@@ -1637,6 +1637,7 @@ export interface AssetSkippedPath {
  * 下载 = 把资源包原样还原为原生文件/文件包，不改写内容。
  */
 export interface DiskExportResult {
+  tool_instructions?: string | null;
   written: string[];
   skipped: AssetSkippedPath[];
   backup_dir: string | null;

@@ -49,7 +49,8 @@ try {
   {
     const { filterLocalAssets, groupAssetPreviews, runAssetPreviews, prepareUploadPreviews, summarizePreviews,
       filterBatchDetails, batchDetailPage, createBatchProgress, orderedBatchResults, summarizeSensitiveFields,
-      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows } =
+      singleSensitiveDetails, needsSensitiveConfirmation, assetFileRows, summarizeAssetNotices, transferPathRows,
+      groupToolInstructions, transferWarnings } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -154,7 +155,7 @@ try {
     assert.equal(needsSensitiveConfirmation(plan, false), true);
     assert.equal(needsSensitiveConfirmation(plan, true), false);
     assert.equal(needsSensitiveConfirmation({ sensitive_fields: [] }, false), false);
-    const [{ DetailList, AssetFileList, AssetNotices, TransferPaths }, { I18nProvider }] = await Promise.all([
+    const [{ DetailList, AssetFileList, AssetNotices, TransferPaths, ToolInstructions }, { I18nProvider }] = await Promise.all([
       server.ssrLoadModule("/src/dashboard/agentAssets/Modal.tsx"),
       server.ssrLoadModule("/src/i18n/index.tsx"),
     ]);
@@ -229,6 +230,29 @@ try {
     const diskMarkup = renderPaths(disk);
     assert.ok(diskMarkup.includes(disk.backup_dir) && !diskMarkup.includes("工具-49.md"));
     assert.ok(!renderPaths(transfers).includes(disk.backup_dir));
+
+    const steps = "Review dependencies\nRegister preset";
+    const exported = { written: ["demo"], tool_instructions: steps, warnings: [steps, "other"] };
+    const manual = [
+      { tool: "dsh", resource: "one", result: exported },
+      { tool: "dsh", resource: "two", result: exported },
+      { tool: "dsh", resource: "three", result: { ...exported, tool_instructions: "Other step" } },
+      { tool: "kimi", resource: "four", result: { installed_paths: ["agent"], tool_instructions: steps } },
+      { tool: "kimi", resource: "skipped", result: { ...install, tool_instructions: steps } },
+      { tool: "codex", resource: "legacy", result: disk },
+    ];
+    const grouped = groupToolInstructions(manual);
+    assert.deepEqual(grouped.map(g => g.tool), ["dsh", "kimi"]);
+    assert.equal(grouped[0].instructions.length, 2);
+    assert.equal(grouped[0].instructions[0].steps, steps);
+    assert.deepEqual(grouped[0].instructions[0].rows.map(r => r.search), ["one", "two"]);
+    assert.equal(grouped[1].instructions[0].rows.length, 1);
+    assert.deepEqual(transferWarnings(exported), ["other"]);
+    assert.deepEqual(transferWarnings({ warnings: ["legacy"] }), ["legacy"]);
+    const renderSteps = sources => renderToStaticMarkup(createElement(I18nProvider, null,
+      createElement(ToolInstructions, { sources })));
+    assert.equal(renderSteps(manual.slice(4)), "");
+    assert.equal(renderSteps(manual).split(steps).length - 1, 2);
     const flagged = (id, tool, scope, fields) => ({
       requestId: id, asset: { ...asset, tool, scope, native_id: "same", display_name: "Demo" },
       plan: { sensitive_fields: fields },

@@ -71,7 +71,7 @@ import type {
   ServerAssetStatus,
 } from "../api";
 import type { BatchMode } from "./agentAssets/BatchDialog";
-import { AssetFileList, AssetNotices, DetailList, Modal, TransferPaths } from "./agentAssets/Modal";
+import { AssetFileList, AssetNotices, DetailList, Modal, TransferDetails } from "./agentAssets/Modal";
 import { ToolTabs } from "./agentAssets/ToolTabs";
 import {
   actionErrorText,
@@ -3376,8 +3376,7 @@ function ExportDialog({
                 n: result.written.length,
               })}
             </div>
-            <TransferPaths source={result} />
-            <AssetNotices source={result} />
+            <TransferDetails asset={state.asset} result={result} />
           </div>
         ) : (
           <>
@@ -3716,8 +3715,7 @@ function ResultBlock({ state }: { state: RemoteDialogState }) {
             n: result.written.length,
           })}
         </div>
-        <TransferPaths source={result} />
-        <AssetNotices source={result} />
+        <TransferDetails asset={state.asset} result={result} />
       </div>
     );
   }
@@ -3729,18 +3727,7 @@ function ResultBlock({ state }: { state: RemoteDialogState }) {
           n: result.installed_paths.length,
         })}
       </div>
-      <TransferPaths source={result} />
-      <AssetNotices source={result} />
-      {result.tool_instructions && (
-        <div className="mt-2">
-          <div className="font-semibold">
-            {t("dashboard.agentAssets.transfer.toolInstructions")}
-          </div>
-          <pre className="num db-mono mt-1 whitespace-pre-wrap break-words">
-            {result.tool_instructions}
-          </pre>
-        </div>
-      )}
+      <TransferDetails asset={state.asset} result={result} />
     </div>
   );
 }

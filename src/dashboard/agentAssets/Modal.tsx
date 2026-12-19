@@ -7,6 +7,7 @@ import { useI18n } from "../../i18n";
 import type { PlannedFile } from "../../api";
 import {
   assetFileRows, batchDetailPage, dimText, filterBatchDetails, formatBytes,
+  groupToolInstructions, toolDisplayName, transferWarnings,
   inputClass, selectClass, summarizeAssetNotices, transferPathRows, useEscape,
   type AssetNoticeSource, type DetailRow, type TransferResult, type TransferSource,
 } from "./shared";
@@ -241,13 +242,13 @@ export function AssetNotices({ source }: { source: AssetNoticeSource | AssetNoti
   );
 }
 
-function CopyPath({ path }: { path: string }) {
+function CopyText({ text, label }: { text: string; label: string }) {
   const { t } = useI18n();
   const [status, setStatus] = useState<"idle" | "busy" | "done" | "failed">("idle");
   async function copy() {
     setStatus("busy");
     try {
-      await writeText(path);
+      await writeText(text);
       setStatus("done");
     } catch {
       setStatus("failed");
@@ -255,10 +256,10 @@ function CopyPath({ path }: { path: string }) {
   }
   return (
     <button type="button" className="db-linkbtn shrink-0" disabled={status === "busy"}
-      onClick={copy} aria-live="polite" title={path}>
+      onClick={copy} aria-live="polite" title={label}>
       {status === "done" ? t("dashboard.agentAssets.paths.copied")
         : status === "failed" ? t("dashboard.agentAssets.paths.copyFailed")
-        : t("dashboard.agentAssets.paths.copy")}
+        : label}
     </button>
   );
 }
@@ -269,7 +270,7 @@ export function TransferPaths({ source }: { source: TransferResult | TransferSou
   const batch = Array.isArray(source);
   const details = useMemo(() => {
     if (Array.isArray(source)) return expanded ? transferPathRows(source) : null;
-    return transferPathRows([{ resource: "", result: source }]);
+    return transferPathRows([{ resource: "", tool: "", result: source }]);
   }, [source, expanded]);
   if (batch && !source.length) return null;
   const labels = {
@@ -285,7 +286,7 @@ export function TransferPaths({ source }: { source: TransferResult | TransferSou
           {labels[row.category]}
         </span>
         <span className="num db-mono min-w-0 flex-1 select-text break-all">{row.path}</span>
-        <CopyPath key={row.path} path={row.path} />
+        <CopyText key={row.path} text={row.path} label={t("dashboard.agentAssets.paths.copy")} />
       </div>
       {row.reason && <p className="break-words text-amber-600">{row.reason}</p>}
     </div>
@@ -310,5 +311,49 @@ export function TransferPaths({ source }: { source: TransferResult | TransferSou
         </>
       )}
     </div>
+  );
+}
+
+export function ToolInstructions({ sources }: { sources: TransferSource[] }) {
+  const { t } = useI18n();
+  const groups = useMemo(() => groupToolInstructions(sources), [sources]);
+  if (!groups.length) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px]"
+      style={{ color: "var(--db-text)" }}>
+      <strong>{t("dashboard.agentAssets.transfer.toolInstructions")}</strong>
+      {groups.map(({ tool, instructions }) => (
+        <section key={tool}>
+          <span className="db-tag db-tag--manual">{toolDisplayName(tool)}</span>
+          {instructions.map(({ steps, rows }) => (
+            <div key={steps} className="mt-1 flex flex-col gap-1">
+              <div className="flex items-start justify-between gap-2">
+                <pre className="min-w-0 select-text whitespace-pre-wrap break-words">{steps}</pre>
+                <CopyText text={steps} label={t("dashboard.agentAssets.transfer.copySteps")} />
+              </div>
+              {rows.length > 5 ? (
+                <DetailList rows={rows} searchHint={t("dashboard.agentAssets.remote.searchPlaceholder")}>
+                  {row => <p className="break-all p-1" key={row.index}>{row.search}</p>}
+                </DetailList>
+              ) : rows.map(row => <p key={row.index} className="break-all" style={dimText}>{row.search}</p>)}
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+export function TransferDetails({ asset, result }: {
+  asset: { tool: string; display_name: string; native_id: string };
+  result: TransferResult;
+}) {
+  const resource = [asset.display_name, asset.native_id].join(" / ");
+  return (
+    <>
+      <TransferPaths source={result} />
+      <ToolInstructions sources={[{ tool: asset.tool, resource, result }]} />
+      <AssetNotices source={{ warnings: transferWarnings(result) }} />
+    </>
   );
 }
