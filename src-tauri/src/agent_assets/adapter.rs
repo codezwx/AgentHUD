@@ -303,6 +303,27 @@ pub fn plan_from_inspection(
     builder.build()
 }
 
+pub type BatchPlans = Result<Vec<Result<ExportPlan, AssetError>>, AssetError>;
+
+/// 同组只扫描一次。保留单项查找的首个匹配，按请求顺序逐项报告错误。
+pub(crate) fn selected_plans<T>(
+    items: &[T],
+    ids: &[String],
+    key: impl Fn(&T) -> &str,
+    plan: impl Fn(&T) -> Result<ExportPlan, AssetError>,
+) -> BatchPlans {
+    let mut index = std::collections::HashMap::new();
+    for item in items {
+        index.entry(key(item)).or_insert(item);
+    }
+    Ok(ids.iter().map(|id| {
+        let item = index.get(id.as_str()).ok_or_else(|| {
+            AssetError::not_found(format!("未找到资源 {id}，请重新扫描"))
+        })?;
+        plan(item)
+    }).collect())
+}
+
 // ===== trait（契约 §6）=====
 
 /// 工具适配器。实现方注意：
@@ -349,7 +370,19 @@ pub trait Adapter: Send + Sync {
         scope: Scope,
         native_id: &str,
         project_root: Option<&Path>,
-    ) -> Result<ExportPlan, AssetError>;
+    ) -> Result<ExportPlan, AssetError> {
+        self.plan_batch(kind, scope, &[native_id.to_owned()], project_root)?
+            .pop()
+            .ok_or_else(|| AssetError::internal("缺少导出计划"))?
+    }
+
+    fn plan_batch(
+        &self,
+        kind: AssetKind,
+        scope: Scope,
+        ids: &[String],
+        project_root: Option<&Path>,
+    ) -> BatchPlans;
 
     /// 手选导入：对任意绝对路径做只读解析，返回与 `discover + inspect` 同形的
     /// 报告。默认不支持；C/D 适配器各自实现（ZCode 参考实现同时补齐）。

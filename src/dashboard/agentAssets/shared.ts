@@ -320,10 +320,27 @@ export function filterLocalAssets(items: DiscoveredAsset[], query: string) {
   });
 }
 
+/** 一次对话框只有一个项目根。分组保留原下标，大小与 Rust 命令上限一致。 */
+export function groupAssetPreviews(items: DiscoveredAsset[]) {
+  const groups: number[][] = [];
+  const tails = new Map<string, number[]>();
+  items.forEach(({ tool, kind, scope }, index) => {
+    const key = JSON.stringify([tool, kind, scope]);
+    let group = tails.get(key);
+    if (!group || group.length === 32) {
+      group = [];
+      tails.set(key, group);
+      groups.push(group);
+    }
+    group.push(index);
+  });
+  return groups;
+}
+
 /** 仅用于只读预检，限制同时驻留的打包结果。执行阶段仍按确认顺序串行写入。 */
 export async function runAssetPreviews(
   count: number,
-  prepare: (index: number) => Promise<void>,
+  prepare: (index: number) => Promise<number | void>,
   cancelled: () => boolean,
   progress: (completed: number) => void,
 ) {
@@ -331,8 +348,11 @@ export async function runAssetPreviews(
   let completed = 0;
   async function worker() {
     while (!cancelled() && cursor < count) {
-      await prepare(cursor++);
-      if (!cancelled()) progress(++completed);
+      const size = await prepare(cursor++);
+      if (!cancelled()) {
+        completed += size ?? 1;
+        progress(completed);
+      }
     }
   }
   await Promise.all([worker(), worker()]);

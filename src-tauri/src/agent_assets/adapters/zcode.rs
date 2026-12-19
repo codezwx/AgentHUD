@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::agent_assets::adapter::{
     plan_from_inspection, require_project_root, Adapter, AssetMetadata, DiscoveredAsset,
-    ExportPlan, ExportPlanBuilder, FileBrief, InspectionReport, PlannedFile, SensitiveHint,
+    ExportPlan, FileBrief, InspectionReport, SensitiveHint,
 };
 use crate::agent_assets::adapters::common;
 use crate::agent_assets::capabilities::{entries_for, CapabilityEntry};
@@ -247,34 +247,19 @@ impl Adapter for ZcodeAdapter {
         self.inspect_found(kind, &found)
     }
 
-    fn plan_export(
+    fn plan_batch(
         &self,
         kind: AssetKind,
         scope: Scope,
-        native_id: &str,
+        ids: &[String],
         project_root: Option<&Path>,
-    ) -> Result<ExportPlan, AssetError> {
-        let report = self.inspect(kind, scope, native_id, project_root)?;
-        let a = &report.asset;
-        let root = Path::new(&a.source_root);
-        let mut builder = ExportPlanBuilder::new(a.tool.as_str(), kind, scope, native_id)
-            .native_format(&a.native_format)
-            .display_name(&a.display_name)
-            .description(report.metadata.description.as_deref())
-            .entry_path(&a.entry_path)
-            .source_root(root)
-            .sensitive(report.sensitive_fields.clone());
-        for w in &report.warnings {
-            builder = builder.warning(w.clone());
-        }
-        for f in &report.files {
-            builder = builder.file(PlannedFile {
-                path: f.path.clone(),
-                executable: f.executable,
-                binary: f.binary,
-            });
-        }
-        Ok(builder.build())
+    ) -> crate::agent_assets::adapter::BatchPlans {
+        use crate::agent_assets::adapter::selected_plans;
+        let assets = self.discover(kind, scope, project_root)?;
+        selected_plans(&assets, ids, |a| &a.native_id, |asset| {
+            let report = self.inspect_found(kind, asset)?;
+            Ok(plan_from_inspection(kind, scope, &report))
+        })
     }
 
     fn import_path(&self, kind: AssetKind, path: &Path) -> Result<InspectionReport, AssetError> {
@@ -713,6 +698,23 @@ impl ZcodeAdapter {
 mod tests {
     use super::*;
     use crate::agent_assets::bundle::{self, AssetBundle};
+
+    #[test]
+    fn batch_keeps_order_and_isolates_missing_assets() {
+        let home = crate::agent_assets::tests_support::temp_root("zcode-batch");
+        write_skill_sample(&home);
+        let ad = adapter_at(&home);
+        let ids = ["demo-skill".into(), "missing".into(), "demo-skill".into()];
+        let plans = ad.plan_batch(AssetKind::Skill, Scope::User, &ids, None).unwrap();
+        assert_eq!(plans.len(), 3);
+        assert!(plans[1].is_err());
+        for i in [0, 2] {
+            let plan = plans[i].as_ref().unwrap();
+            assert_eq!(plan.native_id, ids[i]);
+            bundle::preview_plan(plan).unwrap();
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
 
     fn adapter_at(home: &Path) -> ZcodeAdapter {
         ZcodeAdapter::with_home(home.to_path_buf())

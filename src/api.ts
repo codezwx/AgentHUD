@@ -1755,6 +1755,20 @@ export function previewAssetUpload(source: LocalAssetSource) {
   );
 }
 
+type PreviewResult =
+  | { Ok: { plan: ExportPlan; baseline: UploadBaseline } }
+  | { Err: AssetErrorInfo };
+
+export function previewAssetBatch(
+  { tool, kind, scope }: DiscoveredAsset,
+  nativeIds: string[],
+  projectRoot: string | null,
+) {
+  return invoke<PreviewResult[]>("agent_assets_preview_batch", {
+    tool, kind, scope, nativeIds, projectRoot,
+  });
+}
+
 export function uploadLocalAsset(
   source: LocalAssetSource,
   baseline: UploadBaseline,

@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::agent_assets::adapter::{
-    require_project_root, Adapter, AssetMetadata, DiscoveredAsset, ExportPlan, ExportPlanBuilder,
-    FileBrief, InspectionReport, PlannedFile, SensitiveHint,
+    require_project_root, Adapter, AssetMetadata, DiscoveredAsset, ExportPlan,
+    FileBrief, InspectionReport, SensitiveHint,
 };
 use crate::agent_assets::adapters::zcode::parse_frontmatter;
 use crate::agent_assets::adapters::{common, markdown_skills};
@@ -537,7 +537,9 @@ impl Adapter for OpencodeAdapter {
     ) -> Result<Vec<DiscoveredAsset>, AssetError> {
         require_project_root(scope, project_root)?;
         match kind {
-            AssetKind::Agent => self.discover_agents(scope, project_root),
+            AssetKind::Agent => self.discover_agents(
+                scope, project_root, &collect_inline_entries(self, scope, project_root),
+            ),
             AssetKind::Skill => Ok(markdown_skills::discover(
                 OPENCODE,
                 scope,
@@ -574,45 +576,38 @@ impl Adapter for OpencodeAdapter {
         }
     }
 
-    fn plan_export(
+    fn plan_batch(
         &self,
         kind: AssetKind,
         scope: Scope,
-        native_id: &str,
+        ids: &[String],
         project_root: Option<&Path>,
-    ) -> Result<ExportPlan, AssetError> {
-        let report = self.inspect(kind, scope, native_id, project_root)?;
-        let a = &report.asset;
-        let root = Path::new(&a.source_root);
-        let mut builder = ExportPlanBuilder::new(a.tool.as_str(), kind, scope, native_id)
-            .native_format(&a.native_format)
-            .display_name(&a.display_name)
-            .description(report.metadata.description.as_deref())
-            .entry_path(&a.entry_path)
-            .source_root(root)
-            .sensitive(report.sensitive_fields.clone());
-        for w in &report.warnings {
-            builder = builder.warning(w.clone());
-        }
-        for f in &report.files {
-            builder = builder.file(PlannedFile {
-                path: f.path.clone(),
-                executable: f.executable,
-                binary: f.binary,
-            });
-        }
-        if a.native_format == JSONC_INLINE {
-            let entry = collect_inline_entries(self, scope, project_root)
-                .into_iter()
-                .find(|e| e.id == native_id)
-                .ok_or_else(|| {
-                    AssetError::not_found(format!(
-                        "内联配置条目 {native_id} 在预览期间已变化，请重新扫描"
-                    ))
-                })?;
-            builder = builder.inline_fragment(Some(inline_fragment_text(&entry)));
-        }
-        Ok(builder.build())
+    ) -> crate::agent_assets::adapter::BatchPlans {
+        use crate::agent_assets::adapter::{plan_from_inspection, selected_plans};
+        let mut inline = Vec::new();
+        let assets = if kind == AssetKind::Agent {
+            require_project_root(scope, project_root)?;
+            inline = collect_inline_entries(self, scope, project_root);
+            self.discover_agents(scope, project_root, &inline)?
+        } else {
+            self.discover(kind, scope, project_root)?
+        };
+        selected_plans(&assets, ids, |a| &a.native_id, |asset| {
+            let mut fragment = None;
+            let report = if kind == AssetKind::Prompt {
+                common::inspect_prompt(asset)?
+            } else if asset.native_format == JSONC_INLINE {
+                let entry = inline.iter().find(|e| e.id == asset.native_id)
+                    .ok_or_else(|| AssetError::not_found("内联配置条目已不存在"))?;
+                fragment = Some(inline_fragment_text(entry));
+                Self::inline_report(asset, entry, fragment.as_deref().unwrap_or_default())?
+            } else {
+                self.inspect_markdown(kind, asset)?
+            };
+            let mut plan = plan_from_inspection(kind, scope, &report);
+            plan.inline_fragment = fragment;
+            Ok(plan)
+        })
     }
 
     fn import_path(&self, kind: AssetKind, path: &Path) -> Result<InspectionReport, AssetError> {
@@ -727,6 +722,7 @@ impl OpencodeAdapter {
         &self,
         scope: Scope,
         project_root: Option<&Path>,
+        inline: &[InlineEntry],
     ) -> Result<Vec<DiscoveredAsset>, AssetError> {
         let mut by_id: BTreeMap<String, DiscoveredAsset> = BTreeMap::new();
         let mut walk_warnings = Vec::new();
@@ -829,7 +825,6 @@ impl OpencodeAdapter {
         }
 
         // 内联条目：Markdown 优先，同 ID 不再产生内联资源。
-        let inline = collect_inline_entries(self, scope, project_root);
         let mut inline_assets = Vec::new();
         for entry in inline {
             if let Some(prev) = by_id.get_mut(&entry.id) {
@@ -1025,7 +1020,14 @@ impl OpencodeAdapter {
                     found.native_id
                 ))
             })?;
-        let fragment = inline_fragment_text(&entry);
+        Self::inline_report(found, &entry, &inline_fragment_text(&entry))
+    }
+
+    fn inline_report(
+        found: &DiscoveredAsset,
+        entry: &InlineEntry,
+        fragment: &str,
+    ) -> Result<InspectionReport, AssetError> {
         let mut warnings = found.warnings.clone();
         warnings.extend(entry.warnings.clone());
         let mut sensitive = Vec::new();

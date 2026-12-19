@@ -359,14 +359,24 @@ impl Adapter for HarnessAdapter {
     ) -> Result<InspectionReport, AssetError> {
         Ok(self.lookup(kind, scope, id, project)?.0)
     }
-    fn plan_export(
+    fn plan_batch(
         &self,
         kind: AssetKind,
         scope: Scope,
-        id: &str,
-        project: Option<&Path>,
-    ) -> Result<ExportPlan, AssetError> {
-        Ok(plan(scope, self.lookup(kind, scope, id, project)?))
+        ids: &[String],
+        project_root: Option<&Path>,
+    ) -> crate::agent_assets::adapter::BatchPlans {
+        use crate::agent_assets::adapter::selected_plans;
+        if self.tool == DSH && kind == AssetKind::Agent {
+            let presets = self.presets(scope, project_root)?;
+            return selected_plans(&presets, ids, |p| &p.asset.native_id, |preset| {
+                Ok(plan(scope, preset.clone().inspect()))
+            });
+        }
+        let assets = self.discover(kind, scope, project_root)?;
+        selected_plans(&assets, ids, |a| &a.native_id, |asset| {
+            Ok(plan(scope, inspect_asset(asset.clone())?))
+        })
     }
     fn import_path(&self, kind: AssetKind, path: &Path) -> Result<InspectionReport, AssetError> {
         Ok(self.from_path(kind, path)?.0)

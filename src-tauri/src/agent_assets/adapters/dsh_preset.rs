@@ -9,6 +9,7 @@ use std::path::Path;
 
 const PLUGIN: &str = "@deepseek-ai/dsh-agent-preset";
 
+#[derive(Clone)]
 pub(super) struct Preset {
     pub asset: DiscoveredAsset,
     fragment: String,

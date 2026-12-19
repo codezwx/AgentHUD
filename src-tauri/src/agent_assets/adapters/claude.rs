@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::agent_assets::adapter::{
-    require_project_root, Adapter, AssetMetadata, DiscoveredAsset, ExportPlan, ExportPlanBuilder,
-    FileBrief, InspectionReport, PlannedFile, SensitiveHint,
+    require_project_root, Adapter, AssetMetadata, DiscoveredAsset, ExportPlan,
+    FileBrief, InspectionReport, SensitiveHint,
 };
 use crate::agent_assets::adapters::common;
 use crate::agent_assets::adapters::zcode::{parse_frontmatter, Frontmatter};
@@ -185,34 +185,19 @@ impl Adapter for ClaudeAdapter {
         self.inspect_found(kind, &found)
     }
 
-    fn plan_export(
+    fn plan_batch(
         &self,
         kind: AssetKind,
         scope: Scope,
-        native_id: &str,
+        ids: &[String],
         project_root: Option<&Path>,
-    ) -> Result<ExportPlan, AssetError> {
-        let report = self.inspect(kind, scope, native_id, project_root)?;
-        let a = &report.asset;
-        let root = Path::new(&a.source_root);
-        let mut builder = ExportPlanBuilder::new(a.tool.as_str(), kind, scope, native_id)
-            .native_format(&a.native_format)
-            .display_name(&a.display_name)
-            .description(report.metadata.description.as_deref())
-            .entry_path(&a.entry_path)
-            .source_root(root)
-            .sensitive(report.sensitive_fields.clone());
-        for w in &report.warnings {
-            builder = builder.warning(w.clone());
-        }
-        for f in &report.files {
-            builder = builder.file(PlannedFile {
-                path: f.path.clone(),
-                executable: f.executable,
-                binary: f.binary,
-            });
-        }
-        Ok(builder.build())
+    ) -> crate::agent_assets::adapter::BatchPlans {
+        use crate::agent_assets::adapter::{plan_from_inspection, selected_plans};
+        let assets = self.discover(kind, scope, project_root)?;
+        selected_plans(&assets, ids, |a| &a.native_id, |asset| {
+            let report = self.inspect_found(kind, asset)?;
+            Ok(plan_from_inspection(kind, scope, &report))
+        })
     }
 
     fn import_path(&self, kind: AssetKind, path: &Path) -> Result<InspectionReport, AssetError> {

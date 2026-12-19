@@ -19,7 +19,7 @@ import {
   exportAssetSource,
   installRemoteAsset,
   localAssetSource,
-  previewAssetUpload,
+  previewAssetBatch,
   uploadLocalAsset,
 } from "../../api";
 import type {
@@ -39,6 +39,7 @@ import {
   errorText,
   collectRemoteAssets,
   createRemoteMatcher,
+  groupAssetPreviews,
   runAssetPreviews,
   inputClass,
   installableScopes,
@@ -214,41 +215,35 @@ export function BatchDialog({
       (async () => {
         const prepared: UploadPrepItem[] = [];
         const findRemoteMatches = createRemoteMatcher(list, () => aborted);
-        await runAssetPreviews(list.length, async i => {
-          const asset = list[i];
-          const root =
-            asset.scope === "project" ? currentSnap.localProjectRoot : null;
-          const requestId = newRequestId();
-          try {
-            const { plan, baseline } = await previewAssetUpload(localAssetSource(asset, root));
+        const groups = groupAssetPreviews(list);
+        await runAssetPreviews(groups.length, async groupIndex => {
+          const indices = groups[groupIndex];
+          const first = list[indices[0]];
+          const root = first.scope === "project" ? currentSnap.localProjectRoot : null;
+          const results = await previewAssetBatch(first, indices.map(i => list[i].native_id), root)
+            .catch(e => indices.map(() => ({ Err: toAssetError(e) })));
+          for (const [offset, i] of indices.entries()) {
             if (aborted) return;
+            const asset = list[i];
+            const requestId = newRequestId();
+            const result = results[offset];
+            if (!result || "Err" in result) {
+              prepared[i] = {
+                asset, requestId, plan: null, baseline: null, matchCount: null,
+                planError: result?.Err ?? toAssetError(new Error("Missing preview result")),
+              };
+              continue;
+            }
             let matchCount: number | null = null;
             try {
-              const matches = await findRemoteMatches(asset);
-              matchCount = matches.length;
+              matchCount = (await findRemoteMatches(asset)).length;
             } catch {
-              matchCount = null;
+              // 无法判断是否已存在时保留未知状态。
             }
             if (aborted) return;
-            prepared[i] = {
-              asset,
-              requestId,
-              plan,
-              baseline,
-              planError: null,
-              matchCount,
-            };
-          } catch (e) {
-            if (aborted) return;
-            prepared[i] = {
-              asset,
-              requestId,
-              plan: null,
-              baseline: null,
-              planError: toAssetError(e),
-              matchCount: null,
-            };
+            prepared[i] = { asset, requestId, ...result.Ok, planError: null, matchCount };
           }
+          return indices.length;
         }, () => aborted, current => setPrepareProgress({ current, total: list.length }));
         if (aborted) return;
         setUploadItems(prepared);

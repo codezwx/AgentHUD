@@ -344,9 +344,35 @@ pub struct UploadPreview {
 #[tauri::command]
 pub async fn agent_assets_preview_upload(source: LocalSource) -> Result<UploadPreview, AssetError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let plan = source.plan()?;
-        let baseline = bundle::preview_plan(&plan)?;
-        Ok(UploadPreview { plan, baseline })
+        preview_upload(source.plan()?)
+    })
+    .await
+    .map_err(join_error)?
+}
+
+fn preview_upload(plan: ExportPlan) -> Result<UploadPreview, AssetError> {
+    let baseline = bundle::preview_plan(&plan)?;
+    Ok(UploadPreview { plan, baseline })
+}
+
+#[tauri::command]
+pub async fn agent_assets_preview_batch(
+    tool: String,
+    kind: AssetKind,
+    scope: Scope,
+    native_ids: Vec<String>,
+    project_root: Option<String>,
+) -> Result<Vec<Result<UploadPreview, AssetError>>, AssetError> {
+    if !(1..=32).contains(&native_ids.len()) {
+        return Err(AssetError::validation("每组预览需要 1 到 32 项资源"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        registry::ensure_archivable(&tool, kind, scope)?;
+        let adapter = registry::adapter_for(&tool)?;
+        let plans = adapters::common::with_header_cache(|| {
+            adapter.plan_batch(kind, scope, &native_ids, project_root.as_deref().map(std::path::Path::new))
+        })?;
+        Ok(plans.into_iter().map(|plan| plan.and_then(preview_upload)).collect())
     })
     .await
     .map_err(join_error)?

@@ -47,7 +47,7 @@ try {
     assert.equal(config.usd["model|x"].input, 2);
   }
   {
-    const { filterLocalAssets, runAssetPreviews } =
+    const { filterLocalAssets, groupAssetPreviews, runAssetPreviews } =
       await server.ssrLoadModule("/src/dashboard/agentAssets/shared.ts");
     const items = Array.from({ length: 120 }, (_, index) => ({
       native_id: "asset-" + index, display_name: "Helper " + index,
@@ -56,6 +56,18 @@ try {
     assert.equal(filterLocalAssets(items, "  "), items);
     assert.equal(filterLocalAssets(items, "HELPER  查询").length, 60);
     assert.deepEqual(filterLocalAssets(items, "查询 asset-119"), [items[119]]);
+    const asset = { tool: "codex", kind: "skill", scope: "user" };
+    const groups = groupAssetPreviews(Array(250).fill(asset));
+    assert.equal(groups.length, 8);
+    assert.deepEqual(groups.flat(), Array.from({ length: 250 }, (_, i) => i));
+    assert.deepEqual(groupAssetPreviews([
+      asset, { ...asset, tool: "kimi" }, { ...asset, kind: "agent" },
+      { ...asset, scope: "project" }, asset,
+    ]), [[0, 4], [1], [2], [3]]);
+    const totals = [];
+    await runAssetPreviews(groups.length, async i => groups[i].length,
+      () => false, n => totals.push(n));
+    assert.equal(totals.at(-1), 250);
     let active = 0, peak = 0;
     const prepared = [], progress = [];
     await runAssetPreviews(9, async index => {
