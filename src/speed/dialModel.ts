@@ -1,4 +1,4 @@
-import type { Member } from "./roster";
+import { isWorking, type Member } from "./roster";
 import type { Reading } from "./monitorModel";
 import { seriesFor } from "./monitorModel";
 import { formatTpsCompact } from "./format";
@@ -24,7 +24,7 @@ export function gaugeTrace(series: Reading[], seconds: number) {
   return { lines, peak: trace.max, peakEstimated };
 }
 export function runningMembers(rows: Member[]) {
-  return rows.filter((m) => m.tps > 0 || m.streams > 0 || m.taskActive);
+  return rows.filter(isWorking);
 }
 export function gaugeChoice(rows: Member[], fixed: string, following: string) {
   return rows.find((m) => m.id === fixed) ?? rows.find((m) => m.id === following) ?? rows[0];

@@ -1,4 +1,4 @@
-import type { Member } from "./roster";
+import { isWorking, type Member } from "./roster";
 
 // Dock anchors use the same waterfront coordinates in all four paintings.
 export const sites = [
@@ -12,7 +12,7 @@ export const sites = [
 // Preserve each lease while speeds change. Fill empty addresses before opening
 // another district. If one closes, move only its remaining tenants.
 export function cityOrder(previous: string[], rows: Member[]) {
-  const live = rows.filter((m) => m.tps > 0 || m.streams > 0 || m.taskActive);
+  const live = rows.filter(isWorking);
   const ids = new Set(live.map((m) => m.id));
   const result = Array.from({ length: Math.ceil(ids.size / sites.length) * sites.length }, (_, i) => {
     const key = previous[i];

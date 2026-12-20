@@ -1,3 +1,4 @@
+import { snapshotActive } from "./roster";
 import { useEffect, useState } from "react";
 import type { SpeedHudSnapshot } from "./types";
 import { IS_TAURI } from "./preview";
@@ -23,7 +24,7 @@ export function usePulse(snapshot: SpeedHudSnapshot | null) {
   useEffect(() => {
     const s = snapshot;
     if (!s) { setSince(0); return; }
-    const active = s.activeSessions > 0 || s.totalTps > 0 || s.activeStreams > 0;
+    const active = snapshotActive(s);
     setSince(previous => active ? previous || s.ts : 0);
     const day = new Date(s.ts).toDateString();
     if (peak?.day === day && peak.value >= s.totalTps) return;

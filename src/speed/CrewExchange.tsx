@@ -3,7 +3,7 @@ import { exchangeMs, nextExchange, type Exchange } from "./rig/crewMotion";
 import { teams } from "./teams";
 import { characterId } from "./officeModel";
 import { sprite } from "./furnishings";
-import type { Member } from "./roster";
+import { appearance, type Member } from "./roster";
 import { WorkTracker, workingSeats, type WorkNotice } from "./crewWork";
 import type { Delegation } from "./types";
 import "./crewExchange.css";
@@ -85,7 +85,7 @@ export function CrewExchange({ event, visible }: { event: Exchange; visible: Mem
   return (
     <div className="crew-exchange" data-kind={event.kind} data-left={left} aria-hidden>
       {pair.map((m, i) => {
-        const id = characterId(m.vendor?.packId);
+        const id = characterId(appearance(m)?.packId);
         const first = event.from === left + i;
         return (
           <span

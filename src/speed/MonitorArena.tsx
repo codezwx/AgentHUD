@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import type { Member } from "./roster";
-import { actionLabel } from "./roster";
+import { actionLabel, appearance, type Member } from "./roster";
 import { seriesFor, type Reading } from "./monitorModel";
 import {
   metrics,
@@ -105,7 +104,7 @@ function ModelPicker({
         {available.map((item) => {
           const m = models.find((x) => x.id === item.id);
           const selected = draft.some((x) => x.id === item.id);
-          const id = characterId(item.vendor?.packId);
+          const id = characterId(appearance(item)?.packId);
           return (
             <button
               key={item.id}
@@ -167,7 +166,7 @@ function Duelist({
   metric: Metric;
   value: number | null;
 }) {
-  const id = characterId(entry?.vendor?.packId);
+  const id = characterId(entry && appearance(entry)?.packId);
   return (
     <div
       className="fighter"

@@ -16,7 +16,7 @@ import {
 import { sites, flowRate } from "./cityModel";
 import { VENDORS } from "./vendors";
 import { FeaturedArt, paint } from "./MonitorArt";
-import type { Member } from "./roster";
+import { appearance, type Member } from "./roster";
 
 export function useDaylight() {
   const [mode, pick] = useState<Lighting>(readLighting);
@@ -123,7 +123,7 @@ export function CitySprite({ id, craft = false }: { id: CityId; craft?: boolean 
   );
 }
 
-export const identity = (m: Member): CityId => characterId(m.vendor?.packId) ?? "neutral";
+export const identity = (m: Member): CityId => characterId(appearance(m)?.packId) ?? "neutral";
 export function siteStyle(m: Member, i: number) {
   const [x, y] = sites[i];
   return {

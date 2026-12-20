@@ -114,20 +114,20 @@ type Props = {
   vendor: VendorDef;
   vendors: VendorDef[];
   status?: ReturnType<typeof bubbleStatus> | null;
-  pinned: boolean;
   fallback: string;
   files?: boolean;
   onPose: (pose: string | null) => void;
 };
-export function Companion({ s, locale, vendor, vendors, pinned, status, fallback, files, onPose }: Props) {
-  const { row, kind } = status ?? bubbleStatus(s, vendors, vendor, pinned);
+export function Companion({ s, locale, vendor, vendors, status, fallback, files, onPose }: Props) {
+  const { row, kind } = status ?? bubbleStatus(s, vendors);
   const zh = locale === "zh";
   const id = characterId(vendor.packId);
   const [lastRow, remember] = useState(row?.id);
   useEffect(() => {
     if (row?.id) remember(row.id);
   }, [row?.id]);
-  const context = bubbleContext(s, row, lastRow, vendor, vendors, !!files);
+  const anonymous = !row && kind === "active";
+  const context = bubbleContext(anonymous ? null : s, row, lastRow, vendors, !!files);
   const power = bubbleIntensity(row);
   const [expanded, expand] = useState(false);
   const logId = useId();
@@ -152,7 +152,7 @@ export function Companion({ s, locale, vendor, vendors, pinned, status, fallback
     >
       {id && <BubbleFrame id={id} />}
       <Speech
-        key={row?.id ?? lastRow ?? vendor.id}
+        key={anonymous ? "session" : row?.id ?? lastRow ?? vendor.id}
         id={id}
         context={context}
         onPose={onPose}
@@ -160,7 +160,7 @@ export function Companion({ s, locale, vendor, vendors, pinned, status, fallback
         row={row}
         kind={kind}
         zh={zh}
-        fallback={fallback}
+        fallback={anonymous ? (zh ? "活跃任务" : "Active task") : fallback}
         slot={id ? teams[id].slot : 17}
         now={s?.ts ?? 0}
         logId={logId}

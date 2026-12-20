@@ -34,6 +34,8 @@ dist-ssr
 .env.*
 !.env.example
 !.env.sample
+/.agenthud-update-preview.html
+/doc/*.local.md
 .tauri/
 .agenthud/
 .zbar/

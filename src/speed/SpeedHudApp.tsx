@@ -29,7 +29,8 @@ import {
   intensityForTps,
   type CharacterChoice,
 } from "./speedModel";
-import { resolveVendor, type VendorDef } from "./vendors";
+import type { VendorDef } from "./vendors";
+import { characterId } from "./officeModel";
 import { usePulse } from "./usePulse";
 import { appendReading, type Reading } from "./monitorModel";
 import { Scene } from "./Scene";
@@ -226,7 +227,7 @@ export function SpeedHudApp() {
   // ===== 速度平滑 + 档位导演（rAF；空闲归零）=====
   const targetRef = useRef(0);
   targetRef.current = snapshot ? snapshot.totalTps : 0;
-  // The right panel follows the total. A pinned character follows her own model.
+  // The right panel follows the total. The stage and speech share one work row.
   const actorTarget = useRef<{ id?: string; rate: number }>({ rate: 0 });
   const [actorBand, setActorBand] = useState<PoseBand>("idle");
   const [view, setViewRaw] = useState<{ tps: number; band: PoseBand }>({ tps: 0, band: "idle" });
@@ -281,14 +282,16 @@ export function SpeedHudApp() {
 
   // ===== 角色选择：最快模型自动 / 手选固定；空闲保持上一次厂商 =====
   const lastVendorRef = useRef<VendorDef | null>(null);
-  const latest = snapshot?.actions?.[0];
-  const autoVendor = fastestVendor(snapshot, vendors) ?? (latest && (resolveVendor(latest.model,null,vendors) ?? resolveVendor(latest.source,null,vendors)));
+  // Resolve activity before selecting artwork. A pin never filters work.
+  const actor = useMemo(() => config?.mode === "character"
+    ? bubbleStatus(snapshot, vendors) : null, [snapshot, vendors, config?.mode]);
+  const autoVendor = actor ? actor.row?.vendor : fastestVendor(snapshot, vendors);
   if (autoVendor) lastVendorRef.current = autoVendor;
   const choice: CharacterChoice = useMemo(() => {
     if (!config) {
       return { pack: null, vendor: AGENT_VENDOR, pinned: false };
     }
-    return selectCharacter(packs, snapshot, config.pin, lastVendorRef.current, vendors);
+    return selectCharacter(packs, null, config.pin, lastVendorRef.current, vendors);
   }, [packs, snapshot, config, vendors]);
 
   const [failed, setFailed] = useState<string | null>(null);
@@ -319,11 +322,14 @@ export function SpeedHudApp() {
   const pinned = !!config?.pin;
   const accent = choice.vendor.accent;
   const accent2 = choice.vendor.accent2;
-  const actor = useMemo(() => config?.mode === "character"
-    ? bubbleStatus(snapshot, vendors, choice.vendor, pinned) : null, [snapshot, vendors, choice.vendor, pinned, config?.mode]);
-  actorTarget.current = { id: actor?.row?.id, rate: actor?.row?.tps ?? 0 };
-  const power = bubbleIntensity(actor?.row);
-  const intensity = actor?.row ? power : actor?.kind === "idle" ? 0 : intensityForTps(view.tps);
+  const favorite = choice.pinned && characterId(choice.vendor.packId) ? choice.vendor : undefined;
+  // Unattributed aggregate speed can animate the rig, but is never shown
+  // as a model measurement or used to invent a roster entry.
+  const rate = actor?.row?.tps ?? snapshot?.totalTps ?? 0;
+  actorTarget.current = { id: actor?.row?.id, rate };
+  const awake = actor && actor.kind !== "idle" && actor.kind !== "offline";
+  const intensity = awake ? Math.max(.12, actor.row ? bubbleIntensity(actor.row) : intensityForTps(rate)) : 0;
+  const stageBand = !awake ? "idle" : actorBand === "idle" ? "cruise" : actorBand;
   const workingPose = actor?.row?.taskActive && actor.kind !== "output" &&
     (actor.kind === "active" || actor.kind === "search" ? "think" : "focus");
 
@@ -408,9 +414,9 @@ export function SpeedHudApp() {
 
 
       {config.mode === "dashboard" ? (
-        <Dashboard key={scopeKey} reduced={reducedMotion} snapshot={snapshot} speed={view.tps} band={view.band} locale={locale} series={series} vendors={vendors} record={pulse.record} t={t} preview={preview} />
+        <Dashboard favorite={favorite} key={scopeKey} reduced={reducedMotion} snapshot={snapshot} speed={view.tps} band={view.band} locale={locale} series={series} vendors={vendors} record={pulse.record} t={t} preview={preview} />
       ) : config.mode !== "character" ? (
-        <Scene key={scopeKey} pulse={pulse} mode={config.mode} s={snapshot} vendors={vendors} packs={packs} locale={locale} reduced={reducedMotion} series={series}/>
+        <Scene favorite={favorite} key={scopeKey} pulse={pulse} mode={config.mode} s={snapshot} vendors={vendors} packs={packs} locale={locale} reduced={reducedMotion} series={series}/>
       ) : (
         <CharacterStage
           key={stage.pack ? stage.pack.dir + ":" + stage.pack.packVersion : config.customImage ?? "none"}
@@ -418,7 +424,7 @@ export function SpeedHudApp() {
           adapter={stage.adapter}
           placeholder={downloadFailed ? t("char.failed") : missingId ? t("char.download") : !scanned || config.customImage ? t("char.loading") : t("char.missing")}
           retry={downloadFailed ? retryDownload : undefined}
-          desiredBand={actor?.row ? actorBand : actor?.kind === "active" ? "cruise" : "idle"}
+          desiredBand={stageBand}
           poseOverride={greeting ?? focused ?? forcedPose}
           intensity={greeting || focused ? Math.max(.25,intensity) : intensity}
           customImage={IS_TAURI ? config.customImage : null}
@@ -430,7 +436,7 @@ export function SpeedHudApp() {
       )}
 
       {config.mode === "character" && <Wings snapshot={snapshot} reduced={reducedMotion} band={active ? view.band : "idle"} locale={locale} fallback={displayName} history={history} />}
-      {config.mode==="character" && <MemoCompanion key={scopeKey+choice.vendor.id} status={actor} onPose={setResponding} files={config.bubbleFiles} fallback={displayName} s={snapshot} locale={locale} vendor={choice.vendor} vendors={vendors} pinned={pinned}/>}
+      {config.mode==="character" && <MemoCompanion key={scopeKey+choice.vendor.id} status={actor} onPose={setResponding} files={config.bubbleFiles} fallback={displayName} s={snapshot} locale={locale} vendor={choice.vendor} vendors={vendors}/>}
       {downloadFailed && stage.pack?.origin === "crew" && stageInfo.phase === "ready" && (
         <button className="bubble-retry" title={t("char.failed")} onClick={retryDownload}>
           {locale === "zh" ? "内置角色 · 重试下载" : "Bundled · Retry download"}

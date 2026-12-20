@@ -1,4 +1,4 @@
-import type { Member } from "./roster";
+import { isWorking, type Member } from "./roster";
 
 // Keys are the signed character catalog's pack IDs, never seat numbers or provider aliases.
 // Hair, tips, iris, jacket, trim, fringe, hairstyle.
@@ -72,7 +72,7 @@ export function updateRoster(old: Worker[], live: Member[], now: number, size = 
     } else {
       const away = m.away ?? now;
       if (now - away < linger)
-        resting.push({ ...m, away, helpers: 0, kind: "idle", streams: 0, tps: 0, estimated: false });
+        resting.push({ ...m, away, taskActive: false, helpers: 0, kind: "idle", streams: 0, tps: 0, estimated: false });
     }
   }
   for (const m of current.values()) staying.push({ ...m, since: now, arrival: now, away: null });
@@ -106,7 +106,7 @@ export function pose(m: Worker, now: number, cue: Cue | null): Motion {
     if (gap < 0) return "pause";
     return gap < 3500 ? "stretch" : gap < 8000 ? "coffee" : "nap";
   }
-  if (m.streams > 0) return "work";
+  if (isWorking(m)) return "work";
   // Stagger breaks by stable identity even for sessions that started together.
   const age = now - m.since;
   const cycle = (age + (hash % 38000)) % 61000;

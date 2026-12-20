@@ -79,11 +79,11 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
     ok(lines.every(a=>a.length===3 && a[0]!==a[1] && a.every(Boolean)),key+" has two distinct takes and English");
     ok(lines.every(a=>a[0].length<=11 && a[1].length<=11 && a[2].length<=24),key+" fits a compact speech line");
   }
-  const gpt=vendors.VENDORS.find(v=>v.packId==="gpt");
   const e={source:"codex",model:"gpt-6",at:200};
   const row={id:scenes.memberId(e.source,e.model),kind:"edit",tps:80,streams:1};
   const s={ts:2000,cues:[{...e,kind:"edit",file:"app.tsx"},{...e,kind:"build",result:"failed"}],delegations:[{...e,target:"deepseek-v4"}]};
-  const ctx=(files=true,subject=row)=>bubble.bubbleContext(s,subject,undefined,gpt,vendors.VENDORS,files);
+  const ctx=(files=true,subject=row)=>bubble.bubbleContext(s,subject,undefined,vendors.VENDORS,files);
+  eq(bubble.bubbleContext(s,undefined,undefined,vendors.VENDORS,true).check,undefined,"unrelated cue never follows a skin");
   eq(ctx(false).file,false,"filename off by default");
   eq(ctx().file,"app.tsx","opt-in matching edit");
   eq(ctx().check.result,"failed","build error cue");
@@ -104,18 +104,62 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
 
 // Work bubble must not report the entire dashboard as a pinned model's work.
 {
-  const {bubble:{observeRate,observeStep,bubbleStatus,elapsedText}}=await import(pathToFileURL(outfile).href);
-  const gpt=vendors.VENDORS.find(v=>v.packId==="gpt");
+  const {bubble:{observeRate,observeStep,bubbleStatus,elapsedText,bubbleIntensity}}=await import(pathToFileURL(outfile).href);
   const s={activeSessions:2,totalTps:120,models:[{source:"dsh",modelId:"deepseek",provider:"deepseek",tps:120,streams:1,estimated:false}]};
-  const read=()=>bubbleStatus(s,vendors.VENDORS,gpt,true);
-  eq(read().kind,"idle","pinned idle model does not inherit other models' activity");
+  const read=()=>bubbleStatus(s,vendors.VENDORS);
+  eq(read().kind,"output","idle pinned artwork follows live output");
+  eq(read().row.vendor.packId,"deepseek","show the real provider behind a pinned companion");
+  eq(read().row.source,"dsh","preserve the source of borrowed work");
+  const activity = (data) => bubbleStatus(data,vendors.VENDORS);
+  const recent = {...s.models[0],modelId:"deepseek-v4-flash",streams:0,tps:227,estimated:true};
+  const screenshot = activity({activeSessions:1,activeStreams:0,totalTps:227,models:[recent]});
+  eq(screenshot.kind,"recent","recent speed without a live stream is not rest or streaming");
+  eq(screenshot.row.tps,227,"recent speed still drives the character");
+  ok(bubbleIntensity(screenshot.row)>0,"recent speed keeps the rig awake");
+  ok(screenshot.row.estimated,"preserve estimated speed");
+  eq(activity({...s,models:[]}).kind,"active","no model details during an active session");
+  eq(activity({models:[],activeSessions:1,totalTps:0}).row,undefined,"no invented rate while waiting");
+  eq(activity({models:[],activeSessions:0,totalTps:0}).kind,"idle","true rest after completion");
+  const task = {source:"dsh",model:"deepseek",kind:"search",at:1200};
+  eq(activity({models:[],actions:[task]}).kind,"search","tool work without output");
+  const other = {source:"codex",modelId:"gpt-6",tps:300,streams:0,estimated:false};
+  eq(activity({...s,models:[other,...s.models]}).row.vendor.packId,"deepseek","live task beats trailing pinned sample");
+  eq(activity({...s,models:[...s.models,recent],totalTps:347}).row.tps,120,"never copy total onto one model");
   s.actions=[{source:"codex",model:"gpt-6",kind:"read",at:1000}];
-  eq(read().kind,"read","tool-only work without a speed sample");
-  eq(read().row.tps,0,"tool-only activity never invents a rate");
+  eq(read().row.tps,120,"a pinned character's tool-only task cannot mask another stream");
+  const tools=activity({models:[],actions:s.actions});
+  eq(tools.kind,"read","tool-only work without a speed sample");
+  eq(tools.row.tps,0,"tool-only activity never invents a rate");
   s.models.push({source:"codex",modelId:"gpt-6",tps:42,streams:2,estimated:true});
-  eq(read().row.tps,42,"bubble displays the selected model speed");
-  ok(read().row.estimated,"model estimate marker survives");
-  eq(bubbleStatus(null,vendors.VENDORS,gpt,true).kind,"offline","lost snapshot is distinct from idle");
+  s.totalTps=162;
+  eq(read().row.tps,120,"faster live stream wins even when a slower model matches the skin");
+  const single = {...s,models:[s.models[1]],totalTps:42};
+  eq(activity(single).row.tps,42,"one real model's speed survives");
+  ok(activity(single).row.estimated,"model estimate marker survives");
+  eq(activity(single).kind,"read","matching action follows the actual agent");
+  const group=scenes.roster(s,vendors.VENDORS);
+  const rows=scenes.roster(single,vendors.VENDORS);
+  const {race,city,dial}=await import(pathToFileURL(outfile).href);
+  for(const v of vendors.VENDORS) {
+    const choice=model.selectCharacter([],single,v.id);
+    const styled=scenes.dressSolo(rows,choice.vendor);
+    eq(scenes.appearance(styled[0]).packId,v.packId,"chosen artwork "+v.id);
+    eq(styled[0].vendor.packId,"gpt","original provider "+v.id);
+    eq(race.startingGrid(styled)[0].team,v.packId,"driver skin "+v.id);
+    eq(dial.runningMembers(styled)[0].tps,42,"dial actual rate "+v.id);
+    eq(city.cityOrder([],styled)[0],rows[0].id,"city keeps actual model id "+v.id);
+    eq(scenes.dressSolo(group,choice.vendor),group,"keep concurrent models distinct "+v.id);
+  }
+  const tail = activity({models:[recent],actions:[{source:recent.source,model:recent.modelId,kind:"idle",at:1500}]});
+  eq(tail.kind,"recent","idle cue cannot cancel a positive measurement");
+  const seated=office.updateRoster([], [tail.row], 100)[0];
+  eq(office.pose(seated,42000,null),"work","office stays at work during recent output");
+  eq(office.pose(office.updateRoster([seated],[],55000)[0],55001,null),"pause","office rests after sample expires");
+  ok(scenes.snapshotActive({models:[],actions:s.actions}),"tool-only activity shared by all modes");
+  eq(activity({models:[],actions:[task,...s.actions]}).kind,"search","latest tool wins across agents");
+  eq(activity({models:[{...recent,source:"external",modelId:"private-model",provider:"private"}]}).row.tps,227,
+    "unrecognized provider remains visible");
+  eq(bubbleStatus(null,vendors.VENDORS).kind,"offline","lost snapshot is distinct from idle");
   let history=observeStep([],"read",1000);
   eq(observeStep(history,"read",2000),history,"repeated polls do not restart the activity timer");
   for(const [i,k] of ["edit","shell","output"].entries())history=observeStep(history,k,3000+i*1000);

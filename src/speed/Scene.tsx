@@ -6,7 +6,7 @@ import { type VendorDef } from "./vendors";
 import { makeT, type SpeedLocale } from "./i18n";
 import { Crew } from "./Crew";
 import { formatTpsCompact } from "./format";
-import { roster, type Member } from "./roster";
+import { dressSolo, snapshotActive, roster, type Member } from "./roster";
 import { Office } from "./Office";
 import { hasOfficeSheets } from "./officeFrames";
 import { City } from "./City";
@@ -19,6 +19,7 @@ const drag = { "data-tauri-drag-region": "" };
 
 export function Scene({
   pulse,
+  favorite,
   mode,
   s,
   vendors,
@@ -27,6 +28,7 @@ export function Scene({
   reduced,
   series,
 }: Props & {
+  favorite?: VendorDef;
   pulse: ReturnType<typeof usePulse>;
   mode: SpeedHudMode;
   packs: SpeedCharacterPack[];
@@ -35,15 +37,15 @@ export function Scene({
 }) {
   const zh = locale === "zh",
     t = makeT(locale);
-  const rows = roster(s, vendors);
+  const rows = dressSolo(roster(s, vendors), favorite);
   const [device, switchDevice] = useState("");
   const rooms = mode === "office" ? (s?.network?.devices.filter((d) => d.included && d.models) ?? []) : [];
   const room = rooms.find((d) => d.id === device);
-  const roomRows = room ? roster(s, vendors, room) : rows;
+  const roomRows = room ? dressSolo(roster(s, vendors, room), favorite) : rows;
   useEffect(() => {
     if (!room) switchDevice("");
   }, [room]);
-  const active = !!s && (s.activeSessions > 0 || s.totalTps > 0 || s.activeStreams > 0);
+  const active = snapshotActive(s);
   const [sample, setSample] = useState<number | null>(null);
   const [demoWork, setDemoWork] = useState(false);
   const mayPreview = mode === "office" && !!s && !active && rows.length === 0;

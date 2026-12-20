@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SpeedHudSnapshot } from "./types";
 import { getSpeedHudSnapshot } from "./api";
 import { VENDORS } from "./vendors";
-import { actionLabel, roster, type Member } from "./roster";
+import { actionLabel, roster, snapshotActive, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
 import { FeaturedArt, Portrait, paint } from "./MonitorArt";
 import { IS_TAURI } from "./preview";
@@ -163,7 +163,7 @@ export function City({ s, rows, stats, record, zh, reduced }: Props) {
   const weatherLabel = weatherNames[weather][zh ? 0 : 1];
   const viewLabel = scenic ? (zh ? "显示地标" : "Show markers") : zh ? "纯景模式" : "Scenery";
   const tps = s?.totalTps ?? 0;
-  const active = !!selected || !!s?.activeSessions || tps > 0;
+  const active = !!selected || snapshotActive(s);
   const share = selected && tps > 0 ? Math.min(100, (selected.tps / tps) * 100) : 0;
   return (
     <main
@@ -323,9 +323,15 @@ export function City({ s, rows, stats, record, zh, reduced }: Props) {
               <div className="city-empty">
                 <OrbitIcon />
                 <div>
-                  <b>{zh ? "城市待机中" : "City at rest"}</b>
+                  <b>{active ? (zh ? "工作中" : "Working") : zh ? "城市待机中" : "City at rest"}</b>
                   <p>
-                    {zh ? "模型开始工作后，对应的地标会亮起" : "Landmarks light up when models start working"}
+                    {active
+                      ? zh
+                        ? "等待模型明细"
+                        : "Waiting for model details"
+                      : zh
+                        ? "模型开始工作后，对应的地标会亮起"
+                        : "Landmarks light up when models start working"}
                   </p>
                 </div>
               </div>

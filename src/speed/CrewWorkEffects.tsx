@@ -1,6 +1,6 @@
 import { type CSSProperties, useId } from "react";
 import { formatTpsCompact } from "./format";
-import type { Member } from "./roster";
+import { appearance, type Member } from "./roster";
 import { characterPaint } from "./teams";
 import { sprite } from "./furnishings";
 import type { Exchange } from "./rig/crewMotion";
@@ -10,7 +10,7 @@ import "./crewWork.css";
 // Coordinates of the orbit centres in the unscaled 634px stage.
 const centre = (n: number, i: number, detail = false) =>
   detail ? 174.5 : n === 1 ? 317 : n === 2 ? 179.5 + 275 * i : 110.667 + 206.333 * i;
-const paint = (m: Member) => characterPaint(m.vendor?.packId, m.color);
+const paint = (m: Member) => characterPaint(appearance(m)?.packId, m.color);
 const name = (m: Member) => m.vendor?.en ?? m.name;
 
 export function StarLinks({ visible }: { visible: Member[] }) {

@@ -2,16 +2,16 @@ import { useState, type CSSProperties } from "react";
 import { CharacterStage } from "./CharacterStage";
 import { crewAdapter, crewPack } from "./crewAssets";
 import { makeT } from "./i18n";
-import { intensityForTps } from "./speedModel";
+import { bandForTps, intensityForTps } from "./speedModel";
 import { characterId } from "./officeModel";
 import { characterPaint } from "./teams";
 import { Pilot } from "./RaceCar";
-import type { Member } from "./roster";
+import { appearance, type Member } from "./roster";
 import type { CrewGesture } from "./rig/crewMotion";
-type Target = Pick<Member, "id" | "name" | "source" | "color" | "vendor">;
+type Target = Pick<Member, "id" | "name" | "source" | "color" | "vendor" | "artwork">;
 
 export function Portrait({ model }: { model: Target }) {
-  const id = characterId(model.vendor?.packId);
+  const id = characterId(appearance(model)?.packId);
   return (
     <span className="monitor-face" aria-hidden>
       {id ? <Pilot team={id} /> : model.name.slice(0, 1).toUpperCase()}
@@ -19,7 +19,7 @@ export function Portrait({ model }: { model: Target }) {
   );
 }
 export const paint = (m: Target) =>
-  ({ "--paint": characterPaint(m.vendor?.packId, m.color) }) as CSSProperties;
+  ({ "--paint": characterPaint(appearance(m)?.packId, m.color) }) as CSSProperties;
 export function FeaturedArt({
   target,
   model,
@@ -36,10 +36,10 @@ export function FeaturedArt({
   zh: boolean;
 }) {
   const [ready, show] = useState(false);
-  const vendor = target.vendor;
+  const vendor = appearance(target);
   const pack = vendor && crewPack(vendor.packId);
-  const resting = !model;
-  const band = resting ? "idle" : "boost";
+  const speedBand = bandForTps(model?.tps ?? 0, !!model);
+  const band = model && speedBand === "idle" ? "cruise" : speedBand;
   return (
     <div className="monitor-art" data-ready={ready} aria-hidden>
       <div className="beacon" />

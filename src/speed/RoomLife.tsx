@@ -1,3 +1,4 @@
+import { appearance, isWorking } from "./roster";
 import { useState, type CSSProperties } from "react";
 import type { SpeedDevice } from "./types";
 import { characterId, type Worker } from "./officeModel";
@@ -154,7 +155,8 @@ function StudioCat({
   const turn = Math.floor(now / 40000);
   const seat = active.length ? active[turn % active.length] : turn % size;
   // Use the aisle beside the desk while the keyboard is occupied.
-  const busy = !!seats[seat]?.streams;
+  const occupant = seats[seat];
+  const busy = !!occupant && isWorking(occupant);
   const x = 110 + (seat % 3) * 198,
     y = busy ? 207 : 288 + Math.floor((seat + 6 - size) / 3) * 161;
   const t = reduced ? 19 : (now % 40000) / 1000;
@@ -237,7 +239,7 @@ export function RoomLife({
   );
 }
 export function DeskLife({ m, idle, zh }: { m: Worker; idle: boolean; zh: boolean }) {
-  const id = characterId(m.vendor?.packId);
+  const id = characterId(appearance(m)?.packId);
   return (
     <>
       {id && (

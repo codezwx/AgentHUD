@@ -61,7 +61,7 @@ export const speedHud = {
   "speedHud.overridden": "同名自定义包优先",
   "speedHud.pin": "角色固定",
   "speedHud.pinHint":
-    "自动跟随最快模型，也可固定角色。首次启动没有速度数据时默认显示 GPT。",
+    "可自动跟随，也可固定喜欢的角色。任意 Agent 的工作都能驱动她，速度和任务始终归属实际模型。多模型同屏时各自保留专属形象。",
   "speedHud.pinAuto": "自动跟随最快模型",
   "speedHud.pinWithPack": "{vendor}（已安装）",
   "speedHud.pinDownload": "{vendor}（首次使用下载）",
@@ -154,7 +154,7 @@ export const speedHudEn: Record<SpeedHudMessageKey, string> = {
   "speedHud.overridden": "Overridden by custom pack",
   "speedHud.pin": "Character pin",
   "speedHud.pinHint":
-    "Follow the fastest model or pin a character. GPT is the initial idle character.",
+    "Follow automatically or pin a favorite. Any agent can drive her while speed and activity stay with the real model. Models shown together keep their individual artwork.",
   "speedHud.pinAuto": "Auto — follow fastest model",
   "speedHud.pinWithPack": "{vendor} (local pack)",
   "speedHud.pinDownload": "{vendor} (download on first use)",

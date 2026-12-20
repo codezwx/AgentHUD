@@ -5,10 +5,11 @@
  * URL 参数（验证用）：
  *   mode=dashboard|character|race  初始模式（支持全部 HUD_MODES）
  *   cast=solo|all                  单模型 / 全角色阵容
+ *   model=deepseek                单模型预览时独立指定工作模型，可与固定角色不同
  *   work=edit|search|active        单模型的工作动作，可叠加 check=passed|failed|recovered
  *   pack=gpt|<packId>|auto         固定角色包（auto = 自动跟随最快模型）
  *   pose=idle|cruise|boost|...     强制姿势（验证本地 rig 各档位）
- *   state=live|idle|mixed          速度数据形态
+ *   state=live|idle|mixed|recent|session          速度数据形态
  *   tps=168.4                      等比缩放总速度（保持各模型占比）
  *   lang=zh|en                     界面语言
  *   freeze=<ms>                    冻结动画时钟（确定性多帧截图；缺省按真实时钟播放）
@@ -69,15 +70,15 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
   const scaleParam = tpsRaw != null && tpsRaw !== "" ? Number(tpsRaw) : NaN;
   // Preview-only cast sheet for visual regression checks of every builtin vendor.
   const solo = q.get("cast")==="solo";
-  const selected = VENDORS.find(v => v.packId === q.get("pack"));
+  const selected = VENDORS.find(v => v.packId === (q.get("model") ?? q.get("pack")));
   const single = selected
     ? DEMO_MODELS.find(m => m.modelId.startsWith(selected.packId)) ??
       { ...DEMO_MODELS[1], source: "demo", provider: selected.id, modelId: selected.packId }
     : DEMO_MODELS[1];
-  const demo = solo ? [single] : q.get("cast")==="all" ? VENDORS.map((v,i)=>({...DEMO_MODELS[1],source:v.id,provider:v.id,modelId:v.packId,tps:90-i*3,measuredTps:90-i*3,sessions:1,streams:1})) : DEMO_MODELS;
+  const demo = solo ? [state === "recent" ? {...single,streams:0} : single] : q.get("cast")==="all" ? VENDORS.map((v,i)=>({...DEMO_MODELS[1],source:v.id,provider:v.id,modelId:v.packId,tps:90-i*3,measuredTps:90-i*3,sessions:1,streams:1})) : DEMO_MODELS;
   const rawTotal = demo.reduce((a, m) => a + m.tps, 0);
   const scale = Number.isFinite(scaleParam) && scaleParam >= 0 ? scaleParam / rawTotal : 1;
-  const models: SpeedHudModel[] = idle
+  const models: SpeedHudModel[] = idle || state === "session"
     ? []
     : demo.map((m, i) => ({
         ...m,
@@ -114,7 +115,7 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
       })),
     ],
     delegations: !idle && !solo && q.has("relay") ? [{source:"codex",model:"gpt-6.3-astra",at:t0,target:"deepseek-v4.1-flash"}] : [],
-    actions: idle || q.get("cast")==="all" ? [] : solo ? (work ? [{...event,kind:work}] : [])
+    actions: idle || state === "session" || q.get("cast")==="all" ? [] : solo ? (work ? [{...event,kind:work}] : [])
       : [{...event,kind:"edit"},{source:"claude",model:"claude-opus-4-5",kind:"read",at:t0}],
     ts: t0,
     network:q.has("network") ? { status:q.get("network") || "ws", devices:[
@@ -127,8 +128,8 @@ export function createPreviewSnapshot(nowMs = Date.now()): SpeedHudSnapshot {
     totalTps,
     outputUsdPerSec: idle ? null : totalTps * 0.000012,
     estimated,
-    activeStreams: idle ? 0 : demo.reduce((a,m)=>a+m.streams,0),
-    activeSessions: idle ? 0 : demo.length,
+    activeStreams: idle || state === "session" ? 0 : demo.reduce((a,m)=>a+m.streams,0),
+    activeSessions: idle ? 0 : state === "session" ? 1 : demo.length,
     models,
     performance: {
       ttftAvgMs: idle ? null : 612,

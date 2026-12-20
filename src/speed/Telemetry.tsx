@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { formatCountdown, formatMoney, formatSeconds, formatTokens, formatTpsCompact } from "./format";
 import { characterPaint } from "./teams";
 import { MonitorScope } from "./MonitorScope";
-import { actionLabel, type Member } from "./roster";
+import { appearance, isWorking, snapshotActive, actionLabel, type Member } from "./roster";
 import { seriesFor, type Reading, type Signal } from "./monitorModel";
 import type { SpeedHudSnapshot } from "./types";
 import { Portrait, paint, FeaturedArt } from "./MonitorArt";
@@ -47,7 +47,7 @@ function MetricGlyph({ id }: { id: number }) {
 }
 
 type Frame = { s: SpeedHudSnapshot | null; rows: Member[]; series: Reading[]; stats: ReactNode };
-type Target = Pick<Member, "id" | "name" | "source" | "color" | "vendor">;
+type Target = Pick<Member, "id" | "name" | "source" | "color" | "vendor" | "artwork">;
 
 const percent = (n: number, total: number) =>
   total > 0 ? Math.round(100 * Math.min(1, n / total)) + "%" : "—";
@@ -135,17 +135,22 @@ export function Monitor({
   const [target, select] = useState<Target | null>(null);
   const [page, flip] = useState(0);
   const { s, series, rows, stats } = held ?? live;
-  const active = !!s && (s.activeSessions > 0 || s.totalTps > 0 || s.activeStreams > 0);
-  const models = rows.filter((m) => m.tps > 0 || m.streams > 0 || m.taskActive);
+  const active = snapshotActive(s);
+  const models = rows.filter(isWorking);
   useEffect(() => {
     if (!models.length) return;
     if (tab === "arena" && pair.length < 2) setPair(fillPair(pair, models));
     if (tab === "overlay" && !lines.length) setLines(models.slice(0, 6));
   }, [tab, rows, pair, lines]);
-  const colorOwner = tab === "arena" ? pair[0] : tab === "overlay" ? lines[0] : (target ?? models[0]);
+  // Keep selections by model identity, picking up changes to the active artwork.
+  const selection = (tab === "arena" ? pair : lines).map(
+    (entry) => models.find((m) => m.id === entry.id) ?? entry,
+  );
+  const focused = target && (models.find((m) => m.id === target.id) ?? target);
+  const colorOwner = tab === "arena" || tab === "overlay" ? selection[0] : (focused ?? models[0]);
   const tint =
     theme === "actor" && colorOwner
-      ? characterPaint(colorOwner.vendor?.packId, colorOwner.color)
+      ? characterPaint(appearance(colorOwner)?.packId, colorOwner.color)
       : themeNames[theme][2];
   const total = s?.totalTps ?? 0;
   const pages = Math.max(1, Math.ceil(models.length / 3));
@@ -277,7 +282,7 @@ export function Monitor({
           key={tab}
           overlay={tab === "overlay"}
           models={models}
-          selection={tab === "arena" ? pair : lines}
+          selection={selection}
           choose={tab === "arena" ? setPair : setLines}
           zh={zh}
           seconds={seconds}
@@ -294,9 +299,9 @@ export function Monitor({
             zh={zh}
             paused={!!held}
           />
-          {target ? (
+          {focused ? (
             <Spotlight
-              target={target}
+              target={focused}
               models={models}
               zh={zh}
               total={total}
@@ -360,7 +365,15 @@ export function Monitor({
                 </button>
               ))}
               {!models.length && (
-                <p className="monitor-empty">{zh ? "当前没有活跃模型" : "No active models"}</p>
+                <p className="monitor-empty">
+                  {active
+                    ? zh
+                      ? "工作中，等待模型明细"
+                      : "Working · Waiting for model details"
+                    : zh
+                      ? "当前没有活跃模型"
+                      : "No active models"}
+                </p>
               )}
             </div>
           ) : (
@@ -386,9 +399,13 @@ export function Monitor({
                       ? zh
                         ? "等待连接"
                         : "Connecting"
-                      : zh
-                        ? "等待模型开始工作"
-                        : "Waiting for model activity"}
+                      : active
+                        ? zh
+                          ? "工作中，等待模型明细"
+                          : "Working · Waiting for details"
+                        : zh
+                          ? "等待模型开始工作"
+                          : "Waiting for model activity"}
                   </span>
                 )}
                 <button className="monitor-more" disabled={!models.length} onClick={() => expand(true)}>

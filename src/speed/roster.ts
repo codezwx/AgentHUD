@@ -25,11 +25,39 @@ export interface Member {
   name: string;
   source: string;
   vendor: VendorDef | null;
+  /** Optional artwork only. Never use it for grouping, ranking or work events. */
+  artwork?: VendorDef;
   kind: WorkKind;
   tps: number;
   estimated: boolean;
   streams: number;
   color: string;
+}
+
+export function isWorking(m: Member) {
+  return m.tps > 0 || m.streams > 0 || !!m.taskActive;
+}
+
+export function snapshotActive(s: SpeedHudSnapshot | null) {
+  return (
+    !!s &&
+    (s.totalTps > 0 ||
+      s.activeSessions > 0 ||
+      s.activeStreams > 0 ||
+      !!s.models?.some((m) => m.tps > 0 || m.streams > 0) ||
+      !!s.actions?.some((a) => a.kind !== "idle" && a.kind !== "recent"))
+  );
+}
+
+export function appearance(m: Pick<Member, "vendor" | "artwork">) {
+  return m.artwork ?? m.vendor;
+}
+
+// A single performer can wear the user's chosen skin. In a group the distinct
+// identities must remain recognizable, including the two sides of a race.
+export function dressSolo(rows: Member[], favorite?: VendorDef) {
+  if (!favorite || rows.length !== 1) return rows;
+  return [{ ...rows[0], artwork: favorite }];
 }
 
 export function roster(s: SpeedHudSnapshot | null, vendors: VendorDef[], room?: SpeedDevice): Member[] {
@@ -51,7 +79,8 @@ export function roster(s: SpeedHudSnapshot | null, vendors: VendorDef[], room?: 
       prior.tps += tps;
       prior.estimated ||= estimated;
       prior.streams += streams;
-      if (streams) prior.kind = "output";
+      if (prior.streams) prior.kind = "output";
+      else if (prior.tps > 0) prior.kind = "recent";
       return;
     }
     rows.set(id, {
@@ -81,8 +110,8 @@ export function roster(s: SpeedHudSnapshot | null, vendors: VendorDef[], room?: 
     const id = memberId(a.source, a.model);
     if (!rows.has(id)) add(a.source, a.model, 0, false, 0, a.kind);
     const row = rows.get(id)!;
-    row.kind = a.kind;
     row.taskActive = a.kind !== "recent" && a.kind !== "idle";
+    row.kind = row.taskActive ? a.kind : row.streams > 0 ? "output" : row.tps > 0 ? "recent" : a.kind;
     if (a.kind === "delegate") row.helpers = (row.helpers ?? 0) + 1;
   }
   return [...rows.values()].sort((a, b) => b.tps - a.tps || a.id.localeCompare(b.id));

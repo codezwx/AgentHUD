@@ -1,6 +1,6 @@
 import { characterId, type CharacterId } from "./officeModel";
 import { teams } from "./teams";
-import type { Member } from "./roster";
+import { appearance, type Member } from "./roster";
 import type { Reading } from "./monitorModel";
 import { formatTpsCompact } from "./format";
 
@@ -66,7 +66,7 @@ const inks: Record<CharacterId, string> = {
 export function plotColors(entries: Member[]) {
   const used: string[] = [];
   return entries.map((m) => {
-    const id = characterId(m.vendor?.packId);
+    const id = characterId(appearance(m)?.packId);
     const base = id ? inks[id] : "#88ffe0";
     const repeat = used.filter((c) => c === base).length;
     used.push(base);

@@ -1,5 +1,5 @@
 import { formatTpsCompact } from "./format";
-import type { raceRows } from "./roster";
+import { appearance, type raceRows } from "./roster";
 import { resolveVendor } from "./vendors";
 import { characterId } from "./officeModel";
 import { teams } from "./teams";
@@ -22,7 +22,7 @@ export function startingGrid(entries: Entrant[]) {
   const leader = entries[0];
   return entries.slice(0, 6).map((entry, i) => {
     const number = teamNumber(entry.id);
-    const vendor = "vendor" in entry ? entry.vendor : null;
+    const vendor = "vendor" in entry ? appearance(entry) : null;
     const team = characterId(vendor?.packId);
     const tied = entry.tps === leader.tps;
     return {

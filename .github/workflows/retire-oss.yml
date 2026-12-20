@@ -1,0 +1,78 @@
+name: 清理上一版 AgentHUD OSS 文件
+
+# 仅在本机发布并回读 Gitee 更新清单后手动运行。推送版本标签不会触发。
+on:
+  workflow_dispatch:
+    inputs:
+      current:
+        description: 已验证的当前版本号（如 2.3.1）
+        required: true
+        type: string
+      previous:
+        description: 确认清理的上一版本号（如 2.3.0）
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  retire:
+    if: github.repository == 'codezwx/AgentHUD' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: agenthud-oss-v${{ inputs.previous }}
+    env:
+      CURRENT: ${{ inputs.current }}
+      PREVIOUS: ${{ inputs.previous }}
+      BASE: https://oss.chacca.net/agenthud/releases
+    steps:
+      - name: 检查最近两次正式发行及新清单
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for v in "$CURRENT" "$PREVIOUS"; do
+            [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          done
+          [[ "$CURRENT" != "$PREVIOUS" ]]
+          [[ "$(printf '%s\n' "$CURRENT" "$PREVIOUS" | sort -V | tail -1)" == "$CURRENT" ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases" > releases.json
+          jq -e --arg new "v$CURRENT" --arg old "v$PREVIOUS" '
+            [.[] | select(.draft == false and .prerelease == false) | .tag_name][:2] == [$new,$old]
+          ' releases.json
+          [[ "$(gh api "$repo/releases/latest" --jq .tag_name)" == "v$CURRENT" ]]
+          curl -fsS "$BASE/v$CURRENT/latest.json" -o oss.json
+          gh release download "v$CURRENT" --repo "$GITHUB_REPOSITORY" --pattern gitee-latest.json
+          jq -e --arg v "$CURRENT" --arg base "$BASE/v$CURRENT/" --slurpfile oss oss.json '
+            .version == $v and $oss[0].version == $v and
+            (.platforms | keys) == ["darwin-aarch64","darwin-x86_64","windows-x86_64"] and
+            ((.platforms[].url |= ($base + (split("/") | last))) | .platforms == $oss[0].platforms)
+          ' gitee-latest.json
+      - name: 仅删除上一版的八个安装与签名文件和版本清单
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AGENTHUD_OSS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AGENTHUD_OSS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
+          aws configure set default.s3.addressing_style path
+          bucket() { aws --endpoint-url https://oss.chacca.net s3api "$@" --bucket agenthud; }
+          prefix="releases/v$PREVIOUS/"
+          files=(AgentHUD_"$PREVIOUS"_x64-setup.exe{,.sig}
+                 AgentHUD_{aarch64,x64}.app.tar.gz{,.sig}
+                 AgentHUD_"$PREVIOUS"_{aarch64,x64}.dmg latest.json)
+          for name in "${files[@]}"; do
+            if [[ "$name" != latest.json ]]; then
+              jq -e --arg old "v$PREVIOUS" --arg name "$name" '
+                .[] | select(.tag_name == $old) | any(.assets[]; .name == $name and .size > 0)
+              ' releases.json
+            fi
+          done
+          for name in "${files[@]}"; do
+            bucket delete-object --key "$prefix$name" >/dev/null
+          done
+          bucket list-objects-v2 --prefix "$prefix" --output json > remaining.json
+          jq -e '(.Contents // []) | length == 0' remaining.json

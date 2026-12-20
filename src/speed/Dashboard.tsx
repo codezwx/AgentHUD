@@ -7,7 +7,7 @@ import { IconBolt, IconCalendar, IconCoin, IconLayers, IconShield } from "./comp
 import { DeviceRates, deviceSummary } from "./DeviceRates";
 import { SpeedDial } from "./SpeedDial";
 import { FeaturedArt, paint, Portrait } from "./MonitorArt";
-import { roster, actionLabel, type Member } from "./roster";
+import { appearance, snapshotActive, roster, actionLabel, type Member } from "./roster";
 import { VENDORS, type VendorDef } from "./vendors";
 import { runningMembers, gaugeChoice, dialPref, readDial } from "./dialModel";
 import type { Reading } from "./monitorModel";
@@ -28,6 +28,7 @@ interface Props {
   preview: boolean;
   reduced: boolean;
   series: Reading[];
+  favorite?: VendorDef;
   vendors?: VendorDef[];
   record?: boolean;
 }
@@ -80,7 +81,7 @@ const PilotPanel = memo(function PilotPanel({
   gesture?: CrewGesture;
   open: () => void;
 }) {
-  const role = dialRole(m.vendor?.packId);
+  const role = dialRole(appearance(m)?.packId);
   const [covered, cover] = useState(false);
   const interacting = !!pose && !!role;
   useEffect(() => {
@@ -263,7 +264,7 @@ function Details({ s, t, zh, models, fixed, select, back, initialDevices }: Deta
                       ? "↻ 恢复自动跟随"
                       : "↻ Follow fastest"
                     : zh
-                      ? "自动跟随 · 点模型固定角色"
+                      ? "自动跟随 · 点模型固定关注"
                       : "Auto · Select a model to pin"}
                 </button>
               )}
@@ -300,6 +301,7 @@ export function Dashboard({
   t,
   preview,
   reduced,
+  favorite,
   vendors = VENDORS,
   record = false,
 }: Props) {
@@ -343,10 +345,12 @@ export function Dashboard({
     const timer = window.setTimeout(() => signal(undefined), exchangeMs);
     return () => clearTimeout(timer);
   }, [gesture]);
-  const last = dialRole(current?.vendor?.packId);
+  const last = current && favorite ? dialRole(favorite.packId) : dialRole(current?.vendor?.packId);
   const role = trial ?? last;
   const design = role ? skins[role] : null;
-  const pilot = trial ? catalog.find((entry) => entry.role === trial)?.member : !pref.solo && current;
+  const pilot = trial
+    ? catalog.find((entry) => entry.role === trial)?.member
+    : !pref.solo && current && (favorite ? { ...current, artwork: favorite } : current);
   const [sweep, replay] = useState(0);
   const ready = !!s;
   useEffect(() => {
@@ -413,7 +417,7 @@ export function Dashboard({
       ? band === "idle"
         ? actionLabel("output", zh)
         : t(`status.${band}`)
-      : s.activeStreams || s.activeSessions || models.some((m) => m.taskActive)
+      : snapshotActive(s)
         ? actionLabel("active", zh)
         : t("status.idle");
   function update(next: typeof pref) {
@@ -429,7 +433,13 @@ export function Dashboard({
     if (id && pref.solo) update({ ...pref, solo: false });
     show(null);
   }
-  const member = current ? current.source + " · " + current.name : t("status.subIdle");
+  const member = current
+    ? current.source + " · " + current.name
+    : snapshotActive(s)
+      ? zh
+        ? "工作中，等待模型明细"
+        : "Working · Waiting for details"
+      : t("status.subIdle");
   const toggle = pref.solo ? (zh ? "显示角色" : "Show pilot") : zh ? "纯表盘" : "Dial only";
   const label = zh ? "查看模型与额度" : "Models and quota";
   return (
@@ -487,7 +497,7 @@ export function Dashboard({
               gesture={gesture}
               zh={zh}
               reduced={reduced}
-              record={record && pilot === models[0] && pilot.tps > 0}
+              record={record && !trial && pilot.id === models[0]?.id && pilot.tps > 0}
               pinned={!!fixed}
               open={openModels}
             />

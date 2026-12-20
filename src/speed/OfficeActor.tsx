@@ -1,3 +1,4 @@
+import { appearance, isWorking } from "./roster";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "./types";
@@ -123,7 +124,7 @@ function Portrait({
 
 export function OfficeInstall({ m, zh, inline = false }: { m: Worker; zh: boolean; inline?: boolean }) {
   const [state, set] = useState<"idle" | "loading" | "error">("idle");
-  const id = m.vendor?.packId;
+  const id = appearance(m)?.packId;
   const install = async () => {
     if (!id || !IS_TAURI || state === "loading") return;
     set("loading");
@@ -140,7 +141,7 @@ export function OfficeInstall({ m, zh, inline = false }: { m: Worker; zh: boolea
       disabled={!id || !IS_TAURI || state === "loading"}
       onClick={() => void install()}
     >
-      {!inline && <b>{m.vendor?.en ?? m.name}</b>}
+      {!inline && <b>{appearance(m)?.en ?? m.name}</b>}
       <span>
         {state === "loading"
           ? zh
@@ -230,12 +231,12 @@ export function OfficeActor({
   const ref = useRef<HTMLDivElement>(null);
   const player = useRef<RigPlayer | null>(null);
   const artwork = useRef<HTMLCanvasElement>(null);
-  const id = pack?.id ?? m.vendor?.packId;
+  const id = pack?.id ?? appearance(m)?.packId;
   const [loadedPose, ready] = useState<string | null>(null);
   const animate = !!pack || (!reduced && hasOfficeSheets(id));
   const live = animate && !!loadedPose && loadedPose !== "error";
   const fallback = !live && (!pack || (loadedPose === "error" && pack.origin !== "extra"));
-  const still = fallback ? deskPortrait(id, m.streams > 0 || m.tps > 0) : undefined;
+  const still = fallback ? deskPortrait(id, isWorking(m)) : undefined;
   const team = characterId(id);
   const [seatReady, setSeatReady] = useState(false);
   const showKeyboard = !!team && !reduced && pack?.origin !== "extra";

@@ -1,3 +1,4 @@
+import { snapshotActive } from "./roster";
 import { memo } from "react";
 import { formatMoney, formatSeconds, formatTokens, formatTpsCompact, modelDisplayName } from "./format";
 import { resolveVendor } from "./vendors";
@@ -68,10 +69,13 @@ export function Wings({ snapshot: s, reduced, band, locale, history }: Props) {
         </div>
         <SpeedDigits target={s?.totalTps ?? 0} estimated={!!s?.estimated} reduced={reduced} />
         <div className="wing-unit">
-          tok/s <b>{moods[band][zh ? 0 : 1]}</b>
+          tok/s{" "}
+          <b>
+            {band === "idle" && snapshotActive(s) ? (zh ? "工作中" : "Working") : moods[band][zh ? 0 : 1]}
+          </b>
         </div>
       </div>
-      {s && (active || s.activeSessions > 0 || s.activeStreams > 0) && (
+      {s && (active || snapshotActive(s)) && (
         <div className="wing wing-perf">
           {active && (
             <div>

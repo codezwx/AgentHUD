@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import { sites, flowRate, type Weather } from "./cityModel";
-import type { Member } from "./roster";
+import { appearance, type Member } from "./roster";
 import { characterPaint } from "./teams";
 
 interface Lights {
@@ -86,7 +86,7 @@ export function HarborLights(props: Lights) {
       district.forEach((m, i) => {
         if (!m) return;
         const [x, y] = sites[i];
-        const ink = characterPaint(m.vendor?.packId, m.color);
+        const ink = characterPaint(appearance(m)?.packId, m.color);
         const strength = flowRate(m.tps * 3);
         c.globalAlpha = 0.1 + 0.22 * strength;
         const beam = c.createLinearGradient(x, 626, x, y - 130);
@@ -109,7 +109,7 @@ export function HarborLights(props: Lights) {
         if (!m || !district[0]) continue;
         const [x, y] = sites[i],
           [u, v] = sites[0];
-        const ink = characterPaint(m.vendor?.packId, m.color);
+        const ink = characterPaint(appearance(m)?.packId, m.color);
         const mid = Math.min(y, v) - 185;
         c.globalAlpha = 0.25;
         c.lineWidth = 1.8;
@@ -200,7 +200,7 @@ export function Ferry({ model }: { model?: Member }) {
       ref={boat}
       viewBox="0 0 1536 140"
       aria-hidden
-      style={{ color: model ? characterPaint(model.vendor?.packId, model.color) : undefined }}
+      style={{ color: model ? characterPaint(appearance(model)?.packId, model.color) : undefined }}
     >
       <defs>
         <linearGradient id="wake">

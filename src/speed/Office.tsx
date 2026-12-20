@@ -1,5 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { slots, actionLabel, type Member } from "./roster";
+import { appearance, isWorking, slots, actionLabel, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
 import {
   deskCount,
@@ -112,7 +112,7 @@ export function Office({
   reduced?: boolean;
 }) {
   const now = ts ?? 0;
-  const rows = members.map((m) => ({ ...m, color: characterPaint(m.vendor?.packId, m.color) }));
+  const rows = members.map((m) => ({ ...m, color: characterPaint(appearance(m)?.packId, m.color) }));
   const [decor, changeDecor] = useDecor(roomId);
   const [menu, setMenu] = useState(false);
   const [layout, setLayout] = useState<OfficeLayout>(() => {
@@ -136,11 +136,13 @@ export function Office({
       localStorage.setItem("office-desks", String(n));
     } catch {}
   };
-  const packFor = (m: Member) =>
-    m.vendor
-      ? (packs.find((p) => p.id === m.vendor!.packId) ?? packs.find((p) => packMatchesVendor(p, m.vendor!)))
+  const packFor = (m: Member) => {
+    const vendor = appearance(m);
+    return vendor
+      ? (packs.find((p) => p.id === vendor.packId) ?? packs.find((p) => packMatchesVendor(p, vendor)))
       : undefined;
-  const hasActor = (m: Member) => !!packFor(m) || hasOfficeSheets(m.vendor?.packId);
+  };
+  const hasActor = (m: Member) => !!packFor(m) || hasOfficeSheets(appearance(m)?.packId);
   const [page, setPage] = useState(0);
   const [focus, select] = useState("");
   const [frame, setFrame] = useState<OfficeFrame>(() =>
@@ -168,7 +170,10 @@ export function Office({
     frame.now === now &&
     rows.some((row) => {
       const prior = frame.people.find((p) => p.id === row.id);
-      return prior && (prior.kind !== row.kind || prior.streams !== row.streams);
+      return (
+        prior &&
+        (prior.kind !== row.kind || prior.streams !== row.streams || prior.artwork?.id !== row.artwork?.id)
+      );
     });
   if (frame.now !== now || frame.size !== size || activityChanged) {
     const next = frameAt({ ...frame, size }, rows, now);
@@ -193,7 +198,7 @@ export function Office({
       const m = next.people.find((p) => p.id === id);
       return !m ||
         !hasActor(m) ||
-        m.streams > 0 ||
+        isWorking(m) ||
         next.outing?.id === id ||
         next.outing?.other === id ||
         (!reduced && commute(m, i + offset, now, null, offset))
@@ -262,7 +267,7 @@ export function Office({
   );
   const available = seats.map((m, i) => (movement[i] || (m && !packFor(m)) ? undefined : m));
   const selected = seats.find((m, i) => m?.id === focus && movement[i] !== "gone");
-  const lite = selected && !packFor(selected) && hasOfficeSheets(selected.vendor?.packId);
+  const lite = selected && !packFor(selected) && hasOfficeSheets(appearance(selected)?.packId);
   const moving = selected && movement[seats.indexOf(selected)];
   const partner = selected ? neighbor(available, seats.indexOf(selected)) : null;
   const friend = selected
@@ -535,14 +540,7 @@ export function Office({
                 }
               >
                 <div className="desk-top">
-                  {m && (
-                    <DeskLife
-                      key={m.id}
-                      m={m}
-                      idle={!status && (m.kind === "idle" || m.kind === "recent" || m.kind === "active")}
-                      zh={zh}
-                    />
-                  )}
+                  {m && <DeskLife key={m.id} m={m} idle={!status && !isWorking(m)} zh={zh} />}
                   <i className="cup" />
                   <i className="computer">
                     <b />

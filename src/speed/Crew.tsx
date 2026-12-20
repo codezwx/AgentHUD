@@ -8,7 +8,7 @@ import { CharacterStage } from "./CharacterStage";
 import { bandForTps, intensityForTps } from "./speedModel";
 import { makeT } from "./i18n";
 import { packMatchesVendor } from "./vendors";
-import { actionLabel, type Member } from "./roster";
+import { appearance, snapshotActive, isWorking, actionLabel, type Member } from "./roster";
 import { characterId } from "./officeModel";
 import { teams, characterPaint } from "./teams";
 import { sprite } from "./furnishings";
@@ -26,7 +26,7 @@ const hint = (m: Member, zh: boolean) =>
   [m.source, m.name, actionLabel(m.kind, zh), speed(m) + " tok/s"].join(" · ");
 const tint = (m: Member, total: number) =>
   ({
-    "--tint": characterPaint(m.vendor?.packId, m.color),
+    "--tint": characterPaint(appearance(m)?.packId, m.color),
     "--share": (total > 0 ? Math.min(100, (m.tps / total) * 100) : 0) + "%",
     "--energy": intensityForTps(m.tps),
   }) as CSSProperties;
@@ -43,12 +43,12 @@ function Crest() {
 }
 
 function Charm({ m }: { m: Member }) {
-  const id = characterId(m.vendor?.packId);
+  const id = characterId(appearance(m)?.packId);
   return id ? <i aria-hidden className="crew-charm" style={sprite(teams[id].slot)} /> : <Crest />;
 }
 
 function Portrait({ m }: { m: Member }) {
-  const id = characterId(m.vendor?.packId);
+  const id = characterId(appearance(m)?.packId);
   if (!id)
     return (
       <span className="crew-symbol">
@@ -86,10 +86,11 @@ function Actor({
 }) {
   const [ready, show] = useState(false);
   const [failed, fail] = useState(false);
-  const builtin = m.vendor ? crewPack(m.vendor.packId) : undefined;
+  const vendor = appearance(m);
+  const builtin = vendor ? crewPack(vendor.packId) : undefined;
   const current = pack && !failed ? pack : builtin;
   const [phase] = useState(() => Math.random() * 4.65);
-  const busy = m.kind !== "recent" && m.kind !== "idle";
+  const busy = isWorking(m) || (m.kind !== "recent" && m.kind !== "idle");
   const speedBand = bandForTps(m.tps, m.tps > 0);
   const desired = speedBand === "idle" && busy ? "cruise" : speedBand;
   const [band, changeBand] = useState(desired);
@@ -103,14 +104,14 @@ function Actor({
   return (
     <span className="crew-actor" data-ready={ready} data-origin={current?.origin} aria-hidden>
       <Portrait m={m} />
-      {current && m.vendor && (
+      {current && vendor && (
         <CharacterStage
           key={current.dir}
           adapter={current === builtin ? crewAdapter : undefined}
           initialTime={phase}
           crossfade
           gesture={gesture}
-          choice={{ pack: current, vendor: m.vendor, pinned: false }}
+          choice={{ pack: current, vendor, pinned: !!m.artwork }}
           placeholder=""
           desiredBand={band}
           poseOverride={greet ? "greet" : null}
@@ -195,7 +196,7 @@ function Player({
   pick,
   total,
 }: PersonProps & CastProps & { detail: boolean; gesture?: CrewGesture; pick: () => void }) {
-  const vendor = m.vendor;
+  const vendor = appearance(m);
   const pack = vendor
     ? (packs.find((p) => p.id === vendor.packId) ?? packs.find((p) => packMatchesVendor(p, vendor)))
     : undefined;
@@ -260,7 +261,7 @@ function TeamSummary({ members, zh, total }: { members: Member[]; zh: boolean; t
     .map((m) => {
       const from = angle;
       angle += (m.tps * 360) / total;
-      return characterPaint(m.vendor?.packId, m.color) + " " + from + "deg " + angle + "deg";
+      return characterPaint(appearance(m)?.packId, m.color) + " " + from + "deg " + angle + "deg";
     });
   const streams = members.reduce((sum, m) => sum + m.streams, 0);
   const sources = new Set(members.map((m) => m.source).filter(Boolean)).size;
@@ -326,7 +327,7 @@ export function Crew({
   simulated?: boolean;
 }) {
   const [preview, startPreview] = useState<number | null>(null);
-  const active = !!s && (s.activeSessions > 0 || s.activeStreams > 0 || s.totalTps > 0);
+  const active = snapshotActive(s);
   const canPreview = !!s && !active && !rows.length;
   const demo = canPreview && preview !== null;
   useEffect(() => {
