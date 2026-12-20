@@ -590,47 +590,51 @@ struct Monitor {
     checked: i64,
     paths: HashMap<PathBuf, (&'static str, String)>,
     streams: HashMap<PathBuf, Stream>,
-    codex_logs: HashMap<PathBuf, CodexLog>,
+    logs: HashMap<PathBuf, ObservedLog>,
 }
 
-struct CodexLog {
+struct ObservedLog {
     len: u64,
+    checked_at: i64,
     changed_at: Option<i64>,
 }
 
-fn recently_modified(meta: &fs::Metadata, now: i64) -> Option<u64> {
-    let ts = meta
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis() as i64;
-    (ts >= now - STALE && meta.is_file()).then_some(meta.len())
-}
-
-fn recent(path: &Path, now: i64) -> Option<u64> {
-    recently_modified(&path.metadata().ok()?, now)
-}
-
-fn codex_log_len(logs: &mut HashMap<PathBuf, CodexLog>, path: &Path, now: i64) -> Option<u64> {
-    let meta = path.metadata().ok()?;
+fn live_log_len(
+    logs: &mut HashMap<PathBuf, ObservedLog>,
+    path: &Path,
+    source: &str,
+    now: i64,
+) -> Option<u64> {
+    let meta = if source == "copilot" {
+        // Copilot's importer ignores symlinked logs. Use the same rule here.
+        path.symlink_metadata()
+    } else {
+        path.metadata()
+    }
+    .ok()?;
     if !meta.is_file() {
         return None;
     }
     let len = meta.len();
-    let observed = logs.entry(path.to_owned()).or_insert(CodexLog {
+    let observed = logs.entry(path.to_owned()).or_insert(ObservedLog {
         len,
+        checked_at: now,
         changed_at: None,
     });
-    // Windows can defer updating the write time while Codex keeps the log open.
+    observed.checked_at = now;
+    // Windows can defer updating the write time while an agent keeps its log open.
     if observed.len != len {
         observed.len = len;
         observed.changed_at = Some(now);
     }
-    match observed.changed_at {
-        Some(at) if (0..=STALE).contains(&(now - at)) => Some(len),
-        _ => recently_modified(&meta, now),
+    if observed
+        .changed_at
+        .is_some_and(|at| (0..=STALE).contains(&(now - at)))
+    {
+        return Some(len);
     }
+    let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    (modified.as_millis() as i64 >= now - STALE).then_some(len)
 }
 
 impl Monitor {
@@ -640,11 +644,7 @@ impl Monitor {
         }
         self.checked = now;
         self.paths.retain(|path, (source, _)| {
-            if *source == "codex" {
-                codex_log_len(&mut self.codex_logs, path, now).is_some()
-            } else {
-                recent(path, now).is_some()
-            }
+            live_log_len(&mut self.logs, path, source, now).is_some()
         });
         if let Some(dirs) = crate::copilot::session_root().and_then(|p| fs::read_dir(p).ok()) {
             for dir in dirs
@@ -653,7 +653,7 @@ impl Monitor {
                 .filter(|d| d.file_type().is_ok_and(|t| t.is_dir()))
             {
                 let path = dir.path().join("events.jsonl");
-                if recent(&path, now).is_some() && !path.is_symlink() {
+                if live_log_len(&mut self.logs, &path, "copilot", now).is_some() {
                     self.paths.insert(
                         path,
                         (
@@ -670,9 +670,6 @@ impl Monitor {
             ("claude", crate::claude::projects_dir_path()),
         ] {
             if !root.is_dir() {
-                if source == "codex" {
-                    self.codex_logs.clear();
-                }
                 continue;
             }
             let mut candidates = HashSet::new();
@@ -704,8 +701,6 @@ impl Monitor {
                         }
                     }
                 }
-                self.codex_logs
-                    .retain(|path, _| candidates.contains(path) || self.paths.contains_key(path));
             } else if let Ok(projects) = fs::read_dir(&root) {
                 // Newly created sessions are visible before their first DB row.
                 for project in projects.flatten().take(128) {
@@ -736,12 +731,7 @@ impl Monitor {
                 {
                     continue;
                 }
-                let live = if source == "codex" {
-                    codex_log_len(&mut self.codex_logs, &path, now)
-                } else {
-                    recent(&path, now)
-                };
-                if live.is_none() {
+                if live_log_len(&mut self.logs, &path, source, now).is_none() {
                     continue;
                 }
                 let id = match source {
@@ -761,6 +751,8 @@ impl Monitor {
                 self.paths.insert(path, (source, format!("{source}:{id}")));
             }
         }
+        // Keep baselines for this scan's candidates, including currently idle logs.
+        self.logs.retain(|_, log| log.checked_at == now);
         self.streams
             .retain(|path, state| self.paths.contains_key(path) || now - state.last <= LOOKBACK_MS);
     }
@@ -779,12 +771,7 @@ impl Monitor {
         let files = cfg.bubble_files && cfg.mode == "character" && cfg.enabled;
         let mut models = HashMap::new();
         for (path, (source, key)) in &self.paths {
-            let len = if *source == "codex" {
-                codex_log_len(&mut self.codex_logs, path, now)
-            } else {
-                recent(path, now)
-            };
-            let Some(len) = len else {
+            let Some(len) = live_log_len(&mut self.logs, path, source, now) else {
                 continue;
             };
             let stream = self.streams.entry(path.clone()).or_default();
@@ -1074,38 +1061,86 @@ mod tests {
     }
 
     #[test]
-    fn codex_reads_growing_log_with_stale_write_time() {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
+    fn reads_growing_logs_with_stale_write_times() {
+        use ruzstd::encoding::{compress, CompressionLevel};
+
         let now = chrono::Utc::now().timestamp_millis();
         let old = UNIX_EPOCH + std::time::Duration::from_millis((now - STALE - 1_000) as u64);
-        let mut monitor = Monitor::default();
-        let path = file.path().to_owned();
-        let input = event("event_msg", now - 2_000, json!({"type":"user_message"}));
-        writeln!(file, "{input}").unwrap();
-        file.as_file()
-            .set_times(fs::FileTimes::new().set_modified(old))
-            .unwrap();
-        assert_eq!(codex_log_len(&mut monitor.codex_logs, &path, now - 500), None);
+        let start = now - 2_000;
+        let end = now - 250;
+        let mut claude_reply = event("assistant", end, Value::Null);
+        claude_reply["message"] = json!({
+            "id":"reply", "model":"test", "stop_reason":"end_turn",
+            "usage":{"output_tokens":175}
+        });
+        for (source, first, last) in [
+            (
+                "codex",
+                event("event_msg", start, json!({"type":"user_message"})),
+                event("token_usage_record", end, json!({
+                    "model":"test", "thread_id":"a", "response_id":"reply",
+                    "usage":{"output_tokens":175}
+                })),
+            ),
+            ("claude", event("user", start, Value::Null), claude_reply),
+            (
+                "dsh",
+                json!({"type":"step/start", "time":start}),
+                json!({"type":"assistant/message", "time":end, "data":{
+                    "message":{"id":"reply", "source":{"model":"test"}},
+                    "usage":{"outputTokens":175}
+                }}),
+            ),
+            (
+                "copilot",
+                event("user.message", start, Value::Null),
+                event("assistant.message_delta", end, Value::Null),
+            ),
+        ] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            let path = file.path().to_owned();
+            let mut monitor = Monitor::default();
+            let mut write = |event: Value| {
+                let line = format!("{event}\n");
+                if source == "dsh" {
+                    compress(line.as_bytes(), &mut file, CompressionLevel::Uncompressed);
+                } else {
+                    file.write_all(line.as_bytes()).unwrap();
+                }
+                file.as_file()
+                    .set_times(fs::FileTimes::new().set_modified(old))
+                    .unwrap();
+            };
+            write(first);
+            assert_eq!(
+                live_log_len(&mut monitor.logs, &path, source, now - 500),
+                None,
+                "{source}"
+            );
+            write(last);
+            assert!(
+                live_log_len(&mut monitor.logs, &path, source, now).is_some(),
+                "{source}"
+            );
 
-        let done = event(
-            "token_usage_record",
-            now - 250,
-            json!({"model":"gpt-test","thread_id":"a","response_id":"new","usage":{"output_tokens":175}}),
-        );
-        writeln!(file, "{done}").unwrap();
-        file.as_file()
-            .set_times(fs::FileTimes::new().set_modified(old))
-            .unwrap();
-        assert_eq!(recent(&path, now), None);
-        assert!(codex_log_len(&mut monitor.codex_logs, &path, now).is_some());
-
-        monitor.paths.insert(path.clone(), ("codex", "codex:a".into()));
-        monitor.checked = now;
-        let mut samples = Vec::new();
-        monitor.merge(&mut samples, now, &mut Default::default());
-        assert_eq!(samples.len(), 1);
-        assert!(aggregate_live(&samples, now, LIVE_WINDOW_MS).2 > 0.);
-        assert_eq!(codex_log_len(&mut monitor.codex_logs, &path, now + STALE + 1), None);
+            monitor.paths.insert(path.clone(), (source, format!("{source}:a")));
+            monitor.checked = now;
+            let mut samples = Vec::new();
+            let mut activity = super::super::activity::Activity::default();
+            monitor.merge(&mut samples, now, &mut activity);
+            if source == "copilot" {
+                assert!(samples.is_empty());
+                assert_eq!(activity.finish(&mut []).sessions.len(), 1);
+            } else {
+                assert_eq!(samples.len(), 1, "{source}");
+                assert!(aggregate_live(&samples, now, LIVE_WINDOW_MS).2 > 0., "{source}");
+            }
+            assert_eq!(
+                live_log_len(&mut monitor.logs, &path, source, now + STALE + 1),
+                None,
+                "{source}"
+            );
+        }
     }
 
     #[test]

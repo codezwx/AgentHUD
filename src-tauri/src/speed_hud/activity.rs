@@ -14,6 +14,14 @@ fn fresh(now: i64, at: i64, ttl: i64) -> bool {
     at > 0 && (0..=ttl).contains(&now.saturating_sub(at))
 }
 
+fn open_native_db(path: &Path) -> Option<Connection> {
+    // SQLite can reuse WAL pages without changing the file size, and Windows
+    // can defer updating write times. The bounded queries check row timestamps.
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    db.busy_timeout(Duration::from_millis(25)).ok()?;
+    Some(db)
+}
+
 #[derive(Default)]
 pub(super) struct Activity {
     pub delegations: Vec<Delegation>,
@@ -410,25 +418,7 @@ impl Activity {
     }
 
     pub(super) fn native(&mut self, now: i64) {
-        let read = |path: &Path| -> Option<Connection> {
-            // Idle desktop apps can have very large databases. Check both
-            // files so uncheckpointed WAL writes are visible immediately.
-            let mut wal = path.as_os_str().to_owned();
-            wal.push("-wal");
-            if ![path, Path::new(&wal)].iter().any(|p| {
-                p.metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|v| v.duration_since(std::time::UNIX_EPOCH).ok())
-                    .is_some_and(|v| v.as_millis() as i64 >= now - TASK_MS)
-            }) {
-                return None;
-            }
-            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            db.busy_timeout(Duration::from_millis(25)).ok()?;
-            Some(db)
-        };
-        if let Some(db) = read(&crate::minimaxcode::source_db_path()) {
+        if let Some(db) = open_native_db(&crate::minimaxcode::source_db_path()) {
             if let Ok(mut stmt) = db.prepare(
                 "SELECT session_id,ts FROM local_runtime_token_usage ORDER BY rowid DESC LIMIT 128",
             ) {
@@ -443,13 +433,13 @@ impl Activity {
                 }
             }
         }
-        if let Some(db) = crate::db::db_path().ok().and_then(|p| read(&p)) {
+        if let Some(db) = crate::db::db_path().ok().and_then(|p| open_native_db(&p)) {
             self.zcode(&db, now);
         }
-        if let Some(db) = read(&crate::opencodego::db_path()) {
+        if let Some(db) = open_native_db(&crate::opencodego::db_path()) {
             self.opencode(&db, now);
         }
-        if let Some(db) = crate::cursor::cursor_db_path().and_then(|p| read(&p)) {
+        if let Some(db) = crate::cursor::cursor_db_path().and_then(|p| open_native_db(&p)) {
             self.cursor(&db, now);
         }
     }
@@ -496,6 +486,43 @@ mod tests {
         }
         let keys = a.finish(&mut []);
         assert_eq!((keys.sessions.len(), keys.streams.len()), (3, 0));
+    }
+
+    #[test]
+    fn native_activity_reads_reused_wal_with_stale_write_times() {
+        use std::fs::{File, FileTimes};
+        use std::time::UNIX_EPOCH;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.sqlite");
+        let wal = dir.path().join("sessions.sqlite-wal");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE tool_usage(session_id TEXT, started_at INTEGER, status TEXT);
+             PRAGMA wal_checkpoint(TRUNCATE);
+             INSERT INTO tool_usage VALUES ('running',1,'running');
+             PRAGMA wal_checkpoint(RESTART);",
+        ).unwrap();
+        let wal_len = wal.metadata().unwrap().len();
+        let now = chrono::Utc::now().timestamp_millis();
+        writer.execute("UPDATE tool_usage SET started_at=?1", [now - 1]).unwrap();
+        assert_eq!(wal.metadata().unwrap().len(), wal_len);
+        let old = UNIX_EPOCH + Duration::from_millis((now - TASK_MS - 1000) as u64);
+        for file in [&path, &wal] {
+            File::options().write(true).open(file).unwrap()
+                .set_times(FileTimes::new().set_modified(old)).unwrap();
+            assert_eq!(file.metadata().unwrap().modified().unwrap(), old);
+        }
+
+        let reader = open_native_db(&path).unwrap();
+        let mut activity = Activity::default();
+        activity.zcode(&reader, now);
+        assert!(activity.tasks.contains_key("zcode:running"));
+        let mut expired = Activity::default();
+        expired.zcode(&reader, now + TASK_MS);
+        assert!(expired.tasks.is_empty());
     }
 
     #[test]
