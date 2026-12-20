@@ -1,0 +1,582 @@
+.dial-view {
+  --lift: 0px;
+  --heat: 0;
+  --rim: var(--metal, #7bdcff);
+}
+.dial-view[data-stage="1"] {
+  --lift: 9px;
+  --heat: 0.4;
+}
+.dial-view[data-stage="2"] {
+  --lift: 15px;
+  --heat: 0.68;
+}
+.dial-view .orb {
+  background: transparent;
+  box-shadow: none;
+}
+.dial-view .orb-energy {
+  opacity: 0.66;
+}
+.dial-housing,
+.dial-core {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.dial-core > * {
+  position: absolute;
+  pointer-events: none;
+}
+.dial-core .dial-window {
+  pointer-events: auto;
+}
+.dial-core .orb-readout {
+  left: 0;
+  right: 0;
+}
+.dial-housing {
+  isolation: isolate;
+}
+.dial-view:not([data-skin="classic"]) .dial-core {
+  transform: scale(0.815);
+}
+.dial-view:not([data-skin="classic"]) .orb-readout .speed-digits {
+  letter-spacing: -2px;
+}
+.dial-view:not([data-skin="classic"]) .orb .dial-window {
+  font-size: 16px;
+  top: 71%;
+  background: #080f246e;
+}
+.dial-view:not([data-skin="classic"]) .orb .dial-window:hover {
+  background: #ffffff26;
+}
+.dial-view:not([data-skin="classic"]) .orb-readout > b {
+  font-size: 18px;
+}
+.dial-view:not([data-skin="classic"]) .dial-wave {
+  width: 42%;
+  left: 29%;
+}
+.gauge-cell {
+  display: block;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.gauge-cell img {
+  position: absolute;
+  width: 300%;
+  height: 200%;
+  max-width: none;
+  user-select: none;
+}
+.gauge-plate {
+  position: absolute;
+  inset: 1.7%;
+  transition: transform 0.6s cubic-bezier(0.22, 0.87, 0.26, 1.14);
+  transform: translate3d(0, 0, 0);
+  mask-image: radial-gradient(closest-side, transparent 65.6%, #000 66%);
+}
+.gauge-plate.north {
+  clip-path: polygon(0 0, 100% 0, 50% 50.3%);
+  transform: translateY(calc(var(--lift) * -1));
+}
+/* The horn tips and muzzle need the full height above the scale. */
+[data-skin="gpt"] .north > .gauge-cell {
+  clip-path: polygon(0 0, 29% 0, 29% 10%, 50% 13%, 71% 10%, 71% 0, 100% 0, 100% 100%, 0 100%);
+}
+.dragon-crest {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 0;
+  transform: scale(0.76, 0.63);
+  clip-path: polygon(20% 0, 80% 0, 80% 23%, 60% 18%, 56% 22%, 50% 27%, 44% 22%, 40% 18%, 20% 23%);
+}
+.gauge-plate.south .gauge-cell[data-row="0"] {
+  clip-path: inset(0 0 2% 0);
+}
+[data-skin="kimi"] .gauge-plate.south .gauge-cell {
+  clip-path: inset(0 0 4% 0);
+}
+.gauge-plate.south {
+  clip-path: polygon(0 100%, 100% 100%, 50% 49.7%);
+  transform: translateY(var(--lift));
+}
+.gauge-plate.east {
+  clip-path: polygon(100% 0, 100% 100%, 49.7% 50%);
+  transform: translateX(var(--lift));
+  transition-delay: 0.1s;
+}
+.gauge-plate.west {
+  clip-path: polygon(0 0, 0 100%, 50.3% 50%);
+  transform: translateX(calc(var(--lift) * -1));
+  transition-delay: 0.1s;
+}
+.gauge-plate .dial-bezel {
+  position: absolute;
+}
+.turbine {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 4px 5px #05071fc7);
+}
+.dial-view[data-stage="0"] .turbine,
+.dial-view[data-stage="0"] .gauge-locks {
+  opacity: 0;
+}
+.turbine,
+.gauge-locks,
+.gauge-reactor {
+  transition: opacity 0.36s ease 0.08s;
+}
+.turbine-fins {
+  transform-origin: 200px 200px;
+  animation: dial-orbit 19s linear infinite;
+}
+[data-stage="0"] .turbine-fins {
+  animation-play-state: paused;
+}
+.gauge-reactor {
+  position: absolute;
+  inset: 14.9%;
+  border-radius: 50%;
+  border: 2px solid #edffff;
+  box-shadow:
+    0 0 9px var(--ion),
+    0 0 18px var(--dial-end, #688dff),
+    inset 0 0 7px var(--ion);
+  background: repeating-conic-gradient(var(--rim) 0deg 3deg, #09132a 3deg 4deg);
+  opacity: var(--heat);
+}
+[data-stage="2"] .gauge-reactor {
+  animation: dial-core-pulse 1.75s ease-in-out infinite;
+}
+@keyframes dial-core-pulse {
+  50% {
+    filter: brightness(1.6);
+  }
+}
+.gauge-locks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.gauge-locks i {
+  position: absolute;
+  left: calc(50% - 7px);
+  top: 0;
+  height: 50%;
+  width: 14px;
+  transform-origin: bottom;
+  transform: rotate(var(--turn));
+}
+.gauge-locks b {
+  display: block;
+  position: absolute;
+  top: 14%;
+  height: 17%;
+  left: 1px;
+  width: 12px;
+  transform: translateY(calc(-0.5 * var(--lift)));
+  transition: transform 0.46s;
+  background: linear-gradient(90deg, #172139, #ccdeee 20%, #212b3c 39%, #0b1330 64%, #ccdeee 80%, #0b0d19);
+  clip-path: polygon(50% 0, 100% 20%, 100% 90%, 50% 100%, 0 90%, 0 20%);
+}
+.gauge-locks b:before {
+  content: "";
+  position: absolute;
+  inset: 22% 36%;
+  background: var(--ion);
+  box-shadow: 0 0 4px var(--ion);
+}
+[data-skin="classic"] .gauge-reactor {
+  inset: 9.6%;
+}
+[data-skin="classic"] .gauge-plate {
+  inset: 0;
+  mask-image: radial-gradient(closest-side, transparent 80%, #000 80.4%);
+}
+.dial-sweep {
+  animation: sweep-fade 1.48s both;
+}
+.sweep-hand {
+  transform-origin: 200px 200px;
+  animation: gauge-boot 1.46s cubic-bezier(0.45, 0.08, 0.28, 0.99) both;
+}
+.sweep-trail {
+  stroke-dasharray: 0.14 1.1;
+  animation: dash-scan 1.46s cubic-bezier(0.45, 0.08, 0.28, 0.99) both;
+  filter: blur(1px);
+}
+@keyframes sweep-fade {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  10%,
+  85% {
+    opacity: 1;
+  }
+}
+@keyframes gauge-boot {
+  0%,
+  100% {
+    transform: rotate(-125deg);
+  }
+  53%,
+  60% {
+    transform: rotate(125deg);
+  }
+}
+@keyframes dash-scan {
+  0%,
+  100% {
+    stroke-dashoffset: 0.14;
+  }
+  53%,
+  60% {
+    stroke-dashoffset: -0.86;
+  }
+}
+.dial-view .skin-library {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  color: var(--ion);
+  background: #08122cee;
+  border: 1px solid #afcbfd88;
+  border-radius: 17px;
+  box-shadow: 0 3px 8px #03062066;
+  padding: 7px 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.dial-view .dial-layout {
+  left: auto;
+  top: auto;
+  bottom: 161px;
+  right: auto;
+  left: 9px;
+  font-size: 13px;
+  padding: 6px 9px;
+}
+.dial-view .orb-preview {
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  background: #081734db;
+}
+.dial-view[data-detail="true"] .orb-preview {
+  top: 28px;
+}
+.dial-view .skin-library:hover,
+.dial-view .try-controls button:hover {
+  border-color: var(--ion);
+  color: white;
+}
+.dial-pilot .pilot-touch {
+  position: absolute;
+  top: 55px;
+  left: 10px;
+  right: 20px;
+  height: 280px;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 46% 46% 12% 12%;
+}
+.dial-pilot .pilot-halo {
+  transition: opacity 0.22s;
+}
+.dial-pilot .monitor-art {
+  transition: opacity 185ms ease-out 95ms;
+}
+.dial-pilot:has(.dial-cel[data-ready="true"]) .monitor-art {
+  opacity: 0;
+  transition: opacity 140ms ease-in;
+}
+.dial-pilot:has(.dial-cel[data-ready="true"]) .pilot-halo {
+  opacity: 0.35;
+}
+
+.dial-cel {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 140ms ease-in;
+}
+.dial-cel[data-ready="true"] {
+  opacity: 1;
+  transition: opacity 170ms ease-out 95ms;
+}
+.dial-cel .gauge-cell canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.dial-cel[data-kind="point"] {
+  --tilt: 1.3deg;
+}
+.dial-cel[data-kind="lean"] {
+  --tilt: 2deg;
+}
+.dial-cel[data-kind="seats"] {
+  --tilt: -1deg;
+}
+.dial-cel .gauge-cell {
+  transform-origin: 50% 76%;
+  transform: translate(var(--enter-x, 0px), var(--enter-y)) rotate(var(--tilt));
+  transition: transform 150ms ease-in-out;
+
+  width: 252px;
+  height: 252px;
+  left: 2px;
+  top: var(--cel-y);
+  filter: drop-shadow(0 3px 4px #080d29a1);
+}
+
+.dial-cel[data-ready="true"] .gauge-cell {
+  transform: translate(0, 0) rotate(0);
+  transition: transform 370ms cubic-bezier(0.21, 0.78, 0.28, 1.07) 103ms;
+}
+.dial-cel[data-kind="seats"] .gauge-cell {
+  width: 298px;
+  height: 298px;
+  left: -32px;
+  clip-path: inset(1% 0 0.9%);
+}
+.dial-bracket {
+  position: absolute;
+  top: calc(var(--dock) - 4px);
+  left: -22px;
+  width: 284px;
+  height: 25px;
+  border-radius: 6px;
+  background: linear-gradient(#cde9ff, #374966 25%, #081129 30%, #1a2a46 77%, #7e91af 83%, #0c152a);
+  clip-path: polygon(3% 0, 98% 0, 100% 38%, 96% 87%, 89% 100%, 9% 100%, 0 46%);
+  transform-origin: left;
+  transform: scaleX(0.02);
+  opacity: 0;
+  transition:
+    top 0.38s cubic-bezier(0.2, 0.85, 0.36, 1),
+    transform 0.25s ease-in 0.05s,
+    opacity 0.2s 0.08s;
+}
+.dial-bracket[data-open="true"] {
+  transform: scaleX(1);
+  opacity: 1;
+  transition:
+    top 0.38s cubic-bezier(0.2, 0.85, 0.36, 1),
+    transform 0.33s ease-out,
+    opacity 0.12s;
+}
+.dial-bracket i {
+  display: block;
+  position: absolute;
+  inset: 43% 12%;
+  background: var(--ion);
+  box-shadow: 0 0 6px var(--ion);
+}
+.dial-bracket i + i {
+  inset: 43% 90% 43% 4%;
+}
+.dial-bracket i + i + i {
+  inset: 43% 4% 43% 90%;
+}
+.dial-cel[data-kind="point"] {
+  --point-size: 322px;
+  --point-top: 80px;
+  --point-left: -58px;
+}
+.dial-cel[data-kind="point"] .gauge-cell {
+  width: var(--point-size);
+  height: var(--point-size);
+  top: var(--point-top);
+  left: var(--point-left);
+  mask-image:
+    linear-gradient(transparent, black 7%, black 70%, transparent 94%),
+    linear-gradient(90deg, #000 91%, transparent);
+  mask-composite: intersect;
+}
+.dial-cel[data-kind="point"] .gauge-cell {
+  filter: var(--dial-filter) drop-shadow(0 3px 4px #080d29a1);
+}
+.dial-cel[data-kind="point"] .finger-beam {
+  position: absolute;
+  top: calc(var(--point-top) + var(--tip-y) * var(--point-size));
+  right: calc(100% - var(--point-left) - var(--tip-x) * var(--point-size));
+  width: 43px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--ion));
+  box-shadow: 0 0 9px var(--ion);
+  transform-origin: right;
+  animation: point-focus 1.6s ease-in-out infinite;
+}
+
+.dial-cel .finger-beam {
+  visibility: hidden;
+}
+.dial-cel[data-ready="true"] .finger-beam {
+  visibility: visible;
+  transition: visibility 0s 0.33s;
+}
+.finger-beam i {
+  position: absolute;
+  right: -2px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: white;
+  box-shadow:
+    0 0 5px var(--ion),
+    0 0 12px var(--ion);
+}
+@keyframes point-focus {
+  50% {
+    opacity: 0.45;
+    transform: scaleX(0.65);
+  }
+}
+.pilot-caption,
+.dial-badge {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  color: #fff;
+  background: linear-gradient(115deg, #0b142de6, #162142ef);
+  border: 1px solid var(--paint);
+  border-radius: 20px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 650;
+  box-shadow: 0 2px 10px #07092270;
+}
+.pilot-caption {
+  top: 48px;
+  opacity: 0;
+  transition: opacity 65ms;
+}
+.dial-cel[data-ready="true"] .pilot-caption {
+  opacity: 1;
+  transition: opacity 150ms ease-out 210ms;
+}
+.dial-cel[data-kind="seats"] .pilot-caption {
+  top: 4px;
+}
+.dial-view:not([data-trial="true"]):has(.dial-network) .dial-cel[data-kind="seats"] .pilot-caption {
+  display: none;
+}
+.dial-cel[data-kind="lean"] .pilot-caption {
+  top: 309px;
+}
+.dial-badge {
+  top: 5px;
+  color: var(--paint);
+  transition: opacity 120ms ease-out 180ms;
+}
+.dial-pilot:has(.dial-cel[data-kind="seats"][data-ready="true"]) .dial-badge {
+  opacity: 0;
+  transition: opacity 65ms;
+}
+.dial-view .try-controls {
+  position: absolute;
+  top: 359px;
+  right: 12px;
+  width: 245px;
+  display: grid;
+  gap: 6px;
+}
+.try-controls div {
+  display: flex;
+  gap: 5px;
+}
+.dial-view .try-controls button {
+  flex: 1;
+  line-height: 30px;
+  color: #d4e8ff;
+  background: #0c172df5;
+  box-shadow: 0 2px 7px #010f2c4f;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 700;
+  border: 1px solid #a6c9ff55;
+}
+.dial-view .try-controls button[aria-pressed="true"] {
+  background: var(--ion);
+  color: #080f27;
+}
+.dial-view .try-controls button:disabled {
+  opacity: 0.55;
+}
+.dial-rack {
+  position: absolute;
+  top: 445px;
+  left: 12px;
+  width: 636px;
+  padding: 10px 12px 12px;
+  border: 1px solid #a4c6f770;
+  border-radius: 20px;
+  background: linear-gradient(125deg, #182846, #0a1429);
+  box-shadow: 0 4px 16px #060a2366;
+}
+.dial-rack > div,
+.dial-rack > section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.dial-rack > div {
+  gap: 14px;
+  font-size: 15px;
+  margin: 0 4px 9px;
+  color: #bbd2ef;
+}
+.dial-rack > div strong {
+  font-size: 17px;
+  color: var(--ion);
+}
+.dial-rack > div small {
+  margin-left: auto;
+  color: white;
+}
+.dial-rack button {
+  border-radius: 50%;
+  position: relative;
+  transition: transform 0.2s;
+}
+.dial-rack button .monitor-face {
+  width: 31px;
+  height: 31px;
+}
+.dial-rack button:hover,
+.dial-rack button[aria-pressed="true"] {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 2px white,
+    0 0 10px var(--ion);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dial-cel,
+  .dial-cel *,
+  .dial-bracket,
+  .dial-pilot .monitor-art,
+  .dial-pilot .pilot-halo {
+    transition: none !important;
+  }
+  .dial-view .turbine-fins,
+  .dial-view .gauge-reactor,
+  .dial-view .dial-sweep,
+  .dial-view .dial-bracket,
+  .dial-view .finger-beam,
+  .dial-view .dial-cel {
+    animation: none !important;
+  }
+}

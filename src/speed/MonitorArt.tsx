@@ -7,6 +7,7 @@ import { characterId } from "./officeModel";
 import { characterPaint } from "./teams";
 import { Pilot } from "./RaceCar";
 import type { Member } from "./roster";
+import type { CrewGesture } from "./rig/crewMotion";
 type Target = Pick<Member, "id" | "name" | "source" | "color" | "vendor">;
 
 export function Portrait({ model }: { model: Target }) {
@@ -24,12 +25,14 @@ export function FeaturedArt({
   model,
   paused,
   cheer = false,
+  gesture,
   zh,
 }: {
   target: Target;
   model?: Member;
   paused: boolean;
   cheer?: boolean;
+  gesture?: CrewGesture;
   zh: boolean;
 }) {
   const [ready, show] = useState(false);
@@ -46,6 +49,7 @@ export function FeaturedArt({
         <CharacterStage
           choice={{ pack, vendor, pinned: true }}
           adapter={crewAdapter}
+          gesture={gesture}
           placeholder=""
           desiredBand={band}
           poseOverride={cheer ? "cheer" : model?.taskActive && model.kind !== "output" ? "focus" : null}

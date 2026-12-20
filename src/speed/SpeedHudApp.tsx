@@ -408,7 +408,7 @@ export function SpeedHudApp() {
 
 
       {config.mode === "dashboard" ? (
-        <Dashboard reduced={reducedMotion} snapshot={snapshot} speed={view.tps} band={view.band} locale={locale} history={history} t={t} preview={preview} />
+        <Dashboard key={scopeKey} reduced={reducedMotion} snapshot={snapshot} speed={view.tps} band={view.band} locale={locale} series={series} vendors={vendors} record={pulse.record} t={t} preview={preview} />
       ) : config.mode !== "character" ? (
         <Scene key={scopeKey} pulse={pulse} mode={config.mode} s={snapshot} vendors={vendors} packs={packs} locale={locale} reduced={reducedMotion} series={series}/>
       ) : (

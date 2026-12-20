@@ -1,0 +1,14 @@
+AgentHUD 角色仪表盘 / Character dial artwork
+仅供非商业使用 / Non-commercial use only
+
+原画 / Original illustrations by ZipZipPipe
+角色包 / Character packs by Agent Speed (zoefix)
+https://github.com/zoefix/agent-speed
+https://github.com/codezwx/AI-Character-Packs
+
+表壳和指速、趴表、坐姿图集参照角色原画重新绘制。角色出处和各角色包链接见 ../race/CREDITS.txt。
+The themed housings and three pose atlases are AI-assisted adaptations of the character illustrations. See ../race/CREDITS.txt for individual credits and pack links. Character artwork is excluded from the software's MIT license.
+
+DeepSeek 原角色创作者为上善无形，插画为 ZipZipPipe。DeepSeek 角色改编作品沿用 CC BY-NC-SA 4.0。
+DeepSeek original character by 上善无形, illustrated by ZipZipPipe. DeepSeek adaptations are shared under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/

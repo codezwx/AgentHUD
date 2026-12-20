@@ -45,6 +45,9 @@ fs.writeFileSync(entry, [
   `export * as crew from ${JSON.stringify(path.join(ROOT, "src/speed/crewModel.ts"))};`,
   `export * as arena from ${JSON.stringify(path.join(ROOT, "src/speed/arenaModel.ts"))};`,
   `export * as city from ${JSON.stringify(path.join(ROOT, "src/speed/cityModel.ts"))};`,
+  `export * as dial from ${JSON.stringify(path.join(ROOT, "src/speed/dialModel.ts"))};`,
+  `export * as skins from ${JSON.stringify(path.join(ROOT, "src/speed/dialSkins.ts"))};`,
+  `export {dialRig,DialMotion} from ${JSON.stringify(path.join(ROOT, "src/speed/rig/dialPose.ts"))};`,
   `export * as harbor from ${JSON.stringify(path.join(ROOT, "src/speed/cityDesign.ts"))};`,
   `export * as monitor from ${JSON.stringify(path.join(ROOT, "src/speed/monitorModel.ts"))};`,
   `export * as race from ${JSON.stringify(path.join(ROOT, "src/speed/raceModel.ts"))};`,
@@ -690,6 +693,70 @@ const { chooseFrame, hasOfficeSheets,loadOfficeSheet, trips, office, scenes, sta
   eq(office.pose(working[1],5100,cue),"work","resume when animation ends");
 }
 
+{
+  const {dial, skins, teams, dialRig, DialMotion, rig}=await import(pathToFileURL(outfile).href);
+  eq(skins.dialRoles.length, 17, "complete dial catalog");
+  eq(skins.dialRole("unrelated"), null, "unrecognized model has neutral housing");
+  const cells = new Set();
+  for (const [id, team] of Object.entries(teams)) {
+    eq(skins.dialRoles[team.slot], id, "dial artwork matches " + id);
+    for (const kind of ["rims", ...skins.poses]) {
+      const cell = skins.artCell(id, kind);
+      ok(fs.existsSync(path.join(ROOT, "public", cell.url)), id + " dial " + kind);
+      cells.add(JSON.stringify(cell));
+      if (kind === "rims") continue;
+      const tag = id + " " + kind;
+      const model = rig.compileRig(dialRig(id, kind));
+      const body = model.parts[0];
+      const driver = new DialMotion(id, kind), values = rig.defaultParams(model);
+      const {x,y,leanY} = skins.dialContact(id);
+      const pinX = kind === "point" ? x : 256;
+      const pinY = kind === "point" ? y : kind === "lean" ? leanY : skins.skins[id].seat;
+      let nearest = Infinity, pin = 0;
+      for(let j=0;j<body.vertices.length;j+=2){
+        const d = Math.hypot(body.vertices[j]-pinX, body.vertices[j+1]-pinY);
+        if(d<nearest){ nearest=d; pin=j; }
+      }
+      let stable = true, low = 1, high = -1, wind=0, breathing=0;
+      const read = name => values[model.paramIndex.get(name)];
+      for(let frame=0;frame<160;frame++){
+        driver.update(model,values,1/30);
+        low = Math.min(low, read("Expression"));
+        high = Math.max(high, read("Expression"));
+        wind = Math.max(wind, Math.abs(read("Lag0")), Math.abs(read("Lag1")));
+        breathing = Math.max(breathing, Math.abs(read("Breath")));
+        if(frame % 13 === 0){
+          const vertices = rig.skinPart(body, rig.computeWorld(model,values));
+          stable &&= vertices.every(Number.isFinite) &&
+            Math.hypot(vertices[pin]-body.vertices[pin],vertices[pin+1]-body.vertices[pin+1])<0.05;
+        }
+      }
+      ok(stable, "dial grounded during motion " + tag);
+      ok(low===0 && high>.94, "dial blink or smile opens and returns " + tag);
+      ok(wind>.2 && breathing>.7, "dial hair and breath " + tag);
+    }
+  }
+  eq(cells.size, 68, "one housing and three distinct poses per character");
+  for (const [band, stage] of Object.entries({idle:0, cruise:0, boost:0, overdrive:1, redline:2})) {
+    eq(skins.turbineStage(band), stage, "mechanical deployment " + band);
+  }
+  for(const [value,max] of [[0,10],[8,10],[20,20],[65,100],[170,200],[301,500],[1450,2000],[NaN,10]]) {
+    eq(dial.rangeFor(value),max,"dial linear range "+value);
+  }
+  const samples=[{ts:1000,tps:810,estimated:true},{ts:51000,tps:41},{ts:52000,tps:120},{ts:56000,tps:0}];
+  const short=dial.gaugeTrace(samples,30),long=dial.gaugeTrace(samples,120);
+  eq(short.peak,120,"gauge drops expired high water mark");
+  eq(short.lines.length,2,"gauge leaves gaps between separate bursts");
+  eq(short.peakEstimated,false,"measured peak");
+  eq(long.peak,810,"retain full window when toggling");
+  eq(long.peakEstimated,true,"mark estimated peak");
+  eq(dial.gaugeTrace([],30).peak,null,"no readings yet");
+  const active=dial.runningMembers([{id:"idle"},{id:"dsh",tps:23},{id:"codex",taskActive:true}]);
+  eq(active.length,2,"retain non-streaming work on gauge");
+  eq(dial.gaugeChoice(active,"codex","dsh").id,"codex","follow selected source without output");
+  eq(dial.gaugeChoice(active,"gone","").id,"dsh","return to live model after departure");
+}
+
 // Render the real HUD components with no speed sample. Session and stream
 // counts must remain visible independently of the rolling token window.
 const hudFile = path.join(TMP, "activity.cjs");
@@ -712,13 +779,13 @@ await build({
       const t = makeT(locale);
       const snapshot = {activeSessions, activeStreams, outputUsdPerSec, models: [], totalTps: 0,
         performance: {}, today: {tokens: 100, currency: "USD", cost: 3}};
-      const props = {snapshot, t, locale, reduced: true, speed: 0, band: "idle", history: [], fallback: "GPT"};
+      const props = {snapshot, t, locale, reduced: true, speed: 0, band: "idle", history: [], series: [], fallback: "GPT"};
       return [Wings, Dashboard].map(component =>
         renderToStaticMarkup(createElement(component, props)).replace(/<[^>]*>/g, ""));
     }
   ` },
   platform: "node", format: "cjs", jsx: "automatic", bundle: true,
-  loader: {".css": "empty"}, outfile: hudFile,
+  loader: {".css": "empty", ".webp":"dataurl"}, outfile: hudFile,
 });
 const {renderActivity, renderCredits} = (await import(pathToFileURL(hudFile).href)).default;
 for (const locale of ["zh","en"]) {
@@ -733,6 +800,7 @@ for (const locale of ["zh","en"]) {
     if (sessions) ok(wing.includes((zh?"并发 ":"Streams ")+streams), "character streams "+label);
     ok(dial.includes((zh?"活跃会话 ":"Active sessions ")+sessions+(zh?" · 并发流 ":" · Streams ")+streams),
       "gauge activity "+label);
+    ok(dial.includes(sessions||streams?(zh?"工作中":"Working"):(zh?"待命":"Idle")), "gauge distinguishes active work from idle "+label);
   }
 }
 

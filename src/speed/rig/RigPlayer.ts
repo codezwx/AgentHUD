@@ -112,7 +112,14 @@ export interface RigPlayerStatus {
   webgl2: boolean;
 }
 
+// A scene can assemble its own texture in memory and drive its rig on the
+// player's clock, without an extra PNG encode/decode or another animation loop.
+type PlayerSource = Pick<CharacterSourceAdapter, "loadRig"> & {
+  loadAtlas(packId: string, pose: string): Promise<ArrayBuffer | HTMLCanvasElement>;
+};
+
 export interface RigPlayerOptions {
+  drive?: (rig: CompiledRig, values: Float64Array, dt: number) => void;
   initialTime?: number;
   crossfade?: boolean;
   office?: boolean;
@@ -183,7 +190,8 @@ export class RigPlayer {
   private canvas: HTMLCanvasElement;
   private gl: WebGL2RenderingContext | null = null;
   private program: WebGLProgram | null = null;
-  private adapter: CharacterSourceAdapter | null = null;
+  private adapter: PlayerSource | null = null;
+  private readonly drive?: RigPlayerOptions["drive"];
   private onStatus?: (status: RigPlayerStatus) => void;
   private reducedMotion: boolean;
   private frozenTimeSec: number | null;
@@ -242,6 +250,7 @@ export class RigPlayer {
   private contextLost = false;
 
   constructor(opts: RigPlayerOptions) {
+    this.drive = opts.drive;
     this.office = !!opts.office;
     this.crossfade = !!opts.crossfade;
     this.seated = opts.motion?.seated === true;
@@ -306,7 +315,7 @@ export class RigPlayer {
     return !!this.gl && !this.contextLost;
   }
 
-  setAdapter(adapter: CharacterSourceAdapter): void {
+  setAdapter(adapter: PlayerSource): void {
     this.adapter = adapter;
   }
 
@@ -398,8 +407,13 @@ export class RigPlayer {
       if (rig.maxInfluences > MAX_GPU_INFLUENCES) {
         throw new Error(`rig 每顶点影响骨骼数 ${rig.maxInfluences} 超出 ${MAX_GPU_INFLUENCES}`);
       }
-      const webp = atlasBuf.byteLength >= 12 && new DataView(atlasBuf).getUint32(8) === 0x57454250;
-      const image = await decodeImage(new Blob([atlasBuf], { type: webp ? "image/webp" : "image/png" }));
+      let image: ImageBitmap | HTMLImageElement | HTMLCanvasElement;
+      if (atlasBuf instanceof ArrayBuffer) {
+        const webp = atlasBuf.byteLength >= 12 && new DataView(atlasBuf).getUint32(8) === 0x57454250;
+        image = await decodeImage(new Blob([atlasBuf], { type: webp ? "image/webp" : "image/png" }));
+      } else {
+        image = atlasBuf;
+      }
       if (this.disposed || seq !== this.requestSeq) {
         if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) image.close();
         return false;
@@ -522,7 +536,7 @@ export class RigPlayer {
     packId: string,
     pose: string,
     rig: CompiledRig,
-    image: ImageBitmap | HTMLImageElement,
+    image: ImageBitmap | HTMLImageElement | HTMLCanvasElement,
     loadMs: number
   ): PoseResources {
     const gl = this.gl!;
@@ -666,7 +680,9 @@ export class RigPlayer {
     const rig = res.rig;
     if (this.office && this.renderedSize !== this.officeSize) this.resizeCanvasForRig(rig);
     if (this.values.length !== rig.params.length) this.values = defaultParams(rig);
-    if (this.desk) {
+    if (this.drive) {
+      this.drive(rig, this.values, dt);
+    } else if (this.desk) {
       this.desk.update(rig, this.values, dt, this.activity === "work", this.intensity);
     } else {
       this.motion.update(rig, this.values, res.pose, this.intensity, dt, this.reducedMotion, this.frozenTimeSec);
