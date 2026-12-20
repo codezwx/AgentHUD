@@ -590,10 +590,15 @@ struct Monitor {
     checked: i64,
     paths: HashMap<PathBuf, (&'static str, String)>,
     streams: HashMap<PathBuf, Stream>,
+    codex_logs: HashMap<PathBuf, CodexLog>,
 }
 
-fn recent(path: &Path, now: i64) -> Option<u64> {
-    let meta = path.metadata().ok()?;
+struct CodexLog {
+    len: u64,
+    changed_at: Option<i64>,
+}
+
+fn recently_modified(meta: &fs::Metadata, now: i64) -> Option<u64> {
     let ts = meta
         .modified()
         .ok()?
@@ -603,13 +608,44 @@ fn recent(path: &Path, now: i64) -> Option<u64> {
     (ts >= now - STALE && meta.is_file()).then_some(meta.len())
 }
 
+fn recent(path: &Path, now: i64) -> Option<u64> {
+    recently_modified(&path.metadata().ok()?, now)
+}
+
+fn codex_log_len(logs: &mut HashMap<PathBuf, CodexLog>, path: &Path, now: i64) -> Option<u64> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    let observed = logs.entry(path.to_owned()).or_insert(CodexLog {
+        len,
+        changed_at: None,
+    });
+    // Windows can defer updating the write time while Codex keeps the log open.
+    if observed.len != len {
+        observed.len = len;
+        observed.changed_at = Some(now);
+    }
+    match observed.changed_at {
+        Some(at) if (0..=STALE).contains(&(now - at)) => Some(len),
+        _ => recently_modified(&meta, now),
+    }
+}
+
 impl Monitor {
     fn discover(&mut self, now: i64) {
         if (0..2000).contains(&(now - self.checked)) {
             return;
         }
         self.checked = now;
-        self.paths.retain(|path, _| recent(path, now).is_some());
+        self.paths.retain(|path, (source, _)| {
+            if *source == "codex" {
+                codex_log_len(&mut self.codex_logs, path, now).is_some()
+            } else {
+                recent(path, now).is_some()
+            }
+        });
         if let Some(dirs) = crate::copilot::session_root().and_then(|p| fs::read_dir(p).ok()) {
             for dir in dirs
                 .flatten()
@@ -634,6 +670,9 @@ impl Monitor {
             ("claude", crate::claude::projects_dir_path()),
         ] {
             if !root.is_dir() {
+                if source == "codex" {
+                    self.codex_logs.clear();
+                }
                 continue;
             }
             let mut candidates = HashSet::new();
@@ -665,6 +704,8 @@ impl Monitor {
                         }
                     }
                 }
+                self.codex_logs
+                    .retain(|path, _| candidates.contains(path) || self.paths.contains_key(path));
             } else if let Ok(projects) = fs::read_dir(&root) {
                 // Newly created sessions are visible before their first DB row.
                 for project in projects.flatten().take(128) {
@@ -692,8 +733,15 @@ impl Monitor {
             for path in candidates {
                 if path.extension().and_then(|s| s.to_str())
                     != Some(if source == "dsh" { "zstd" } else { "jsonl" })
-                    || recent(&path, now).is_none()
                 {
+                    continue;
+                }
+                let live = if source == "codex" {
+                    codex_log_len(&mut self.codex_logs, &path, now)
+                } else {
+                    recent(&path, now)
+                };
+                if live.is_none() {
                     continue;
                 }
                 let id = match source {
@@ -731,7 +779,12 @@ impl Monitor {
         let files = cfg.bubble_files && cfg.mode == "character" && cfg.enabled;
         let mut models = HashMap::new();
         for (path, (source, key)) in &self.paths {
-            let Some(len) = recent(path, now) else {
+            let len = if *source == "codex" {
+                codex_log_len(&mut self.codex_logs, path, now)
+            } else {
+                recent(path, now)
+            };
+            let Some(len) = len else {
                 continue;
             };
             let stream = self.streams.entry(path.clone()).or_default();
@@ -1018,6 +1071,41 @@ mod tests {
             reference(&samples[3..], "codex:a", "codex", "gpt-test", 100000),
             None
         );
+    }
+
+    #[test]
+    fn codex_reads_growing_log_with_stale_write_time() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let old = UNIX_EPOCH + std::time::Duration::from_millis((now - STALE - 1_000) as u64);
+        let mut monitor = Monitor::default();
+        let path = file.path().to_owned();
+        let input = event("event_msg", now - 2_000, json!({"type":"user_message"}));
+        writeln!(file, "{input}").unwrap();
+        file.as_file()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        assert_eq!(codex_log_len(&mut monitor.codex_logs, &path, now - 500), None);
+
+        let done = event(
+            "token_usage_record",
+            now - 250,
+            json!({"model":"gpt-test","thread_id":"a","response_id":"new","usage":{"output_tokens":175}}),
+        );
+        writeln!(file, "{done}").unwrap();
+        file.as_file()
+            .set_times(fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        assert_eq!(recent(&path, now), None);
+        assert!(codex_log_len(&mut monitor.codex_logs, &path, now).is_some());
+
+        monitor.paths.insert(path.clone(), ("codex", "codex:a".into()));
+        monitor.checked = now;
+        let mut samples = Vec::new();
+        monitor.merge(&mut samples, now, &mut Default::default());
+        assert_eq!(samples.len(), 1);
+        assert!(aggregate_live(&samples, now, LIVE_WINDOW_MS).2 > 0.);
+        assert_eq!(codex_log_len(&mut monitor.codex_logs, &path, now + STALE + 1), None);
     }
 
     #[test]
