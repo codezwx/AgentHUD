@@ -1,0 +1,55 @@
+name: 本机补传 OSS 授权
+run-name: local-oss-${{ inputs.request_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 当前正式版版本号
+        type: string
+        required: true
+      request_id:
+        description: 本机脚本生成的请求编号
+        type: string
+        required: true
+      recipient:
+        description: 本机一次性 RSA 公钥（SPKI Base64）
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  authorize:
+    if: github.repository == 'codezwx/AgentHUD' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 只允许当前正式版的公开发行文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+          jq -e --arg tag "v$VERSION" '.tag_name == $tag and (.draft == false) and (.prerelease == false)' release.json
+          gh release download "v$VERSION" --dir out --pattern '*.dmg' --pattern '*-setup.exe*' --pattern '*.app.tar.gz*'
+          python3 -m venv "$RUNNER_TEMP/oss-sign"
+          "$RUNNER_TEMP/oss-sign/bin/pip" install --quiet --only-binary=:all: botocore==1.38.46 cryptography==46.0.5
+      - name: 生成限定对象和校验值的短期上传授权
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AGENTHUD_OSS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AGENTHUD_OSS_SECRET_ACCESS_KEY }}
+          RECIPIENT: ${{ inputs.recipient }}
+        run: '"$RUNNER_TEMP/oss-sign/bin/python" scripts/sign_local_oss.py'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: delivery
+          path: delivery.bin
+          retention-days: 1
+          if-no-files-found: error
