@@ -31,10 +31,15 @@ foreach ($name in $names) {
     if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[a-f0-9]{64}$') { throw "Invalid metadata for $name" }
     $hashes[$name] = $asset[0].digest.Substring(7)
     $file = Join-Path $Directory $name
-    if (!(Test-Path -LiteralPath $file)) {
-        Invoke-WebRequest "https://github.com/codezwx/AgentHUD/releases/download/v$Version/$name" -OutFile $file -TimeoutSec 450
+    if (!(Test-Path -LiteralPath $file -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $file).Hash -ne $hashes[$name]) {
+        $partial = "$file.download"
+        Invoke-WebRequest "https://github.com/codezwx/AgentHUD/releases/download/v$Version/$name" -OutFile $partial -TimeoutSec 450
+        if ((Get-FileHash -LiteralPath $partial).Hash -ne $hashes[$name]) {
+            throw "Download SHA256 mismatch for $name"
+        }
+        Move-Item -LiteralPath $partial -Destination $file -Force
     }
-    if ((Get-FileHash -LiteralPath $file).Hash -ne $hashes[$name]) { throw "Local SHA256 mismatch for $name" }
 }
 
 # A fresh key is kept in this process only. The artifact is an encrypted

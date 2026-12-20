@@ -20,7 +20,8 @@
 #
 # 令牌来源（按优先级，绝不写入仓库文件）：
 #   1. 环境变量 GITEE_TOKEN
-#   2. macOS 钥匙串：security find-generic-password -s zbar-gitee-token -w
+#   2. Git 凭据助手保存的 https://gitee.com/codezwx/AgentHUD.git 登录令牌
+#   3. macOS 钥匙串：security find-generic-password -s zbar-gitee-token -w
 #   GH_TOKEN（可选）用于 GitHub API 认证，避免代理出口 IP 匿名限流；缺省匿名访问，行为不变
 #
 # GitHub 下载走代理（默认 http://127.0.0.1:33210，可用 GH_PROXY 覆盖，
@@ -52,32 +53,66 @@ API="https://gitee.com/api/v5/repos/$GITEE_REPO/releases"
 OSS_MODE="${PUBLISH_GITEE_OSS:-0}"
 OSS_BASE="https://oss.chacca.net/agenthud/releases/v$VERSION"
 command -v jq >/dev/null 2>&1 || { echo '错误：缺少 jq（brew install jq）'; exit 1; }
+if command -v cygpath >/dev/null 2>&1; then
+  jq() { command jq -b "$@"; }
+fi
 
 # ---------------------------------------------------------------------------
 # 令牌获取：环境变量 → macOS 钥匙串
 # ---------------------------------------------------------------------------
-if [[ -n "${GITEE_TOKEN:-}" ]]; then
-  TOKEN="$GITEE_TOKEN"
-elif command -v security >/dev/null 2>&1 && security find-generic-password -s zbar-gitee-token -w >/dev/null 2>&1; then
-  TOKEN=$(security find-generic-password -s zbar-gitee-token -w)
-else
-  echo '错误：未找到 Gitee 令牌（环境变量 GITEE_TOKEN 或钥匙串 zbar-gitee-token）'
+git_token() {
+  local host="$1" path="$2" credentials
+  credentials=$(printf 'protocol=https\nhost=%s\npath=%s\n\n' "$host" "$path" |
+    GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git credential fill 2>/dev/null) || return 1
+  printf '%s\n' "$credentials" | sed -n 's/^password=//p' | tr -d '\r'
+}
+
+TOKEN="${GITEE_TOKEN:-}"
+if [[ -z "$TOKEN" ]]; then
+  TOKEN=$(git_token gitee.com "$GITEE_REPO.git") || true
+fi
+if [[ -z "$TOKEN" ]] && command -v security >/dev/null 2>&1; then
+  TOKEN=$(security find-generic-password -s zbar-gitee-token -w 2>/dev/null) || true
+fi
+if [[ ! "$TOKEN" =~ ^[a-zA-Z0-9._~-]+$ ]]; then
+  echo '错误：请通过 GITEE_TOKEN、Git 凭据助手或 macOS 钥匙串提供有效的 Gitee API 令牌' >&2
   exit 1
 fi
-TOKEN_PARAM="access_token=$TOKEN"
 
-gh_curl() { # GitHub 下载走代理，Gitee 直连；GH_TOKEN 非空时附加认证头
-  # GH_TOKEN（可选）：api.github.com 匿名请求受代理出口 IP 限流（HTTP 403），
-  # 有令牌则附加 Bearer 认证提额；该头仅随本函数发往 github.com，
-  # Gitee 侧均为裸 curl 调用，绝不会带 GitHub 令牌
-  if [[ -n "${GH_TOKEN:-}" ]]; then
-    set -- -H "Authorization: Bearer $GH_TOKEN" "$@" # 前插到参数最前
+gitee_api() {
+  local path="$1"
+  shift
+  printf 'url = "%s%s?access_token=%s"\n' "$API" "$path" "$TOKEN" |
+    command curl -q --config - --noproxy '*' "$@"
+}
+
+gh_curl() {
+  local arg token
+  local -a opts=(-sS --connect-timeout 20)
+  if [[ -n "$GH_PROXY" ]]; then opts+=(--proxy "$GH_PROXY"); fi
+  for arg in "$@"; do
+    if [[ "$arg" == "https://api.github.com/repos/$GH_REPO/releases/tags/v$VERSION" ]]; then
+      token="${GH_TOKEN:-}"
+      if [[ -z "$token" ]]; then token=$(git_token github.com "$GH_REPO.git") || true; fi
+      if [[ "$token" =~ ^[a-zA-Z0-9._~-]+$ ]]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$token" |
+          command curl -q --config - "${opts[@]}" "$@"
+        return
+      fi
+    fi
+  done
+  command curl -q "${opts[@]}" "$@"
+}
+
+manifest_matches() {
+  local manifest_url="$DOWNLOAD_BASE/latest/latest.json"
+  if ! command curl -q --noproxy '*' -fsSL --connect-timeout 15 --max-time 40 \
+    -H 'Cache-Control: no-cache' "$manifest_url" -o "$WORK/published.json"; then
+    return 1
   fi
-  if [[ -n "$GH_PROXY" ]]; then
-    curl -sS --proxy "$GH_PROXY" --connect-timeout 20 "$@"
-  else
-    curl -sS --connect-timeout 20 "$@"
-  fi
+  jq -e --slurpfile expected "$WORK/latest.json" '
+    .version == $expected[0].version and .platforms == $expected[0].platforms
+  ' "$WORK/published.json" >/dev/null
 }
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/zbar-gitee.XXXXXX")
@@ -87,7 +122,7 @@ trap 'rm -rf "$WORK"' EXIT
 # 附件辅助函数：均以 release id 为第一个参数，正式版与 latest 两处复用
 # ---------------------------------------------------------------------------
 attach_list() { # $1=release id
-  curl -sf --connect-timeout 20 --max-time 60 "$API/$1/attach_files?$TOKEN_PARAM" 2>/dev/null || echo '[]'
+  gitee_api "/$1/attach_files" -sf --connect-timeout 20 --max-time 60 2>/dev/null || echo '[]'
 }
 attachment_exists() { # $1=release id $2=附件名
   attach_list "$1" | jq -e --arg n "$2" 'map(.name) | index($n) != null' >/dev/null
@@ -103,9 +138,9 @@ upload() { # $1=release id $2=本地文件 $3=附件名
   if command -v cygpath >/dev/null 2>&1; then upath=$(cygpath -w "$file"); else upath="$file"; fi
   for i in 1 2 3 4; do
     echo "  上传 ${name}（第 $i/4 次，超时 ${max_time}s）"
-    resp=$(curl -sS --connect-timeout 20 --max-time "$max_time" -w '\n%{http_code}' \
+    resp=$(printf '%s' "$TOKEN" | command curl -q --noproxy '*' -sS --connect-timeout 20 --max-time "$max_time" -w '\n%{http_code}' \
       -X POST "$API/$rid/attach_files" \
-      -F "$TOKEN_PARAM" \
+      -F 'access_token=<-' \
       -F "file=@$upath;filename=$name") && rc=0 || rc=$?
     code="${resp##*$'\n'}"
     if [[ $rc -eq 0 && "$code" == 2* ]]; then echo "  $name 上传成功"; return 0; fi
@@ -196,7 +231,7 @@ fi
 # ---------------------------------------------------------------------------
 echo "[2/5] 创建/复用正式版 release（tag=v${VERSION}）"
 OFFICIAL_ID=''
-OFF_RESP=$(curl -sS --connect-timeout 20 --max-time 60 -w '\n%{http_code}' "$API/tags/v$VERSION?$TOKEN_PARAM") || true
+OFF_RESP=$(gitee_api "/tags/v$VERSION" -sS --connect-timeout 20 --max-time 60 -w '\n%{http_code}') || true
 OFF_CODE="${OFF_RESP##*$'\n'}"
 OFF_BODY="${OFF_RESP%$'\n'*}"
 if [[ "$OFF_CODE" == 2* ]]; then
@@ -218,12 +253,12 @@ if [[ -z "$OFFICIAL_ID" ]]; then
 {"tag_name":"v${VERSION}","target_commitish":"master","name":"AgentHUD v${VERSION}","body":${BODY_JSON}}
 EOF
   jq -e . "$WORK/official.json" >/dev/null
-  OFF_CREATE=$(curl -sS --connect-timeout 20 --max-time 120 -w '\n%{http_code}' -X POST "$API?$TOKEN_PARAM" \
+  OFF_CREATE=$(gitee_api '' -sS --connect-timeout 20 --max-time 120 -w '\n%{http_code}' -X POST \
     -H "Content-Type: application/json" \
     --data-binary @"$WORK/official.json")
   OFF_CREATE_CODE="${OFF_CREATE##*$'\n'}"
   OFF_CREATE_BODY="${OFF_CREATE%$'\n'*}"
-  [[ "$OFF_CREATE_CODE" == 2* ]] || { echo "错误：创建正式版 release 失败 HTTP ${OFF_CREATE_CODE}：$(echo "$OFF_CREATE_BODY" | head -c 300)"; exit 1; }
+  [[ "$OFF_CREATE_CODE" == 2* ]] || { echo "错误：创建正式版 release 失败 HTTP ${OFF_CREATE_CODE}"; exit 1; }
   OFFICIAL_ID=$(echo "$OFF_CREATE_BODY" | jq -r '.id // empty')
   [[ -n "$OFFICIAL_ID" ]] || { echo '错误：未解析到正式版 release id'; exit 1; }
   echo "  正式版 release 已创建 (id=$OFFICIAL_ID)"
@@ -244,13 +279,17 @@ if [[ "$OSS_MODE" != 1 ]]; then
   done
 else
   echo '[3/5] OSS 产物和三平台签名已与 GitHub 发行版核对'
+  if manifest_matches; then
+    echo "Gitee 正式版和公开更新清单已发布 v$VERSION"
+    exit 0
+  fi
 fi
 
 # ---------------------------------------------------------------------------
 # 3. 删除旧 latest release（仅 404 视为不存在）
 # ---------------------------------------------------------------------------
 echo '[4/5] 重建 Gitee latest release'
-OLD_RESP=$(curl -sS --connect-timeout 20 --max-time 60 -w '\n%{http_code}' "$API/tags/latest?$TOKEN_PARAM") || true
+OLD_RESP=$(gitee_api '/tags/latest' -sS --connect-timeout 20 --max-time 60 -w '\n%{http_code}') || true
 OLD_CODE="${OLD_RESP##*$'\n'}"
 OLD_BODY="${OLD_RESP%$'\n'*}"
 if [[ "$OLD_CODE" == 404 ]]; then
@@ -261,7 +300,7 @@ elif [[ "$OLD_CODE" == 2* ]]; then
     # Gitee 对"tag 存在但未挂 release"返回 200 + body null，视为不存在
     echo '  无旧 latest release（tag 未挂载 release），跳过删除'
   else
-    curl -sf --connect-timeout 20 --max-time 60 -X DELETE "$API/$OLD_ID?$TOKEN_PARAM" >/dev/null \
+    gitee_api "/$OLD_ID" -sf --connect-timeout 20 --max-time 60 -X DELETE >/dev/null \
       && echo "  已删除旧 release (id=$OLD_ID)" \
       || { echo "错误：删除旧 release 失败（id=${OLD_ID}）"; exit 1; }
   fi
@@ -281,12 +320,12 @@ cat > "$WORK/release.json" <<EOF
 {"tag_name":"latest","target_commitish":"master","name":"AgentHUD v${VERSION}","body":${BODY_JSON}}
 EOF
 jq -e . "$WORK/release.json" >/dev/null
-RESP=$(curl -sS --connect-timeout 20 --max-time 120 -w '\n%{http_code}' -X POST "$API?$TOKEN_PARAM" \
+RESP=$(gitee_api '' -sS --connect-timeout 20 --max-time 120 -w '\n%{http_code}' -X POST \
   -H "Content-Type: application/json" \
   --data-binary @"$WORK/release.json")
 CODE="${RESP##*$'\n'}"
 BODY="${RESP%$'\n'*}"
-[[ "$CODE" == 2* ]] || { echo "错误：创建 release 失败 HTTP ${CODE}：$(echo "$BODY" | head -c 300)"; exit 1; }
+[[ "$CODE" == 2* ]] || { echo "错误：创建 release 失败 HTTP ${CODE}"; exit 1; }
 LATEST_ID=$(echo "$BODY" | jq -r '.id // empty')
 [[ -n "$LATEST_ID" ]] || { echo '错误：未解析到 latest release id'; exit 1; }
 echo "  latest release 已创建 (id=$LATEST_ID)"
@@ -297,6 +336,17 @@ echo "  latest release 已创建 (id=$LATEST_ID)"
 echo '[5/5] 提交 latest.json'
 upload "$LATEST_ID" latest.json latest.json || { echo '错误：latest.json 上传失败'; exit 1; }
 attachment_exists "$LATEST_ID" latest.json || { echo '错误：latest.json 未确认'; exit 1; }
+for delay in 0 2 5 10; do
+  sleep "$delay"
+  if manifest_matches; then
+    echo '公开更新清单回读校验通过'
+    break
+  fi
+  if [[ "$delay" == 10 ]]; then
+    echo '错误：公开更新清单回读未匹配本次发行' >&2
+    exit 1
+  fi
+done
 
 echo ''
 echo "发布成功：v$VERSION"

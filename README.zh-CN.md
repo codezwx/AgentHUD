@@ -317,7 +317,7 @@ npm run tauri dev
 
 [发布工作流](.github/workflows/release.yml) 由 `v*` 标签触发。先同步并提交 `package.json`、`src-tauri/tauri.conf.json` 和 `src-tauri/Cargo.toml` 的版本号。更新签名使用仓库密钥 `TAURI_SIGNING_PRIVATE_KEY` 及可选的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，公钥在 Tauri 配置中。
 
-GitHub Actions 构建 Windows x64 NSIS 和 macOS 双架构安装包，发布签名和更新元数据。Gitee 由维护者在本地配置 `GITEE_TOKEN`，待 GitHub 产物齐全后运行 [scripts/publish_gitee.sh](scripts/publish_gitee.sh)。应用内更新按 GitHub、Gitee 的顺序尝试。
+GitHub Actions 构建并签名 Windows x64 NSIS 和 macOS 双架构安装包，随后发布 GitHub Release。维护者在本机运行 `scripts/publish_local.ps1`，直传并校验 OSS，发布 Gitee 正式版和国内自动更新清单。应用内更新按 GitHub、Gitee 的顺序尝试。具体步骤、凭据配置和可复制的发版提示词见[发版说明](doc/releasing.md)。
 
 </details>
 

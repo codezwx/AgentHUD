@@ -317,7 +317,7 @@ Frontend entry points include the [tray panel](src/App.tsx), [dashboard](src/das
 
 The [release workflow](.github/workflows/release.yml) runs on `v*` tags. First commit matching versions in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Update signing uses the `TAURI_SIGNING_PRIVATE_KEY` repository secret and optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The public key is in the Tauri configuration.
 
-GitHub Actions builds Windows x64 NSIS and both macOS architectures and publishes signatures and update metadata. For Gitee, maintainers set `GITEE_TOKEN` locally and run [scripts/publish_gitee.sh](scripts/publish_gitee.sh) after the GitHub artifacts are ready. The in-app updater tries GitHub first, then Gitee.
+GitHub Actions builds and signs Windows x64 NSIS and both macOS architectures, then publishes GitHub Release. Maintainers run `scripts/publish_local.ps1` to upload and verify OSS artifacts, publish the Gitee release, and verify the public update manifest. The in-app updater tries GitHub first, then Gitee. See the [release guide and agent prompt](doc/releasing.md).
 
 </details>
 

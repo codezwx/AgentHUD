@@ -1,10 +1,8 @@
 # ============================================================================
-# ZBar 发布流水线：推 v* tag 触发，云端构建 Windows + macOS 双平台安装包
+# AgentHUD 发布流水线：推送 v* 标签后构建、签名并发布 GitHub Release
 #
-# 流程：三平台签名构建 → GitHub Release → 上传并校验 OSS 发行产物
-#
-# Gitee 更新源不再由 CI 发布（大文件上传偶发挂起耗尽超时），改由本地
-# scripts/publish_gitee.sh 手动发布，见脚本头说明
+# 国内渠道由 scripts/publish_local.ps1 在本机发布。
+# 手动填写 oss_version 可在云端补传已发布版本。
 #
 # 仓库 Secrets（Settings → Secrets and variables → Actions）：
 #   TAURI_SIGNING_PRIVATE_KEY          更新签名私钥内容（~/.tauri/zbar-updater.key）
@@ -186,26 +184,19 @@ jobs:
             --latest
 
   oss:
-    name: 发布 AgentHUD OSS
-    if: ${{ !cancelled() && ((needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.oss_version != '')) }}
-    needs: release
+    name: 手动补传 AgentHUD OSS
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.oss_version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     concurrency:
-      group: agenthud-oss-${{ inputs.oss_version && format('v{0}', inputs.oss_version) || github.ref_name }}
+      group: agenthud-oss-v${{ inputs.oss_version }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
-        if: github.event_name != 'workflow_dispatch' || inputs.oss_version == ''
-        with:
-          path: out
-          merge-multiple: true
       - name: 下载已发布的安装包和签名
-        if: github.event_name == 'workflow_dispatch' && inputs.oss_version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.oss_version }}
@@ -215,12 +206,12 @@ jobs:
             --pattern '*-setup.exe*' --pattern '*.app.tar.gz*'
       - name: 上传并校验 OSS 发行产物
         env:
-          RELEASE_TAG: ${{ inputs.oss_version || github.ref_name }}
+          RELEASE_VERSION: ${{ inputs.oss_version }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AGENTHUD_OSS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AGENTHUD_OSS_SECRET_ACCESS_KEY }}
         run: |
           : "${AWS_ACCESS_KEY_ID:?缺少 AgentHUD OSS 上传账号}"
           : "${AWS_SECRET_ACCESS_KEY:?缺少 AgentHUD OSS 上传密钥}"
-          python3 scripts/publish_oss.py "${RELEASE_TAG#v}" out
+          python3 scripts/publish_oss.py "$RELEASE_VERSION" out
 
       # Gitee 更新源由本地 scripts/publish_gitee.sh 发布
