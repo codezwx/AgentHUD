@@ -42,6 +42,10 @@ interface LoadedImage {
   error: string | null;
 }
 
+const EMPTY_STATUS: RigPlayerStatus = {
+  phase: "empty", packId: null, pose: null, error: null, loadMs: null, webgl2: true,
+};
+
 export function CharacterStage({
   choice, placeholder, retry,
   desiredBand,
@@ -87,9 +91,7 @@ export function CharacterStage({
   }, [pack, poseOverride, desiredBand]);
 
   const [failedKey, setFailedKey] = useState<string | null>(null);
-  const [status, setStatus] = useState<RigPlayerStatus>({
-    phase: "empty", packId: null, pose: null, error: null, loadMs: null, webgl2: true,
-  });
+  const [status, setStatus] = useState(EMPTY_STATUS);
   const [image, setImage] = useState<LoadedImage | null>(null);
 
   // ===== 本地自选图（静态展示）=====
@@ -118,8 +120,9 @@ export function CharacterStage({
 
   const canTryPack = !!pack && packKey !== null && !usingImage && !imageFailed && failedKey !== packKey;
 
-  // ===== WebGL rig 播放器生命周期（按角色包重建；同一包内换姿势不重建）=====
+  // ===== WebGL rig 播放器生命周期（角色包或资源来源变化时重建）=====
   useEffect(() => {
+    setStatus(EMPTY_STATUS);
     if (!canTryPack || !packKey) {
       return;
     }
@@ -194,17 +197,12 @@ export function CharacterStage({
     };
   }, []);
 
-  // 姿势切换：只改目标；RigPlayer 在新 rig+atlas 全部就绪后原子提交
+  // 新播放器也需要请求初始姿势，即使切换资源来源后角色包和姿势都没变。
   useEffect(() => {
     const player = playerRef.current;
     if (!player || !pack || !desiredPoseKey || failedKey === pack.id) return;
     void player.setPose(pack.id, desiredPoseKey);
-  }, [pack, desiredPoseKey, failedKey, canTryPack, packKey]);
-
-  // 新包开始尝试时清掉旧状态
-  useEffect(() => {
-    setStatus({ phase: "empty", packId: null, pose: null, error: null, loadMs: null, webgl2: true });
-  }, [packKey, usingImage]);
+  }, [pack, desiredPoseKey, failedKey, canTryPack, packKey, adapter]);
 
   const effectiveSource: StageInfo["source"] = imageReady
     ? "image"

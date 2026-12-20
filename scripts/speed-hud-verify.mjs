@@ -292,6 +292,18 @@ try {
   check("zero speed stays asleep", attrs?.tps === "0.00" && attrs?.pose === "sleepy", JSON.stringify({ tps: attrs?.tps, pose: attrs?.pose, band: attrs?.band }));
   report.shots.push(await screenshot(page, "06-character-gpt-idle-zh.png"));
 
+  const packScans = "performance.getEntriesByName(location.origin + '/__characters/index.json').length";
+  for (const tab of [0, 4, 0]) {
+    const scansBeforeSwitch = await page.eval(packScans);
+    await page.eval(`document.querySelectorAll('.mini-toolbar [role=tab]')[${tab}].click()`);
+    await waitFor(page, "!!document.querySelector('.speed-hud:not(.mode-character) .mini-toolbar')");
+    await page.eval("document.querySelectorAll('.mini-toolbar [role=tab]')[1].click()");
+    await waitFor(page, `${packScans} > ${scansBeforeSwitch}`, 10000, "character pack rescan after returning");
+    await sleep(500);
+    await waitFor(page, "document.querySelector('.char-stage')?.dataset.phase === 'ready'", 10000, "character frame after returning");
+    check("character remains visible after returning from tab " + tab, (await canvasPixels(page)).coverageH > .65);
+  }
+
   // ===== 4) 英文 + 空库提示（?packs=0）=====
   await navigate(page, "mode=character&pack=auto&packs=0&state=live&lang=en&cur=USD");
   await waitFor(page, "document.querySelector('.speed-hud')?.dataset.language !== 'x' && !!document.querySelector('.char-stage__notice')", 15000, "empty library");
