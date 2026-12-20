@@ -2083,7 +2083,7 @@ mod tests {
     use super::*;
 
     /// 真实样本（用户在本机 MiniMax Code 实跑一轮后从
-    /// `~/.minimax/v2/sqlite/runtime-state.sqlite` 原样摘录）：
+    /// `~/.minimax/v2/sqlite/runtime-state.sqlite` 摘录，已用合成值替换会话和轮次标识）：
     /// 第一次调用的用量行 + 对应 assistant 行的遥测块。
     /// 三条计费证据都钉在这组数字上：
     /// - `providerTokens 24964 = input 24775 + cacheRead 189`（input 不含 cache read）；
@@ -2103,8 +2103,8 @@ mod tests {
     );
     const REAL_REQUEST_DURATION_MS: f64 = 1952.0;
     const REAL_TELEMETRY_MODEL: &str = "MiniMax-M3.1-Flash-Preview";
-    const REAL_SESSION_ID: &str = "mvs_a2a535fab0a54f799391d8c9a986bb04";
-    const REAL_TURN_ID: &str = "cc37904c-4537-4efa-86b4-0249d07a96b4";
+    const REAL_SESSION_ID: &str = "mvs_00000000000000000000000000000001";
+    const REAL_TURN_ID: &str = "00000000-0000-4000-8000-000000000002";
     const REAL_TS: i64 = 1_791_832_993_857;
 
     /// assistant 行 `data_json`（只保留断言用到的字段，其余原样略去）。
