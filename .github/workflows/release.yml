@@ -1,8 +1,7 @@
 # ============================================================================
 # ZBar 发布流水线：推 v* tag 触发，云端构建 Windows + macOS 双平台安装包
 #
-# 流程：build（3 平台并行：签名构建 → 上传产物）→ release（生成双源
-# latest.json → GitHub Release）
+# 流程：三平台签名构建 → GitHub Release → 上传并校验 OSS 发行产物
 #
 # Gitee 更新源不再由 CI 发布（大文件上传偶发挂起耗尽超时），改由本地
 # scripts/publish_gitee.sh 手动发布，见脚本头说明
@@ -10,6 +9,7 @@
 # 仓库 Secrets（Settings → Secrets and variables → Actions）：
 #   TAURI_SIGNING_PRIVATE_KEY          更新签名私钥内容（~/.tauri/zbar-updater.key）
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD 私钥密码（生成时为空可不设置）
+#   AGENTHUD_OSS_ACCESS_KEY_ID / AGENTHUD_OSS_SECRET_ACCESS_KEY 仅可写入 AgentHUD 发行目录
 #
 # 本地发布：改好版本号提交后 `git tag v0.2.0 && git push origin v0.2.0`
 # ============================================================================
@@ -19,6 +19,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      oss_version:
+        description: 只补传已有 GitHub 发行版到 OSS，填写版本号如 2.3.0
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -26,6 +31,7 @@ permissions:
 jobs:
   build:
     name: build (${{ matrix.target }})
+    if: github.event_name != 'workflow_dispatch' || inputs.oss_version == ''
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -179,4 +185,42 @@ jobs:
             "${NOTES_ARGS[@]}" \
             --latest
 
-      # Gitee 更新源由本地 scripts/publish_gitee.sh 发布，见脚本头说明
+  oss:
+    name: 发布 AgentHUD OSS
+    if: ${{ !cancelled() && ((needs.release.result == 'success' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.oss_version != '')) }}
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: agenthud-oss-${{ inputs.oss_version && format('v{0}', inputs.oss_version) || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch' || inputs.oss_version == ''
+        with:
+          path: out
+          merge-multiple: true
+      - name: 下载已发布的安装包和签名
+        if: github.event_name == 'workflow_dispatch' && inputs.oss_version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.oss_version }}
+        run: |
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "v$RELEASE_VERSION" --dir out --pattern '*.dmg' \
+            --pattern '*-setup.exe*' --pattern '*.app.tar.gz*'
+      - name: 上传并校验 OSS 发行产物
+        env:
+          RELEASE_TAG: ${{ inputs.oss_version || github.ref_name }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AGENTHUD_OSS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AGENTHUD_OSS_SECRET_ACCESS_KEY }}
+        run: |
+          : "${AWS_ACCESS_KEY_ID:?缺少 AgentHUD OSS 上传账号}"
+          : "${AWS_SECRET_ACCESS_KEY:?缺少 AgentHUD OSS 上传密钥}"
+          python3 scripts/publish_oss.py "${RELEASE_TAG#v}" out
+
+      # Gitee 更新源由本地 scripts/publish_gitee.sh 发布

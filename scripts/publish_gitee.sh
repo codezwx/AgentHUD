@@ -12,6 +12,7 @@
 #   例：scripts/publish_gitee.sh 0.7.0 "ZBar v0.7.0：新增……"
 #   发行说明（第二个参数）可选，缺省用"自动更新通道"默认文案；
 #   与 GitHub Release 说明保持一致时传入相同文本
+#   PUBLISH_GITEE_OSS=1 使用已发布的 OSS 安装包，在 Gitee 发布下载链接和更新清单
 #
 #   产物不全（payload ≠ 8 个）时默认拒绝发布：部分发布会让 latest.json 缺
 #   平台条目、另一平台用户收不到更新（v1.7.0 踩坑）；确认要部分发布时
@@ -48,6 +49,8 @@ GH_REPO="codezwx/AgentHUD"
 GITEE_REPO="codezwx/AgentHUD"
 GH_PROXY="${GH_PROXY-http://127.0.0.1:33210}"   # 置 GH_PROXY="" 可禁用代理
 API="https://gitee.com/api/v5/repos/$GITEE_REPO/releases"
+OSS_MODE="${PUBLISH_GITEE_OSS:-0}"
+OSS_BASE="https://oss.chacca.net/agenthud/releases/v$VERSION"
 command -v jq >/dev/null 2>&1 || { echo '错误：缺少 jq（brew install jq）'; exit 1; }
 
 # ---------------------------------------------------------------------------
@@ -117,15 +120,20 @@ upload() { # $1=release id $2=本地文件 $3=附件名
 # ---------------------------------------------------------------------------
 # 1. 从 GitHub Release 下载产物（payload 8 个 + gitee-latest.json）
 # ---------------------------------------------------------------------------
-echo "[1/5] 下载 GitHub Release v$VERSION 产物"
+echo "[1/5] 核对 GitHub Release v$VERSION 产物"
 DL_BASE="https://github.com/$GH_REPO/releases/download/v$VERSION"
-ASSETS=$(gh_curl -fsSL --max-time 120 "https://api.github.com/repos/$GH_REPO/releases/tags/v$VERSION" \
-  | jq -r '.assets[].name' | grep -E '(-setup\.exe(\.sig)?|aarch64.*\.app\.tar\.gz(\.sig)?|x64\.app\.tar\.gz(\.sig)?|\.dmg|^gitee-latest\.json$)' || true)
+RELEASE_META=$(gh_curl -fsSL --max-time 120 "https://api.github.com/repos/$GH_REPO/releases/tags/v$VERSION")
+ASSETS=$(jq -r '.assets[].name' <<<"$RELEASE_META" \
+  | grep -E '(-setup\.exe(\.sig)?|aarch64.*\.app\.tar\.gz(\.sig)?|x64\.app\.tar\.gz(\.sig)?|\.dmg|^gitee-latest\.json$)' || true)
 [[ -n "$ASSETS" ]] || { echo '错误：GitHub Release 上未找到产物资产'; exit 1; }
 
 PAYLOAD=()
 while IFS= read -r name; do
   [[ -n "$name" ]] || continue
+  if [[ "$OSS_MODE" == 1 && "$name" != gitee-latest.json ]]; then
+    PAYLOAD+=("$name")
+    continue
+  fi
   echo "  下载 $name"
   gh_curl -fSL --retry 3 --retry-all-errors --retry-delay 2 --retry-max-time 360 \
     --max-time 300 -o "$WORK/$name" "$DL_BASE/$name"
@@ -135,7 +143,7 @@ done <<< "$ASSETS"
 # 缺平台条目、另一平台用户收不到更新，默认硬性拒绝（v1.7.0 只发出 Windows
 # 包的踩坑）；确认要部分发布时前置 ALLOW_PARTIAL=1 降级为警告
 if [[ ${#PAYLOAD[@]} -ne 8 ]]; then
-  if [[ "${ALLOW_PARTIAL:-0}" == "1" ]]; then
+  if [[ "$OSS_MODE" != 1 && "${ALLOW_PARTIAL:-0}" == "1" ]]; then
     echo "警告：payload 数量 ${#PAYLOAD[@]}（预期 8），ALLOW_PARTIAL=1 下继续部分发布" >&2
   else
     echo "错误：GitHub Release 产物不全（payload 数量 ${#PAYLOAD[@]}，预期 8），通常是 CI 尚未完成或构建失败。" >&2
@@ -148,7 +156,30 @@ fi
 
 # 兼容历史 GitHub 产物里指向滚动 tag 的更新地址。
 DOWNLOAD_BASE="https://gitee.com/$GITEE_REPO/releases/download"
-jq -e --arg version "$VERSION" --arg rolling "$DOWNLOAD_BASE/latest/" \
+if [[ "$OSS_MODE" == 1 ]]; then
+  curl -fsSL --connect-timeout 15 --max-time 60 "$OSS_BASE/latest.json" -o "$WORK/oss-latest.json"
+  jq -e --arg version "$VERSION" --arg base "$OSS_BASE/" \
+    --slurpfile oss "$WORK/oss-latest.json" '
+    select(.version == $version and $oss[0].version == $version)
+    | select((.platforms | keys) == ["darwin-aarch64", "darwin-x86_64", "windows-x86_64"])
+    | .platforms[].url |= ($base + (split("/") | last))
+    | select(.platforms == $oss[0].platforms)
+  ' "$WORK/gitee-latest.json" > "$WORK/latest.json"
+
+  INSTALL_LINKS=""
+  for name in "${PAYLOAD[@]}"; do
+    expected_size=$(jq -er --arg n "$name" '.assets[] | select(.name == $n) | .size' <<<"$RELEASE_META")
+    actual_size=$(curl -fsSLI --connect-timeout 15 --max-time 60 -o /dev/null \
+      -w '%header{content-length}' "$OSS_BASE/$name")
+    [[ "$actual_size" == "$expected_size" ]] \
+      || { echo "错误：OSS 产物大小核对失败 $name"; exit 1; }
+    case "$name" in
+      *.dmg|*-setup.exe) INSTALL_LINKS+=$'\n'"- [$name]($OSS_BASE/$name)" ;;
+    esac
+  done
+  RELEASE_BODY+=$'\n\n## 国内下载安装包\n'"$INSTALL_LINKS"
+else
+  jq -e --arg version "$VERSION" --arg rolling "$DOWNLOAD_BASE/latest/" \
   --arg official "$DOWNLOAD_BASE/v$VERSION/" '
   select(.version == $version and (.platforms | length) > 0)
   | .platforms[].url |= (
@@ -157,6 +188,7 @@ jq -e --arg version "$VERSION" --arg rolling "$DOWNLOAD_BASE/latest/" \
       else error("Gitee 更新地址无效") end
     )
 ' "$WORK/gitee-latest.json" > "$WORK/latest.json"
+fi
 
 # ---------------------------------------------------------------------------
 # 2. 创建/复用正式版 release（tag=v版本）：正式版永不删除，累积保留版本
@@ -196,19 +228,23 @@ EOF
   [[ -n "$OFFICIAL_ID" ]] || { echo '错误：未解析到正式版 release id'; exit 1; }
   echo "  正式版 release 已创建 (id=$OFFICIAL_ID)"
 fi
-for name in "${PAYLOAD[@]}"; do
-  if attachment_exists "$OFFICIAL_ID" "$name"; then
-    echo "  正式版已有 $name，跳过上传"
-    continue
-  fi
-  upload "$OFFICIAL_ID" "$name" "$name" || exit 1
-done
-echo '[3/5] 校验正式版附件'
-OFFICIAL_ATTACHMENTS=$(attach_list "$OFFICIAL_ID")
-for name in "${PAYLOAD[@]}"; do
-  jq -e --arg n "$name" 'map(.name) | index($n) != null' <<<"$OFFICIAL_ATTACHMENTS" >/dev/null \
-    || { echo "错误：正式版缺少附件 $name，停止更新 latest"; exit 1; }
-done
+if [[ "$OSS_MODE" != 1 ]]; then
+  for name in "${PAYLOAD[@]}"; do
+    if attachment_exists "$OFFICIAL_ID" "$name"; then
+      echo "  正式版已有 $name，跳过上传"
+      continue
+    fi
+    upload "$OFFICIAL_ID" "$name" "$name" || exit 1
+  done
+  echo '[3/5] 校验正式版附件'
+  OFFICIAL_ATTACHMENTS=$(attach_list "$OFFICIAL_ID")
+  for name in "${PAYLOAD[@]}"; do
+    jq -e --arg n "$name" 'map(.name) | index($n) != null' <<<"$OFFICIAL_ATTACHMENTS" >/dev/null \
+      || { echo "错误：正式版缺少附件 $name，停止更新 latest"; exit 1; }
+  done
+else
+  echo '[3/5] OSS 产物和三平台签名已与 GitHub 发行版核对'
+fi
 
 # ---------------------------------------------------------------------------
 # 3. 删除旧 latest release（仅 404 视为不存在）
