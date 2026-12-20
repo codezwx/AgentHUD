@@ -5,7 +5,7 @@
 **Codex 还剩多少额度？Claude 什么时候重置？** AgentHUD 把多个编程助手的套餐余量、Token 用量和估算花费放在桌面上。看一眼灵动岛就能决定下个任务用哪个 Agent，打开主窗口还能查到每次请求和每段会话。
 
 <p align="center">
-  <img src="doc/img/island-collapsed.png" width="560" alt="收起的灵动岛同时显示 Codex、Claude、Kimi 和 ZCode 的 5 小时及每周余量"/>
+  <img src="doc/img/readme-island-collapsed.webp" width="680" alt="收起的灵动岛显示媒体控制和各 Agent 的额度指示"/>
 </p>
 
 ## 快速开始
@@ -16,21 +16,35 @@
 2. 用你常用的 Agent 完成一次请求。点击系统托盘图标（macOS 菜单栏），或按 <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> 打开面板。macOS 上用 <kbd>Option</kbd> 代替 <kbd>Alt</kbd>。
 3. 右键点击托盘图标，在菜单中开启**灵动岛**，或选择**打开主窗口**。用量来自本机会话记录。要查订阅额度，请先登录对应服务，或在「凭证与账号」添加凭证。
 
-> 截图来自当前源码，使用演示数据。[v2.1.6](.github/release-notes/v2.1.6.md) 发布后，主分支新增了会话标题、模型缓存率和输出占比，改进了上下文占用展示。灵动岛汇总多台设备时会先显示本机数据。已发布安装包的界面可能略有不同。
+> 页面截图使用演示数据，部分画面来自较早版本。最新功能和修复可查看[版本说明](.github/release-notes/)。
+
+## 桌面速度悬浮窗
+
+在「设置 → 桌面速度悬浮窗」开启透明置顶小窗，查看实时速度、工作状态、今日用量与额度。窗口支持拖动和缩放，可在仪表盘、角色、全员、办公室、竞速、监控和都市之间切换。全员视图可切换舞台与总览，办公室可通过工位与角色互动。
+
+速度范围可选本机、全部设备或指定设备。跨设备实时共享需要在参与设备上开启，传输模型名、速度、活跃会话数、并发、首字延迟、输出费用及用于去重的请求信息，不上传对话内容，也不写入历史。今日用量沿用原有同步设置。带 `≈` 的速度是估算值，详见[速度与用量口径](doc/token-speed-accounting.md)。
+
+内置角色库按需下载角色，支持检查和更新已安装的官方角色，保护自定义和本地修改过的角色。安装后可离线使用。
+
+![速度悬浮窗动态演示，依次展示仪表盘、角色、办公室与竞速](doc/img/speed-hud-demo.gif)
+
+动图使用模拟数据，依次展示仪表盘、角色、办公室和竞速。[仪表盘静态截图](doc/img/speed-hud-gauge.webp)
 
 ## 灵动岛与托盘
 
-示例中，Codex 的 **5 小时额度剩 8%，18 分钟后重置**，但周额度还有 61%。把鼠标移到灵动岛上，就能同时看到 Claude 的 5 小时余量还有 74%。
+把鼠标移到灵动岛上，可以比较各个套餐的剩余额度和重置时间。示例展示两个 ZCode 账号、Codex 套餐和 DeepSeek 余额。
 
-| 悬停展开，比较套餐余量与重置时间 | 切到「用量与日志」，按来源查看近 7 天趋势 |
+| 悬停展开，比较套餐余量与重置时间 | 切到「用量与日志」，按来源和模型查看用量 |
 | --- | --- |
-| ![灵动岛主页](doc/img/island-home.png) | ![灵动岛近七天用量统计](doc/img/island-usage.png) |
+| ![灵动岛主页的 ZCode、Codex 和 DeepSeek 额度卡片](doc/img/readme-island-home.webp) | ![灵动岛用量页的当日趋势、请求量和模型占比](doc/img/readme-island-usage.webp) |
 
 灵动岛可吸附在屏幕四边。切到[请求日志](doc/img/island-logs.png)可按时间、来源和设备筛选，查看缓存命中率、首字耗时、输出速度和请求状态。
 
 [贴边效果](doc/img/island-side-combo.png) · [截图与录屏](doc/img/island-shot.png) · [灵动岛使用说明](doc/island-hud.md)
 
 托盘面板可以切换今日、24 小时、7 天、30 天和自定义时间范围。汇总页按 Agent 列出估算花费占比，单个 Agent 页显示最近使用的模型、请求数、缓存率和 Token 构成。
+
+汇总页也可以同时展示 OpenCode Go、MiniMax Code、Gemini CLI 和 DeepSeek Harness 的多份可用订阅额度。
 
 <p align="center">
   <img src="doc/img/summary.png" width="330" alt="托盘汇总页，按 Agent 查看今日 Token 和估算花费"/>

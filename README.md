@@ -5,7 +5,7 @@
 **How much Codex quota is left? When does Claude reset?** AgentHUD puts plan limits, token counts and estimated costs for your coding agents on your desktop. Check the island before starting another task, then open the dashboard to investigate a spike down to individual sessions and requests.
 
 <p align="center">
-  <img src="doc/img/island-collapsed.png" width="560" alt="Compact island showing five-hour and weekly allowances for Codex, Claude, Kimi and ZCode"/>
+  <img src="doc/img/readme-island-collapsed.webp" width="680" alt="Compact island with media controls and Agent quota indicators"/>
 </p>
 
 ## Quick start
@@ -16,21 +16,35 @@
 2. Run a request in your usual coding agent. Click the tray icon (menu bar on macOS) or press <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>Z</kbd> to open the panel. On macOS use <kbd>Option</kbd> for <kbd>Alt</kbd>.
 3. Right-click the tray icon to enable the island or open the main window. AgentHUD reads local usage records. For subscription limits, sign in to the provider or add an account under **Credentials**.
 
-> Screenshots use sample data from the current source tree. Session titles, context tracking improvements, per-model cache rates and output shares, and a local preview while the island loads synced usage landed after [v2.1.6](.github/release-notes/v2.1.6.md). Release builds may look different.
+> Screenshots use sample data, and some show earlier versions of the interface. See the [release notes](.github/release-notes/) for recent features and fixes.
+
+## Desktop speed overlay
+
+Enable the transparent, always-on-top overlay in **Settings → Desktop speed overlay** to follow live speed, activity, today's usage and quotas. Drag or resize the window and switch between Gauge, Character, Crew, Office, Race, Metrics and City. Crew offers stage and overview displays, while Office lets you interact with characters at their desks.
+
+Choose local, all or selected devices for speed statistics. Enable live sharing on each participating device to share model names, speed, active sessions, concurrency, time to first token, output cost and request information used for deduplication. Conversation content is not uploaded and live data is not saved to history. Today's usage follows the existing sync settings. `≈` marks estimated speed. See [speed and usage accounting](doc/token-speed-accounting.md) (Chinese) for measurement details.
+
+The character library downloads packs on demand and supports checking and updating installed official packs while protecting custom and locally edited packs. Installed characters work offline.
+
+![Speed overlay demo cycling through Gauge, Character, Office and Race](doc/img/speed-hud-demo.gif)
+
+Gauge, Character, Office and Race use simulated data in this demo. [Gauge screenshot](doc/img/speed-hud-gauge.webp)
 
 ## Island and tray
 
-In this example, Codex has **8% left in the five-hour window, with 18 minutes until reset**, and 61% of its weekly allowance left. Hover over the island to see that Claude still has 74% of its five-hour allowance.
+Hover over the island to compare plan limits and reset times. The example shows two ZCode accounts, a Codex subscription and a DeepSeek balance.
 
-| Compare remaining quotas and reset times | Break down the last seven days by source |
+| Compare remaining quotas and reset times | Break down usage by source and model |
 | --- | --- |
-| ![Expanded island with four plans](doc/img/island-home.png) | ![Seven-day usage chart on the island](doc/img/island-usage.png) |
+| ![Expanded island showing quota cards for ZCode, Codex and DeepSeek](doc/img/readme-island-home.webp) | ![Island usage view showing daily trends, request counts and model shares](doc/img/readme-island-usage.webp) |
 
 Dock the island on any screen edge. Its [request log](doc/img/island-logs.png) lets you filter by time, source and device to check cache hits, time to first token, output speed and request status.
 
 [Side dock](doc/img/island-side-combo.png) · [Screenshots and recording](doc/img/island-shot.png) · [Island guide in Chinese](doc/island-hud.md)
 
 The tray panel covers today, the last 24 hours, 7 days, 30 days or a custom range. Compare each agent’s share of estimated cost, then select an agent to see its last model, request count, cache hit rate and token breakdown.
+
+The summary can also show multiple available subscriptions for OpenCode Go, MiniMax Code, Gemini CLI and DeepSeek Harness.
 
 <p align="center">
   <img src="doc/img/en/summary.png" width="330" alt="Tray summary with tokens and estimated cost by agent"/>
