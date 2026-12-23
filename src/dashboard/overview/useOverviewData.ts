@@ -66,6 +66,7 @@ import type {
   TrendBucket,
 } from "../../types";
 import {
+  progressiveUsage,
   fetchClaudeUsage,
   fetchCodexUsage,
   fetchCursorUsage,
@@ -285,7 +286,7 @@ export interface CursorModelAgg {
 /** 单 Agent 本地取数结果：按日聚合 + Cursor 专有的范围内模型聚合旁路 */
 interface AgentLocalLoad {
   cursorIncomplete?: boolean;
-  codexRate?: CodexRateLimits | null;
+  quotaReady?: Promise<CodexRateLimits | null>;
   days: Map<string, DayAgg>;
   /** 仅 Cursor 非空：日键 → 该日按模型聚合（其余 Agent 的 by_model 已逐日
    *  并入 days 的 DayAgg.byModel） */
@@ -424,21 +425,27 @@ async function loadAgentDays(
       break;
     }
     case "codex": {
-      const snapshot = await fetchCodexUsage(fromMs, toMs, TREND_BUCKET, { withModes: true, usageOnly });
+      const { usage, complete } = progressiveUsage<Awaited<ReturnType<typeof fetchCodexUsage>>>(onUsage =>
+        fetchCodexUsage(fromMs, toMs, TREND_BUCKET, { withModes: true, usageOnly, onUsage }));
+      const snapshot = await usage;
       addTrendDays(snapshot.trend, days);
       for (const { label, modes } of snapshot.mode_usage ?? []) {
         const day = days.get(label);
         if (day) day.codexModes = modes;
       }
-      return { days, cursorModelsByDay, codexRate: snapshot.rate_limits };
+      return { days, cursorModelsByDay, quotaReady: complete.then(s => s.rate_limits, () => null) };
     }
     case "claude": {
-      addTrendDays((await fetchClaudeUsage(fromMs, toMs, TREND_BUCKET, { usageOnly })).trend, days);
-      break;
+      const { usage, complete } = progressiveUsage<Awaited<ReturnType<typeof fetchClaudeUsage>>>(onUsage =>
+        fetchClaudeUsage(fromMs, toMs, TREND_BUCKET, { usageOnly, onUsage }));
+      addTrendDays((await usage).trend, days);
+      return { days, cursorModelsByDay, quotaReady: complete.then(() => null, () => null) };
     }
     case "kimi": {
-      addTrendDays((await fetchKimiUsage(fromMs, toMs, TREND_BUCKET, { usageOnly })).trend, days);
-      break;
+      const { usage, complete } = progressiveUsage<Awaited<ReturnType<typeof fetchKimiUsage>>>(onUsage =>
+        fetchKimiUsage(fromMs, toMs, TREND_BUCKET, { usageOnly, onUsage }));
+      addTrendDays((await usage).trend, days);
+      return { days, cursorModelsByDay, quotaReady: complete.then(() => null, () => null) };
     }
     case "copilot": {
       addTrendDays((await fetchCopilotUsage(fromMs, toMs, TREND_BUCKET)).trend, days);
@@ -759,9 +766,10 @@ export async function loadOverview(
   clearTimeout(preview);
   if (!isCurrent()) return;
 
-  // 额度历史及跨设备核对仍等所有本机导入完成。
+  // 本机导入完成即可开始跨设备核对。只有额度历史需要等待本轮登录校验和采样写入。
   const historyPromise = quotaSources.size
-    ? readHistory(quotaFromMs, Date.now() + 1).catch(() => [])
+    ? Promise.all(results.map(row => row.value?.quotaReady)).then(() =>
+        isCurrent() ? readHistory(quotaFromMs, Date.now() + 1).catch(() => []) : [])
     : Promise.resolve([]);
   const orderOf = (id: UsageAgentId) => USAGE_AGENT_IDS.indexOf(id);
   const prices = await costs;
@@ -844,14 +852,6 @@ export async function loadOverview(
     if (!isCurrent()) return;
     state.pendingRemote = undefined;
     apply(results);
-    // 额度历史落后时，先显示已经核对完的全部来源。快速返回时合并到最终帧。
-    if (eager && !historyDone && (state.remotePerAgent.length || state.remoteDegraded)) {
-      remotePreview = setTimeout(() => {
-        if (isCurrent() && !historyDone) {
-          publish({ data: { ...state }, fatalError: null, partial: true });
-        }
-      }, 80);
-    }
     retryResults = track.results(results);
     if (state.remoteDegraded) {
       retryFailed = retryUsageSources(results, id => read(id, true), isCurrent,
@@ -868,6 +868,18 @@ export async function loadOverview(
   })();
 
   const remoteComplete = remoteTask.catch(() => { state.remoteDegraded = true; });
+  // 冷启动及有旧快照的刷新都可在额度返回前展示已核对的用量。
+  // 刷新时若同步失败，保留完整旧快照直至本轮结束。
+  void remoteComplete.then(() => {
+    if (historyDone || !isCurrent()) return;
+    if (eager && !state.remotePerAgent.length && !state.remoteDegraded) return;
+    if (!eager && state.remoteDegraded) return;
+    remotePreview = setTimeout(() => {
+      if (isCurrent() && !historyDone) {
+        publish({ data: { ...state }, fatalError: null, partial: true });
+      }
+    }, 80);
+  });
   const history = await historyPromise;
   historyDone = true;
   clearTimeout(remotePreview);
@@ -876,7 +888,8 @@ export async function loadOverview(
 
   // An old historical row cannot stand in for the current login's live response.
   quotas.delete("codex");
-  const codex = results.find(row => row.id === "codex")?.value?.codexRate;
+  const codex = await results.find(row => row.id === "codex")?.value?.quotaReady;
+  if (!isCurrent()) return;
   if (quotaSources.has("codex") && (codex?.origin === "rollout" ||
     (codex?.origin === "live" && codex.login_period &&
       history.some(row => row.source === "codex" && row.login_period === codex.login_period)))) {

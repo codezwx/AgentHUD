@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { broadcastSyncConfigChanged } from "./syncConfigEvents";
 import type {
   AccountsState,
@@ -691,7 +691,24 @@ export function getCodexQuotaAnalysis(): Promise<CodexQuotaAnalysis | null> {
 }
 
 /** Reports and hidden quota cards can read the local ledger without fetching plan limits. */
-interface CliUsageOptions {
+// A single IPC request yields the ledger first if the quota service is slow.
+// Other consumers still await the complete response, including login validation.
+export function progressiveUsage<T>(start: (onUsage: (value: T) => void) => Promise<T>) {
+  let publish!: (value: T) => void;
+  const early = new Promise<T>(resolve => { publish = resolve; });
+  const complete = start(publish);
+  return { usage: Promise.race([complete, early]), complete };
+}
+
+function usageChannel<T>(onUsage?: (value: T) => void) {
+  if (!onUsage) return undefined;
+  const channel = new Channel<T>();
+  channel.onmessage = onUsage;
+  return channel;
+}
+
+interface CliUsageOptions<T> {
+  onUsage?: (value: T) => void;
   usageOnly?: boolean;
 }
 
@@ -701,9 +718,10 @@ export async function fetchCodexUsage(
   fromMs: number,
   toMs: number,
   bucket: TrendBucket,
-  { withModes = false, usageOnly = false }: CliUsageOptions & { withModes?: boolean } = {},
+  { withModes = false, usageOnly = false, onUsage }: CliUsageOptions<CodexSnapshot> & { withModes?: boolean } = {},
 ): Promise<CodexSnapshot> {
   return invoke<CodexSnapshot>("get_codex_usage", {
+    preview: usageOnly ? undefined : usageChannel(onUsage),
     req: { from_ms: fromMs, to_ms: toMs, bucket, with_modes: withModes, usage_only: usageOnly },
   });
 }
@@ -716,9 +734,10 @@ export async function fetchClaudeUsage(
   fromMs: number,
   toMs: number,
   bucket: TrendBucket,
-  { usageOnly = false }: CliUsageOptions = {},
+  { usageOnly = false, onUsage }: CliUsageOptions<ClaudeSnapshot> = {},
 ): Promise<ClaudeSnapshot> {
   return invoke<ClaudeSnapshot>("get_claude_usage", {
+    preview: usageOnly ? undefined : usageChannel(onUsage),
     req: { from_ms: fromMs, to_ms: toMs, bucket, usage_only: usageOnly },
   });
 }
@@ -813,9 +832,10 @@ export async function fetchKimiUsage(
   fromMs: number,
   toMs: number,
   bucket: TrendBucket,
-  { usageOnly = false }: CliUsageOptions = {},
+  { usageOnly = false, onUsage }: CliUsageOptions<KimiSnapshot> = {},
 ): Promise<KimiSnapshot> {
   return invoke<KimiSnapshot>("get_kimi_usage", {
+    preview: usageOnly ? undefined : usageChannel(onUsage),
     req: { from_ms: fromMs, to_ms: toMs, bucket, usage_only: usageOnly },
   });
 }

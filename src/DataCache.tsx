@@ -42,6 +42,7 @@ import type {
 import {
   accountQuotas as fetchAccountQuotas,
   computeCost,
+  progressiveUsage,
   fetchClaudeUsage,
   fetchCodexUsage,
   fetchCursorUsage,
@@ -305,23 +306,24 @@ interface CursorEntry {
 // Live limits are login-specific, while stats and trends are date-specific.
 // Publish only the newest local request and never persist its subscription.
 function useLoginUsage<T extends CodexSnapshot | ClaudeSnapshot | KimiSnapshot>(
-  fetchUsage: (from: number, to: number, bucket: TrendBucket) => Promise<T>
+  fetchUsage: (from: number, to: number, bucket: TrendBucket, options: { onUsage: (value: T) => void }) => Promise<T>,
+  reloadQuota: () => void,
 ) {
   const [live, setLive] = useState<Pick<T, "rate_limits" | "rate_limits_error"> | null>(null);
   const request = useRef(0);
   const fetchLocal = useCallback(async (from: number, to: number, bucket: TrendBucket): Promise<T> => {
     const id = ++request.current;
-    try {
-      const snapshot = await fetchUsage(from, to, bucket);
-      if (id === request.current) {
-        setLive({ rate_limits: snapshot.rate_limits, rate_limits_error: snapshot.rate_limits_error ?? null });
-      }
-      return { ...snapshot, rate_limits: null, rate_limits_error: null };
-    } catch (error) {
+    const { usage, complete } = progressiveUsage<T>(onUsage => fetchUsage(from, to, bucket, { onUsage }));
+    void complete.then(snapshot => {
+      if (id !== request.current) return;
+      setLive({ rate_limits: snapshot.rate_limits, rate_limits_error: snapshot.rate_limits_error ?? null });
+      reloadQuota();
+    }, () => {
       if (id === request.current) setLive(null);
-      throw error;
-    }
-  }, [fetchUsage]);
+    });
+    const snapshot = await usage;
+    return { ...snapshot, rate_limits: null, rate_limits_error: null };
+  }, [fetchUsage, reloadQuota]);
   return [live, fetchLocal] as const;
 }
 
@@ -1978,7 +1980,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     [syncConfig, syncConfigReady, pricing, fxRate, scheduleAgentQuotaReload, queryRemoteUsage]
   );
 
-  const [codexLive, fetchLocalCodex] = useLoginUsage(fetchCodexUsage);
+  const [codexLive, fetchLocalCodex] = useLoginUsage(fetchCodexUsage, scheduleAgentQuotaReload);
   const refreshCodexRange = useCallback(
     (
       df: string,
@@ -2004,8 +2006,8 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     [refreshAgentRange, fetchLocalCodex]
   );
 
-  const [claudeLive, fetchLocalClaude] = useLoginUsage(fetchClaudeUsage);
-  const [kimiLive, fetchLocalKimi] = useLoginUsage(fetchKimiUsage);
+  const [claudeLive, fetchLocalClaude] = useLoginUsage(fetchClaudeUsage, scheduleAgentQuotaReload);
+  const [kimiLive, fetchLocalKimi] = useLoginUsage(fetchKimiUsage, scheduleAgentQuotaReload);
 
   // The primary Kimi card is updated by the CLI usage request. Notify other
   // windows on changes, including sign-out, without broadcasting account data.

@@ -2008,11 +2008,19 @@ try {
   let delayedCloud;
   let incompleteCloud = false;
   let delayedClaude;
+  let delayedCodexQuota;
   let auditDevice;
   const cli = ["codex", "claude", "kimi"];
   try {
-    globalThis.window = { __TAURI_INTERNALS__: { invoke: async (command, args) => {
+    globalThis.window = { __TAURI_INTERNALS__: { transformCallback: () => 1, invoke: async (command, args) => {
       requests.set(command, args?.req);
+      if (command === "get_codex_usage" && delayedCodexQuota) {
+        args.preview.onmessage({
+          trend: [{ label: "12-14", total_tokens: 15, requests: 1, cost_usd: 1, cost_cny: 7 }],
+          rate_limits: null,
+        });
+        await delayedCodexQuota;
+      }
       if (command === "get_claude_usage" && delayedClaude) return delayedClaude;
       if (command === "get_compare_tokens_for_agent") {
         if (args.source === "codex") {
@@ -2139,6 +2147,24 @@ try {
       assert.equal(requests.get("get_" + id + "_usage").usage_only, true);
     }
 
+    // A delayed live reading must not stall local totals or trigger an early history read.
+    for (const eager of [true, false]) {
+      requests.clear();
+      let finishQuota;
+      delayedCodexQuota = new Promise(resolve => { finishQuota = resolve; });
+      const frames = [];
+      const load = loadOverview(Promise.resolve(null), frame => frames.push(frame), eager, new Set(["codex"]));
+      for (let i = 0; i < 50 && !frames.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(frames.at(-1)?.partial, true);
+      assert.equal(frames.at(-1).data.perAgent.find(row => row.id === "codex").days.get("12-14").total, 15);
+      assert.equal(requests.has("get_agent_quota_history"), false);
+      finishQuota();
+      await load;
+      delayedCodexQuota = undefined;
+      assert.equal(frames.at(-1).partial, false);
+      assert.equal(frames.at(-1).data.quotas.has("codex"), true);
+      assert.equal(frames.at(-1).data.perAgent.find(row => row.id === "codex").days.get("12-14").total, 15);
+    }
     // All-device reconciliation requires a confirmed local device identity.
     const syncConfig = {
       enabled: true,
@@ -2300,7 +2326,11 @@ try {
       await new Promise(resolve => setImmediate(resolve));
       if (mode === "cancel") current = false;
       await new Promise(resolve => setTimeout(resolve, 160));
-      assert.equal(frames.length, mode === "cold" ? 2 : mode === "cancel" ? 1 : 0);
+      assert.equal(frames.length, mode === "cold" ? 2 : 1);
+      if (mode === "refresh") {
+        assert.ok(frames[0].partial && frames[0].data.remotePerAgent.length);
+        assert.equal(frames[0].data.pendingRemote, undefined);
+      }
       if (mode === "cold") {
         assert.equal(frames[0].data.remotePerAgent.length, 0);
         assert.ok(frames[1].partial && frames[1].data.remotePerAgent.length);

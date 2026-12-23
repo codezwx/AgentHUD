@@ -1414,6 +1414,23 @@ impl CliUsageRequest {
     }
 }
 
+// 本机统计与额度共用一次导入。只在额度还没返回时发送不含账号信息的中间结果。
+type UsagePreview = tauri::ipc::Channel<serde_json::Value>;
+
+fn send_usage_preview(
+    channel: Option<&UsagePreview>,
+    stats: &db::Stats,
+    trend: &[TrendBucket],
+    modes: &[codex::ModeUsageBucket],
+) {
+    if let Some(channel) = channel.filter(|_| stats.earliest_ms.is_some()) {
+        let _ = channel.send(serde_json::json!({
+            "stats": stats, "trend": trend, "mode_usage": modes,
+            "no_local_logs": false, "rate_limits": null, "rate_limits_error": null
+        }));
+    }
+}
+
 /// get_codex_usage 返回的 Codex 快照：
 /// 本地导入库统计 + 趋势（含花费，与 get_trend 同款计算）+ 最新订阅额度。
 #[derive(Debug, Serialize)]
@@ -1449,7 +1466,15 @@ fn codex_snapshot(
 /// async + spawn_blocking：首次导入要解析大量会话文件（文件 IO + SQLite 写入），
 /// 与 get_stats 同款卸载到阻塞线程池，避免阻塞主线程。
 #[tauri::command]
-async fn get_codex_usage(req: CliUsageRequest) -> Result<CodexSnapshot, String> {
+async fn get_codex_usage(
+    req: CliUsageRequest,
+    webview: tauri::Webview,
+    preview: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<CodexSnapshot, String> {
+    read_codex_usage(req, preview.map(|id| id.channel_on(webview))).await
+}
+
+async fn read_codex_usage(req: CliUsageRequest, preview: Option<UsagePreview>) -> Result<CodexSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 额度拉取（60s 缓存 / 负缓存 / single-flight，见 codex.rs）与
         // stats/trend/花费折算无数据依赖：先起线程发 HTTP，本线程继续
@@ -1473,21 +1498,10 @@ async fn get_codex_usage(req: CliUsageRequest) -> Result<CodexSnapshot, String> 
             codex::query_trend_and_modes(req.from_ms, req.to_ms, &req.bucket, req.with_modes)?
         };
         let pricing = pricing::shared_pricing().unwrap_or_default();
-        let (login, rate_limits) = live
-            .map(|(login, handle)| (login, handle.join().unwrap_or_default()))
-            .unwrap_or_default();
-        if let Some(live) = rate_limits.as_ref().filter(|r| codex::confirmed(r)) {
-            if !missing_dir {
-                if let Err(error) = codex::backfill(live, || Ok(())) {
-                    eprintln!("[agenthud-codex] 无法补齐本机额度历史: {error}");
-                }
-            }
-        }
-
         // 花费计算与 get_trend 完全同款：桶内按模型聚合后用 cost_for 求和。
         // 只存美元价：人民币花费 = 美元花费 × 当前汇率（实时折算）
         let fx = load_fx_rate();
-        let trend = buckets
+        let trend: Vec<TrendBucket> = buckets
             .into_iter()
             .map(|b| {
                 let cost_usd = b
@@ -1505,6 +1519,20 @@ async fn get_codex_usage(req: CliUsageRequest) -> Result<CodexSnapshot, String> 
                 }
             })
             .collect();
+
+        if live.as_ref().is_some_and(|(_, handle)| !handle.is_finished()) {
+            send_usage_preview(preview.as_ref(), &stats, &trend, &mode_usage);
+        }
+        let (login, rate_limits) = live
+            .map(|(login, handle)| (login, handle.join().unwrap_or_default()))
+            .unwrap_or_default();
+        if let Some(live) = rate_limits.as_ref().filter(|r| codex::confirmed(r)) {
+            if !missing_dir {
+                if let Err(error) = codex::backfill(live, || Ok(())) {
+                    eprintln!("[agenthud-codex] 无法补齐本机额度历史: {error}");
+                }
+            }
+        }
 
         let rate_limits = rate_limits.filter(|r| {
             login.is_some() && login == codex::current_key()
@@ -1564,14 +1592,23 @@ fn claude_quota_only(
 /// 授权类失败（OAuth 条目缺失 / token 失效）经 rate_limits_error 透出
 /// 明确中文提示，供前端在额度卡位置展示。
 #[tauri::command]
-async fn get_claude_usage(req: CliUsageRequest) -> Result<ClaudeSnapshot, String> {
+async fn get_claude_usage(
+    req: CliUsageRequest,
+    webview: tauri::Webview,
+    preview: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<ClaudeSnapshot, String> {
+    read_claude_usage(req, preview.map(|id| id.channel_on(webview))).await
+}
+
+async fn read_claude_usage(req: CliUsageRequest, preview: Option<UsagePreview>) -> Result<ClaudeSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 额度拉取与 stats/trend/花费折算无数据依赖：先起线程发 HTTP，
         // 本线程继续本地查询，最后 join 取结果（同 get_codex_usage 模式）。
         let live_handle = req.start_quota(|| {
             std::thread::spawn(claude::fetch_live_rate_limits_with_freshness)
         });
-        let finish_live = || {
+        type ClaudeReading = Result<(Option<claude::ClaudeRateLimits>, bool), claude::ClaudeUsageFailure>;
+        let finish_live = |live_handle: Option<std::thread::JoinHandle<ClaudeReading>>| {
             let Some(handle) = live_handle else { return Ok((None, false)) };
             let result = handle.join().unwrap_or_else(|_| {
                 Err(claude::ClaudeUsageFailure::Other("实时额度线程异常退出".into()))
@@ -1588,7 +1625,7 @@ async fn get_claude_usage(req: CliUsageRequest) -> Result<ClaudeSnapshot, String
             if req.usage_only {
                 return Err("未找到 Claude 会话目录".into());
             }
-            return claude_quota_only(&req, finish_live());
+            return claude_quota_only(&req, finish_live(live_handle));
         }
         let stats = claude::query_stats(req.from_ms, req.to_ms)?;
         let buckets = if stats.earliest_ms.is_none() {
@@ -1597,14 +1634,10 @@ async fn get_claude_usage(req: CliUsageRequest) -> Result<ClaudeSnapshot, String
             claude::query_trend(req.from_ms, req.to_ms, &req.bucket)?
         };
         let pricing = pricing::shared_pricing().unwrap_or_default();
-        let (rate_limits, rate_limits_error) = match finish_live() {
-            Ok((live, _)) => (live, None),
-            Err(f) => (None, f.user_message()),
-        };
         // 花费计算与 get_trend 完全同款：桶内按模型聚合后用 cost_for 求和。
         // 只存美元价：人民币花费 = 美元花费 × 当前汇率（实时折算）
         let fx = load_fx_rate();
-        let trend = buckets
+        let trend: Vec<TrendBucket> = buckets
             .into_iter()
             .map(|b| {
                 let cost_usd = b
@@ -1623,6 +1656,13 @@ async fn get_claude_usage(req: CliUsageRequest) -> Result<ClaudeSnapshot, String
             })
             .collect();
 
+        if live_handle.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            send_usage_preview(preview.as_ref(), &stats, &trend, &[]);
+        }
+        let (rate_limits, rate_limits_error) = match finish_live(live_handle) {
+            Ok((live, _)) => (live, None),
+            Err(f) => (None, f.user_message()),
+        };
         Ok(ClaudeSnapshot {
             no_local_logs: stats.earliest_ms.is_none() && rate_limits.is_some(),
             stats,
@@ -1690,7 +1730,15 @@ fn kimi_snapshot(
 /// 额度只有实时来源（会话文件无 rate_limits）：usages 端点失败（未配置
 /// API Key/未登录 CLI/网络不通）降级为 rate_limits=None + 中文错误说明。
 #[tauri::command]
-async fn get_kimi_usage(req: CliUsageRequest) -> Result<KimiSnapshot, String> {
+async fn get_kimi_usage(
+    req: CliUsageRequest,
+    webview: tauri::Webview,
+    preview: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<KimiSnapshot, String> {
+    read_kimi_usage(req, preview.map(|id| id.channel_on(webview))).await
+}
+
+async fn read_kimi_usage(req: CliUsageRequest, preview: Option<UsagePreview>) -> Result<KimiSnapshot, String> {
     tauri::async_runtime::spawn_blocking(move || {
         // 额度拉取与 stats/trend/花费折算无数据依赖：先起线程发 HTTP，
         // 本线程继续本地查询，最后 join 取结果（同 get_codex_usage 模式）。
@@ -1712,14 +1760,10 @@ async fn get_kimi_usage(req: CliUsageRequest) -> Result<KimiSnapshot, String> {
             kimi::query_trend(req.from_ms, req.to_ms, &req.bucket)?
         };
         let pricing = pricing::shared_pricing().unwrap_or_default();
-        let live_rate_limits = match live_handle {
-            Some(handle) => handle.join().unwrap_or_else(|_| Err("实时额度线程异常退出".into())),
-            None => Ok((None, false)),
-        };
         // 花费计算与 get_trend 完全同款：桶内按模型聚合后用 cost_for 求和。
         // 只存美元价：人民币花费 = 美元花费 × 当前汇率（实时折算）
         let fx = load_fx_rate();
-        let trend = buckets
+        let trend: Vec<TrendBucket> = buckets
             .into_iter()
             .map(|b| {
                 let cost_usd = b
@@ -1738,6 +1782,13 @@ async fn get_kimi_usage(req: CliUsageRequest) -> Result<KimiSnapshot, String> {
             })
             .collect();
 
+        if live_handle.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            send_usage_preview(preview.as_ref(), &stats, &trend, &[]);
+        }
+        let live_rate_limits = match live_handle {
+            Some(handle) => handle.join().unwrap_or_else(|_| Err("实时额度线程异常退出".into())),
+            None => Ok((None, false)),
+        };
         let period = req.start_quota(kimi::current_period).flatten();
         kimi_snapshot(stats, trend, missing_dir, live_rate_limits, period)
     })

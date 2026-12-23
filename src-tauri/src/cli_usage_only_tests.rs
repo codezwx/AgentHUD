@@ -30,9 +30,9 @@ fn imports_local_usage_without_quota() {
             }
             assert!(!agent_quota_history::history_path().unwrap().exists());
 
-            let codex = get_codex_usage(request()).await.unwrap();
-            let claude = get_claude_usage(request()).await.unwrap();
-            let kimi = get_kimi_usage(request()).await.unwrap();
+            let codex = read_codex_usage(request(), None).await.unwrap();
+            let claude = read_claude_usage(request(), None).await.unwrap();
+            let kimi = read_kimi_usage(request(), None).await.unwrap();
             assert!(codex.rate_limits.is_none());
             let modes = serde_json::to_value(&codex.mode_usage).unwrap();
             assert_eq!(modes[0]["modes"]["fast"]["total_tokens"], 15);
