@@ -1,6 +1,8 @@
 /**
  * 桌面速度悬浮窗入口（speed-hud.html）。独立于 panel/dashboard 入口，单独打包。
  */
+import { Activity, useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { Wallpaper } from "./speed/City";
 import { SpeedHudApp } from "./speed/SpeedHudApp";
@@ -32,9 +34,30 @@ document.addEventListener(
   true
 );
 
+// 保留组件状态和 DOM，隐藏时由 Activity 清理轮询、动画及硬件采样等 effects。
+// 原生事件覆盖隐藏窗口仍被浏览器判为可见的情况，页面事件覆盖初次加载和最小化。
+function CachedSpeedHud() {
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const sync = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    const stop = listen<boolean>("zbar://speed-visible", ({ payload }) => setVisible(payload));
+    sync();
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      void stop.then(unlisten => unlisten());
+    };
+  }, []);
+  return (
+    <Activity mode={visible ? "visible" : "hidden"}>
+      <SpeedHudApp />
+    </Activity>
+  );
+}
+
 const root = document.getElementById("root");
 if (root) {
   const wall = new URLSearchParams(location.search).get("wall")==="1";
   if(wall) root.classList.add("wallpaper");
-  createRoot(root).render(wall?<Wallpaper/>:<SpeedHudApp />);
+  createRoot(root).render(wall ? <Wallpaper /> : IS_TAURI ? <CachedSpeedHud /> : <SpeedHudApp />);
 }

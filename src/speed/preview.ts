@@ -41,6 +41,7 @@ export function createPreviewConfig(): SpeedHudConfig {
   const pin = pack && pack !== "auto" ? pack : null;
   return {
     enabled: true,
+    hideFullscreen: true,
     mode,
     pin,
     extraDirs: [],

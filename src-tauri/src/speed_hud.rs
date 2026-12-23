@@ -105,6 +105,7 @@ const POSE_BANDS: [&str; 5] = ["idle", "cruise", "boost", "overdrive", "redline"
 pub struct SpeedHudConfig {
     /// 窗口开关。实时共享可在窗口关闭时独立运行。
     pub enabled: bool,
+    pub hide_fullscreen: bool,
     /// Explicit opt-in. Publishing also works without a visible HUD.
     pub live_sync: bool,
     pub speed_scope: String,
@@ -133,6 +134,7 @@ impl Default for SpeedHudConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            hide_fullscreen: true,
             live_sync: false,
             speed_scope: "all".into(),
             speed_devices: Vec::new(),
@@ -245,15 +247,28 @@ pub fn get_speed_hud_config() -> Result<SpeedHudConfig, String> {
 /// - 已存在窗口时同步推送 `zbar://speed-hud-config` 热更新。
 #[tauri::command]
 pub async fn set_speed_hud_config(config: SpeedHudConfig, app: AppHandle) -> Result<SpeedHudConfig, String> {
+    save_and_apply(app, |current| {
+        let mut next = config.clamped();
+        next.pos = current.pos.or(next.pos);
+        next
+    })
+}
+
+#[tauri::command]
+pub async fn set_speed_hud_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    save_and_apply(app, |mut current| {
+        current.enabled = enabled;
+        current
+    }).map(|_| ())
+}
+
+fn save_and_apply(app: AppHandle, update: impl FnOnce(SpeedHudConfig) -> SpeedHudConfig) -> Result<SpeedHudConfig, String> {
     // 位置只能由窗口 Moved 事件落盘：设置页提交的是它挂载时读到的旧 pos，若直接写回
     // 会覆盖用户刚拖动后的位置。因此这里在锁内保留磁盘上已有的 pos（首次仍为 None）。
     let next = {
         let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
         let path = config_path()?;
-        let mut next = config.clone().clamped();
-        if let Some(existing_pos) = read_config_at(&path).and_then(|c| c.pos) {
-            next.pos = Some(existing_pos);
-        }
+        let next = update(read_config_at(&path).unwrap_or_default().clamped());
         write_config_at(&path, &next)?;
         next
     };
@@ -273,15 +288,79 @@ pub async fn set_speed_hud_config(config: SpeedHudConfig, app: AppHandle) -> Res
     }
 }
 
-/// 主线程执行：按配置建窗/关窗并应用穿透；已存在窗口同时推送配置。
+const HUD_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+
+// 只在主线程管理回收任务。取消定时器后，已经投递的回调也必须失效。
+static EVICTION: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn cancel_eviction() {
+    CACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
+    if let Some(task) = EVICTION.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        task.abort();
+    }
+}
+
+fn schedule_eviction(app: &AppHandle) {
+    let mut slot = EVICTION.lock().unwrap_or_else(|e| e.into_inner());
+    // 关闭期间修改共享设置不延长缓存。
+    if slot.is_some() {
+        return;
+    }
+    let epoch = CACHE_EPOCH.load(Ordering::Relaxed);
+    let app = app.clone();
+    *slot = Some(tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(HUD_CACHE_TTL).await;
+        let main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if CACHE_EPOCH.load(Ordering::Relaxed) != epoch {
+                return;
+            }
+            if let Some(win) = main.get_webview_window(SPEED_HUD_WINDOW_LABEL) {
+                if matches!(win.is_visible(), Ok(false)) && !load_speed_hud_config().enabled {
+                    if let Err(e) = win.destroy() {
+                        eprintln!("[speed-hud] 回收缓存窗口失败: {e}");
+                        cancel_eviction();
+                    }
+                }
+            }
+        });
+    }));
+}
+
+fn set_hud_visible(win: &tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    if visible {
+        crate::webview_args::set_idle(win, false);
+        win.show().map_err(|e| e.to_string())?;
+    } else {
+        win.hide().map_err(|e| e.to_string())?;
+        crate::webview_args::set_idle(win, true);
+    }
+    #[cfg(windows)]
+    crate::webview_args::sync_visibility(win);
+    let _ = win.emit_to(SPEED_HUD_WINDOW_LABEL, "zbar://speed-visible", visible);
+    Ok(())
+}
+
+/// 手动关闭进入缓存；全屏临时隐藏只改变可见性。
 fn apply_config_on_main(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), String> {
     let _ = app.emit_to(crate::main_window::MAIN_WINDOW_LABEL, SPEED_HUD_CONFIG_EVENT, cfg);
+    #[cfg(any(windows, target_os = "macos"))]
+    let _ = app.emit_to(crate::tray_menu::TRAY_MENU_WINDOW_LABEL, "zbar://speed-enabled", cfg.enabled);
     if !cfg.enabled {
+        #[cfg(windows)]
+        VISIBILITY_GENERATION.fetch_add(1, Ordering::Relaxed);
         if let Some(win) = app.get_webview_window(SPEED_HUD_WINDOW_LABEL) {
-            let _ = win.close();
+            if let Err(e) = set_hud_visible(&win, false) {
+                eprintln!("[speed-hud] 隐藏失败，释放窗口: {e}");
+                win.destroy().map_err(|err| err.to_string())?;
+            } else {
+                schedule_eviction(app);
+            }
         }
         return ambient::wallpaper(app, false);
     }
+    cancel_eviction();
     let existed = app.get_webview_window(SPEED_HUD_WINDOW_LABEL).is_some();
     ensure_window(app, cfg)?;
     if let Some(win) = app.get_webview_window(SPEED_HUD_WINDOW_LABEL) {
@@ -289,6 +368,12 @@ fn apply_config_on_main(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), Str
         // 避免放大后越出屏幕。新建窗口已在 ensure_window 里按 zoom 定位。
         if existed {
             resize_on_current_monitor(app, &win, cfg.zoom);
+        }
+        #[cfg(windows)]
+        watch_visibility(&win, cfg.hide_fullscreen);
+        #[cfg(not(windows))]
+        if existed && !win.is_visible().unwrap_or(false) {
+            set_hud_visible(&win, true)?;
         }
         win.set_ignore_cursor_events(cfg.click_through)
             .map_err(|e| format!("应用速度悬浮窗鼠标穿透失败: {e}"))?;
@@ -387,6 +472,8 @@ pub fn start_if_enabled(app: &AppHandle) {
         return;
     }
     if let Some(win) = app.get_webview_window(SPEED_HUD_WINDOW_LABEL) {
+        #[cfg(windows)]
+        watch_visibility(&win, cfg.hide_fullscreen);
         if let Err(e) = win.set_ignore_cursor_events(cfg.click_through) {
             eprintln!("[agenthud-speed-hud] 应用鼠标穿透失败: {e}");
         }
@@ -428,6 +515,60 @@ fn default_window_position(mon: Option<&tauri::Monitor>, win_w: f64, win_h: f64)
     let x = (w - win_w - 28.0).max(12.0);
     let y = (h - win_h - 64.0).max(12.0);
     (x, y)
+}
+
+#[cfg(windows)]
+static VISIBILITY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+// 临时隐藏只改变窗口可见性。关闭或重配后，旧任务不能再次显示窗口。
+#[cfg(windows)]
+fn watch_visibility(win: &tauri::WebviewWindow, auto_hide: bool) {
+    let generation = VISIBILITY_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    let sync = |win: &tauri::WebviewWindow, screen: Option<(i32, i32, i32, i32)>| {
+        let hide = screen.is_some_and(|(left, top, right, bottom)| {
+            win.current_monitor().ok().flatten().is_some_and(|monitor| {
+                let p = monitor.position();
+                let s = monitor.size();
+                (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
+                    == (left, top, right, bottom)
+            })
+        });
+        if win.is_visible().ok() == Some(hide) {
+            let result = set_hud_visible(win, !hide);
+            if let Err(e) = result {
+                eprintln!("[speed-hud] 更新窗口可见性失败: {e}");
+            }
+        }
+    };
+    let mut previous = if auto_hide { crate::island::foreground_fullscreen() } else { None };
+    // 全屏期间首次建窗时 HWND 已隐藏，也要同步 WebView2 的页面可见性。
+    crate::webview_args::sync_visibility(win);
+    sync(win, previous);
+    if !auto_hide {
+        return;
+    }
+    let win = win.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if VISIBILITY_GENERATION.load(Ordering::Relaxed) != generation {
+                break;
+            }
+            let screen = crate::island::foreground_fullscreen();
+            if screen.is_none() && previous.is_none() {
+                continue;
+            }
+            previous = screen;
+            let target = win.clone();
+            if win.run_on_main_thread(move || {
+                if VISIBILITY_GENERATION.load(Ordering::Relaxed) == generation {
+                    sync(&target, screen);
+                }
+            }).is_err() {
+                break;
+            }
+        }
+    });
 }
 
 /// 确保 `speed-hud` 窗口存在（透明、无边框、置顶、不抢焦点、不占任务栏）。
@@ -475,6 +616,7 @@ fn ensure_window(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), String> {
             .build()
             .map_err(|e| format!("创建速度悬浮窗失败: {e}"))?;
         let _ = win.set_size(LogicalSize::new(px_w, px_h));
+        #[cfg(not(windows))]
         let _ = win.show();
     }
     Ok(())
@@ -533,6 +675,10 @@ pub fn handle_speed_hud_window_moved(win: &tauri::Window, pos: PhysicalPosition<
 /// 把总开关复位为 false，避免设置页显示与实况脱节。程序内主动关窗（配置已先写
 /// enabled=false）不会触发复位。
 pub fn handle_speed_hud_window_destroyed(_app: &AppHandle) {
+    let cached = EVICTION.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    cancel_eviction();
+    #[cfg(windows)]
+    VISIBILITY_GENERATION.fetch_add(1, Ordering::Relaxed);
     let _ = ambient::wallpaper(_app, false);
     let pos = pos_slot().lock().ok().and_then(|g| *g);
     if let Some(p) = pos {
@@ -547,7 +693,7 @@ pub fn handle_speed_hud_window_destroyed(_app: &AppHandle) {
     };
     let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = read_config_at(&path).unwrap_or_default().clamped();
-    if cfg.enabled {
+    if cfg.enabled && !cached {
         cfg.enabled = false;
         let _ = write_config_at(&path, &cfg.clamped());
     }
@@ -1606,6 +1752,17 @@ mod tests {
             let cfg = SpeedHudConfig { mode:mode.into(), ..Default::default() }.clamped();
             assert_eq!(cfg.mode,mode);
         }
+    }
+
+    #[test]
+    fn fullscreen_hiding_defaults_on_for_existing_configs() {
+        let mut cfg: SpeedHudConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(cfg.hide_fullscreen);
+        cfg.hide_fullscreen = false;
+        let saved = serde_json::to_value(cfg).unwrap();
+        assert_eq!(saved["hideFullscreen"], false);
+        let restored: SpeedHudConfig = serde_json::from_value(saved).unwrap();
+        assert!(restored.enabled && !restored.hide_fullscreen);
     }
 
     #[test]

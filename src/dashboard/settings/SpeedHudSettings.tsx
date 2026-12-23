@@ -13,6 +13,7 @@ import {
   listSpeedCharacters, installSpeedCharacter, onPackChange,
   setSpeedHudConfig,
 } from "../../speed/api";
+import { IS_WINDOWS } from "../../shortcuts";
 import { HUD_MODES, type SpeedCharacterPack, type SpeedHudConfig } from "../../speed/types";
 import {
   AGENT_VENDOR,
@@ -307,6 +308,20 @@ export function SpeedHudSettings() {
       <LiveSpeedSettings config={config} disabled={disabled} update={update}/>
       {config.enabled && (
         <>
+          {IS_WINDOWS && (
+            <section className="db-set-row">
+              <div className="db-set-row__text">
+                <h2 className="db-set-row__title">{t("speedHud.hideFullscreen")}</h2>
+                <p className="db-set-row__desc">{t("speedHud.hideFullscreenHint")}</p>
+              </div>
+              <ToggleSwitch
+                checked={config.hideFullscreen}
+                disabled={disabled}
+                title={t("speedHud.hideFullscreen")}
+                onChange={(next) => void update({ hideFullscreen: next })}
+              />
+            </section>
+          )}
           {/* 模式 */}
           <section className="db-set-row">
             <div className="db-set-row__text">

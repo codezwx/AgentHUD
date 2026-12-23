@@ -3653,7 +3653,7 @@ where
 type ScreenBounds = (i32, i32, i32, i32);
 
 #[cfg(windows)]
-fn foreground_fullscreen() -> Option<ScreenBounds> {
+pub(crate) fn foreground_fullscreen() -> Option<ScreenBounds> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,

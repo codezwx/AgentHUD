@@ -80,6 +80,7 @@ interface TrayMenuState {
   version: string;
   readyUpdateVersion: string | null;
   hudBarEnabled: boolean;
+  speedHudEnabled: boolean;
   isUsd: boolean;
 }
 
@@ -154,6 +155,7 @@ interface Msg {
   opacity: string;
   about: string;
   hudBar: string;
+  speedHud: string;
   quit: string;
   ranges: Record<RangeKey, string>;
   deviceLabel: string;
@@ -198,6 +200,7 @@ const MESSAGES: Record<Locale, Msg> = {
     opacity: "透明度",
     about: "本地优先 · 多 Agent 用量监控",
     hudBar: "灵动岛",
+    speedHud: "速度悬浮窗",
     quit: "退出",
     ranges: { today: "当天", "7d": "近 7 天", "30d": "近 30 天", all: "全部" },
     deviceLabel: "设备",
@@ -239,6 +242,7 @@ const MESSAGES: Record<Locale, Msg> = {
     opacity: "Opacity",
     about: "Local-first · multi-agent usage",
     hudBar: "Dynamic island",
+    speedHud: "Speed overlay",
     quit: "Quit",
     ranges: { today: "Today", "7d": "7 days", "30d": "30 days", all: "All" },
     deviceLabel: "Device",
@@ -333,6 +337,7 @@ let deviceListReqId = 0;
 let metric: MetricKey = readPref(METRIC_KEY, METRICS, "tokens");
 let trayState: TrayMenuState | null = null;
 let hudEnabled = false;
+let speedEnabled = false;
 let autostartEnabled = false;
 /** 最近一次成功/失败后保留的用量数据（刷新失败时不清空） */
 let usage: TrayMenuUsage | null = null;
@@ -369,6 +374,7 @@ const btnUpdateEl = byId<HTMLButtonElement>("btn-update");
 const btnOpenMainEl = byId<HTMLButtonElement>("btn-open-main");
 const btnQuitEl = byId<HTMLButtonElement>("btn-quit");
 const rowAutostartEl = byId<HTMLButtonElement>("row-autostart");
+const rowSpeedEl = byId<HTMLButtonElement>("row-speed");
 const rowHudEl = byId<HTMLButtonElement>("row-hud");
 const alphaRangeEl = byId<HTMLInputElement>("alpha-range");
 const alphaValueEl = byId<HTMLElement>("alpha-value");
@@ -496,6 +502,7 @@ function applyStaticText(): void {
   setText("act-settings-label", msg.settings);
   setText("row-autostart-label", msg.launchAtLogin);
   setText("row-alpha-label", msg.opacity);
+  setText("row-speed-label", msg.speedHud);
   setText("row-hud-label", msg.hudBar);
   setText("btn-open-main-label", msg.openMain);
   setText("btn-quit-label", msg.quit);
@@ -648,6 +655,7 @@ function renderState(): void {
   const readyVersion = trayState?.readyUpdateVersion;
   btnUpdateEl.hidden = !readyVersion;
   btnUpdateEl.textContent = readyVersion ? msg.updateReady(readyVersion) : "";
+  setSwitch(rowSpeedEl, speedEnabled);
   setSwitch(rowHudEl, hudEnabled);
   setSwitch(rowAutostartEl, autostartEnabled);
 }
@@ -661,6 +669,7 @@ async function refreshState(): Promise<void> {
     if (requestId !== stateRequestId) return;
     trayState = next;
     hudEnabled = trayState.hudBarEnabled;
+    speedEnabled = trayState.speedHudEnabled;
     renderState();
   } catch {
     /* 静默：保持上次显示（版本显示 v– 也不影响操作） */
@@ -1356,6 +1365,23 @@ function bindEvents(): void {
   usageRetryEl.addEventListener("click", () => void fetchUsage(true));
 
   rowAutostartEl.addEventListener("click", () => void toggleAutostart());
+  rowSpeedEl.addEventListener("click", async () => {
+    const next = !speedEnabled;
+    rowSpeedEl.disabled = true;
+    ++stateRequestId;
+    speedEnabled = next;
+    renderState();
+    try {
+      await invoke("set_speed_hud_enabled", { enabled: next });
+    } catch (error) {
+      speedEnabled = !next;
+      renderState();
+      console.error("Speed overlay toggle failed", error);
+    } finally {
+      await refreshState();
+      rowSpeedEl.disabled = false;
+    }
+  });
   rowHudEl.addEventListener("click", toggleHud);
 
   // 透明度滑块：拖动即时生效（input），松手才落盘（change，一次拖动只写一次）
@@ -1520,6 +1546,10 @@ function main(): void {
 
   // 灵动岛开关事件：面板顶部按钮 / 托盘 / 异常销毁都会广播，
   // 打开着菜单时实时同步底栏开关
+  void listen<boolean>("zbar://speed-enabled", ({ payload }) => {
+    speedEnabled = payload;
+    renderState();
+  });
   void listen<{ enabled: boolean }>("zbar://island-state", (event) => {
     if (typeof event.payload?.enabled === "boolean") {
       hudEnabled = event.payload.enabled;

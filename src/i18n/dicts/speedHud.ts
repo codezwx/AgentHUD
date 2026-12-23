@@ -8,8 +8,10 @@ export const speedHud = {
   "speedHud.desc":
     "透明置顶小窗，支持仪表盘、角色、全员、办公室、竞速、监控和都市。可查看实时速度、工作状态、今日用量与额度。",
   "speedHud.enable": "启用速度悬浮窗",
+  "speedHud.hideFullscreen": "全屏时自动隐藏",
+  "speedHud.hideFullscreenHint": "同一屏幕上的游戏或应用全屏时隐藏悬浮窗，切回桌面后恢复。右键托盘图标可随时开关悬浮窗。",
   "speedHud.enableHint":
-    "默认约 462×420，紧凑贴内容不铺满屏幕；可调缩放。关闭后不建窗，另行开启的实时共享仍可运行。",
+    "默认约 462×420，紧凑贴内容不铺满屏幕；可调缩放。关闭后暂停显示并缓存窗口 5 分钟，实时共享仍可独立运行。",
   "speedHud.windowNote":
     "窗口透明置顶、不抢焦点，按住卡片/胶囊/角色区域即可拖动，位置自动记忆；Alt+F4 等关闭窗口会同时关闭此开关。",
   "speedHud.mode": "显示模式",
@@ -101,8 +103,10 @@ export const speedHudEn: Record<SpeedHudMessageKey, string> = {
   "speedHud.desc":
     "An optional always-on-top overlay with seven views for live speed, activity, usage and quota.",
   "speedHud.enable": "Enable speed overlay",
+  "speedHud.hideFullscreen": "Hide in full screen",
+  "speedHud.hideFullscreenHint": "Hide while a game or app is full screen on the same monitor. The overlay returns when you switch back. Right-click the tray icon to toggle it anytime.",
   "speedHud.enableHint":
-    "Defaults to about 462×420, sized to its content instead of filling the screen; zoom is adjustable. When off, the window closes. Live sharing can still run independently.",
+    "Defaults to about 462×420, sized to its content instead of filling the screen; zoom is adjustable. When off, the overlay pauses and stays cached for 5 minutes. Live sharing can still run independently.",
   "speedHud.windowNote":
     "The window is transparent, always on top and does not steal focus. Drag from cards, the pill or the character; position is remembered. Closing the window also turns this switch off.",
   "speedHud.mode": "Display mode",

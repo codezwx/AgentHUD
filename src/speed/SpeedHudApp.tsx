@@ -100,7 +100,7 @@ export function SpeedHudApp() {
           setConfigError(String(e));
           // 读取失败也渲染一个安全的默认配置（不写回）
           setConfig({
-            enabled: true, mode: "dashboard", pin: null,
+            enabled: true, hideFullscreen: true, mode: "dashboard", pin: null,
             extraDirs: [], customImage: null, clickThrough: false, zoom: 0.7, pos: null,
           });
         }

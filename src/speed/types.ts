@@ -10,6 +10,7 @@ export type WorkKind = "read"|"edit"|"search"|"delegate"|"shell"|"tool"|"active"
 /** 落盘 `~/.agenthud/speed_hud.json` 的配置（get/set_speed_hud_config）。 */
 export interface SpeedHudConfig {
   enabled: boolean;
+  hideFullscreen: boolean;
   liveSync?: boolean;
   speedScope?: "local" | "all" | "selected";
   speedDevices?: string[];

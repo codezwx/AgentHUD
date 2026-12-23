@@ -366,6 +366,7 @@ pub struct TrayMenuState {
     pub ready_update_version: Option<String>,
     /// HUD 停靠条当前开启态（底栏开关）
     pub hud_bar_enabled: bool,
+    pub speed_hud_enabled: bool,
     /// 当前展示币种是否美元（true = $ / false = ¥），与面板 / 今日用量同源
     pub is_usd: bool,
 }
@@ -379,6 +380,7 @@ pub fn tray_menu_state(app: AppHandle) -> TrayMenuState {
         version: app.package_info().version.to_string(),
         ready_update_version: crate::tray_update_version(),
         hud_bar_enabled: crate::island::load_config().enabled,
+        speed_hud_enabled: crate::speed_hud::load_speed_hud_config().enabled,
         is_usd: crate::pricing::load_currency() == "usd",
     }
 }

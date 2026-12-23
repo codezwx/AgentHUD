@@ -4256,6 +4256,7 @@ pub fn run() {
             pet::set_pet_config,
             speed_hud::get_speed_hud_config,
             speed_hud::set_speed_hud_config,
+            speed_hud::set_speed_hud_enabled,
             speed_hud::preview_speed_hud_zoom,
             speed_hud::list_speed_characters,
             speed_hud::catalog::character_catalog,
