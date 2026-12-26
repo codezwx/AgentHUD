@@ -7,6 +7,7 @@ mod agent_theme;
 mod agent_visibility;
 mod alibaba;
 mod alibabatoken;
+mod cindy;
 mod claude;
 mod cli_quota;
 mod codex;
@@ -21,6 +22,7 @@ mod deepseek;
 mod dsh;
 mod gemini;
 mod gemini_usage;
+mod pi_usage;
 mod session_usage;
 mod grok;
 mod hud_bar;
@@ -1480,7 +1482,7 @@ async fn read_codex_usage(req: CliUsageRequest, preview: Option<UsagePreview>) -
         // stats/trend/花费折算无数据依赖：先起线程发 HTTP，本线程继续
         // 本地查询，最后 join 取结果——cache miss 时 HTTP（最坏 10s）不再
         // 串行阻塞本地聚合。采样写入只看 freshness，语义不变。
-        let missing_dir = matches!(codex::sessions_dir_path().try_exists(), Ok(false));
+        let missing_dir = codex::session_roots().is_empty();
         if req.usage_only && missing_dir {
             return Err("未找到 Codex 会话目录".into());
         }
@@ -1621,7 +1623,7 @@ async fn read_claude_usage(req: CliUsageRequest, preview: Option<UsagePreview>) 
             }
             result
         };
-        if matches!(claude::projects_dir_path().try_exists(), Ok(false)) {
+        if claude::project_roots().is_empty() {
             if req.usage_only {
                 return Err("未找到 Claude 会话目录".into());
             }
@@ -1925,6 +1927,16 @@ async fn get_gemini_usage(req: LocalUsageRequest) -> Result<LocalUsageSnapshot, 
     })
     .await
     .map_err(|e| format!("Gemini CLI 查询任务失败: {e}"))?
+}
+
+#[tauri::command]
+async fn get_pi_usage(req: LocalUsageRequest) -> Result<LocalUsageSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (stats, buckets) = pi_usage::SOURCE.snapshot(req.from_ms, req.to_ms, &req.bucket)?;
+        Ok(local_usage_snapshot(stats, buckets))
+    })
+    .await
+    .map_err(|e| format!("Cindy Pi 查询任务失败: {e}"))?
 }
 
 fn local_usage_snapshot(stats: db::Stats, buckets: Vec<db::TrendBucketRaw>) -> LocalUsageSnapshot {
@@ -4264,6 +4276,7 @@ pub fn run() {
             copilot::quota::get_copilot_quota,
             copilot::quota::get_copilot_quota_period,
             get_gemini_usage,
+            get_pi_usage,
             get_opencode_debug,
             get_minimaxcode_usage,
             get_minimaxcode_debug,

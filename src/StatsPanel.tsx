@@ -248,7 +248,9 @@ export function StatsPanel({
     copilot,
     copilotError,
     gemini,
+    pi,
     geminiError,
+    piError,
     opencode,
     opencodeError,
     minimaxcode,
@@ -981,6 +983,23 @@ export function StatsPanel({
           }}
           cacheRateMode="included"
         />
+      ) : tab === "pi" ? (
+        <AgentUsagePanel
+          snapshot={pi?.stats.earliest_ms != null ? { ...pi, rate_limits: null } : null}
+          loading={!pi && !piError}
+          error={piError}
+          currency={currency}
+          fxRate={fxRate}
+          trendBucket={trendBucket}
+          pricing={pricing}
+          empty={{
+            name: "Cindy Pi",
+            icon: "π",
+            title: t("stats.piEmpty"),
+            hint: t("stats.piHint"),
+          }}
+          cacheRateMode="included"
+        />
       ) : tab === "dsh" ? (
         // DSH（DeepSeek Harness）：用量为纯本地采集（快照无 rate_limits，额度块
         // 自动不渲染）；面板底部另有「DeepSeek 平台余额」区（ProviderAccountsSection，
@@ -1066,6 +1085,7 @@ export function StatsPanel({
           kimi={kimi}
           copilot={copilot}
           gemini={gemini}
+          pi={pi}
           dsh={dsh}
           opencode={opencode}
           minimaxcode={minimaxcode}

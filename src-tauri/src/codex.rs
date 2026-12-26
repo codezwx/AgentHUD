@@ -37,8 +37,7 @@ use crate::pricing::config_dir;
 
 // ===== 路径定位 =====
 
-/// Codex sessions 目录路径（不做存在性检查，供诊断展示）。
-/// 日志与认证必须解析到同一个 Codex Home。
+/// 账号和认证始终使用主 Codex Home，附加日志目录不参与登录。
 pub(crate) fn codex_home() -> PathBuf {
     ["ZBAR_CODEX_HOME", "CODEX_HOME"]
         .into_iter()
@@ -52,15 +51,18 @@ pub(crate) fn sessions_dir_path() -> PathBuf {
     codex_home().join("sessions")
 }
 
-/// 定位 Codex 会话目录。目录不存在返回友好中文错误（调用方按需容错降级）。
+/// Cindy 将原生 rollout 放在独立目录。显式指定的自定义 Home 保持隔离。
+pub(crate) fn session_roots() -> Vec<PathBuf> {
+    crate::cindy::roots(sessions_dir_path(), "codex", "sessions")
+}
+
 pub fn sessions_dir() -> Result<PathBuf, String> {
-    let p = sessions_dir_path();
-    if p.is_dir() {
+    if let Some(p) = session_roots().into_iter().next() {
         Ok(p)
     } else {
         Err(format!(
             "未找到 Codex 会话目录: {}。请确认 Codex CLI 已安装并使用过，或设置 ZBAR_CODEX_HOME 环境变量指向 .codex 根目录。",
-            p.display()
+            sessions_dir_path().display()
         ))
     }
 }
@@ -1148,7 +1150,10 @@ fn import_sessions(force: bool) -> Result<(), String> {
     let _guard = import_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dir = sessions_dir()?;
+    let roots = session_roots();
+    if roots.is_empty() {
+        return Err(format!("未找到 Codex 会话目录: {}", sessions_dir_path().display()));
+    }
     let mut conn = open_codex_db()?;
 
     // 预载全部文件进度（单次查询；文件数通常几百，内存开销可忽略）
@@ -1182,7 +1187,7 @@ fn import_sessions(force: bool) -> Result<(), String> {
 
     static CACHE: DirectoryCache = Mutex::new(None);
     let mut scan = Discovery::take(&CACHE);
-    scan.refresh(&dir, 3, "rollout-", force, session_id_from_filename);
+    scan.refresh_roots(&roots, 3, "rollout-", force, session_id_from_filename);
 
     // 计时 / 状态一次性回填（PRAGMA user_version 标记）：标记 < 2 时，对
     // 最近 90 天修改过的文件无视已有偏移从头重放（已存在的行在 token 逐项
@@ -1331,7 +1336,9 @@ fn backfill_session_meta_locked(conn: &mut Connection, scanned: Option<&[PathBuf
     // session_id → 源文件映射（目录已消失/文件被删的会话落 NULL 哨兵）
     let mut fallback = Vec::new();
     let files = scanned.unwrap_or_else(|| {
-        collect_session_files(&sessions_dir_path(), 3, &mut fallback);
+        for root in session_roots() {
+            collect_session_files(&root, 3, &mut fallback);
+        }
         &fallback
     });
     let mut by_session: HashMap<String, &Path> = HashMap::new();
@@ -3115,11 +3122,9 @@ pub fn debug_info() -> Result<CodexDebugInfo, String> {
         eprintln!("[agenthud-codex] 诊断时增量导入失败: {e}");
     }
 
-    let dir = sessions_dir_path();
-    let mut files = Vec::new();
-    if dir.is_dir() {
-        collect_session_files(&dir, 3, &mut files);
-    }
+    let roots = session_roots();
+    let mut scan = Discovery::default();
+    scan.refresh_roots(&roots, 3, "rollout-", true, session_id_from_filename);
 
     let (imported_records, latest_session_ms) = open_codex_db()
         .map(|conn| {
@@ -3133,9 +3138,11 @@ pub fn debug_info() -> Result<CodexDebugInfo, String> {
         .unwrap_or((0, None));
 
     Ok(CodexDebugInfo {
-        sessions_dir: dir.display().to_string(),
-        sessions_dir_exists: dir.is_dir(),
-        session_files: files.len(),
+        sessions_dir: if roots.is_empty() { sessions_dir_path().display().to_string() } else {
+            roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" · ")
+        },
+        sessions_dir_exists: !roots.is_empty(),
+        session_files: scan.files().len(),
         imported_records,
         latest_session_ms,
     })
@@ -3375,6 +3382,61 @@ mod tests {
         std::fs::write(&file, r#"{"timestamp":"2026-08-16T05:55:58.500Z","type":"turn_context","payload":{"model":"gpt-5.1-codex"}}"#).unwrap();
         assert!(missing.can_repair(&file, false));
         assert!(missing.files.is_empty());
+    }
+
+    #[test]
+    fn cindy_rollouts_keep_primary_copies_and_discover_new_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let primary = tmp.path().join("primary/sessions");
+        let cindy = tmp.path().join("Cindy/codex-home/sessions");
+        let day = cindy.join("2026/12/26");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::create_dir_all(&primary).unwrap();
+        let original = primary.join("rollout-original-00000000-0000-4000-8000-000000000001.jsonl");
+        let copy = cindy.join("rollout-copy-00000000-0000-4000-8000-000000000001.jsonl");
+        let first = day.join("rollout-00000000-0000-4000-8000-000000000002.jsonl");
+        let second = day.join("rollout-00000000-0000-4000-8000-000000000003.jsonl");
+        for path in [&original, &copy, &first, &second] {
+            std::fs::write(path, "{}").unwrap();
+        }
+        let mut scan = Discovery::default();
+        let roots = [primary, cindy];
+        scan.refresh_roots(&roots[..1], 3, "rollout-", false, session_id_from_filename);
+        assert_eq!(scan.files(), std::slice::from_ref(&original));
+        scan.refresh_roots(&roots, 3, "rollout-", false, session_id_from_filename);
+        assert_eq!(scan.files().len(), 3);
+        for path in [&original, &first, &second] {
+            assert!(scan.files().contains(path));
+        }
+        scan.refresh_roots(&roots[1..], 3, "rollout-", false, session_id_from_filename);
+        assert_eq!(scan.files().len(), 3);
+        assert!(scan.files().contains(&copy));
+    }
+
+    #[test]
+    #[ignore = "read-only local Cindy rollout audit; uses an in-memory ledger"]
+    fn cindy_local_audit() {
+        let root = dirs::config_dir().unwrap().join("Cindy/codex-home/sessions");
+        let roots = session_roots();
+        assert!(roots.contains(&root));
+        let mut scan = Discovery::default();
+        scan.refresh_roots(&roots, 3, "rollout-", true, session_id_from_filename);
+        let mut files: Vec<_> = scan.files().iter().filter(|p| p.starts_with(&root)).collect();
+        files.sort_by_key(|p| std::cmp::Reverse(p.metadata().unwrap().modified().unwrap()));
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        for path in files.iter().take(2) {
+            let tx = conn.transaction().unwrap();
+            import_one_file(&tx, path, None).unwrap();
+            tx.commit().unwrap();
+            let (rows, models): (i64, i64) = conn.query_row(
+                "SELECT COUNT(*), COUNT(DISTINCT NULLIF(model_id,'')) FROM model_usage WHERE session_id=?1",
+                [session_id_from_filename(path)], |row| Ok((row.get(0)?, row.get(1)?))
+            ).unwrap();
+            eprintln!("Cindy usage rows: {rows}, models: {models}");
+            assert!(rows > 0 && models > 0);
+        }
+        assert!(files.len() >= 2);
     }
 
     /// 导入把 token_count 行落库并按 turn_context 归因模型；

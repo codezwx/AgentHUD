@@ -87,6 +87,7 @@ interface Props {
   /** DSH（DeepSeek Harness）：纯本地采集型，快照无订阅额度窗口 */
   copilot: LocalUsageSnapshot | null;
   gemini: LocalUsageSnapshot | null;
+  pi: LocalUsageSnapshot | null;
   dsh: DshSnapshot | null;
   /** OpenCode（本地 opencode.db 采集型）：快照同样只有 stats/trend，
    *  Go 套餐额度不在快照里（走 providerQuota["opencodego"] 另一条链路） */
@@ -297,6 +298,7 @@ function buildModelRows(
   kimi: KimiSnapshot | null,
   copilot: LocalUsageSnapshot | null,
   gemini: LocalUsageSnapshot | null,
+  pi: LocalUsageSnapshot | null,
   dsh: DshSnapshot | null,
   opencode: OpencodeSnapshot | null,
   minimaxcode: MinimaxcodeSnapshot | null,
@@ -428,6 +430,7 @@ function buildModelRows(
     ["dsh", "DeepSeek Harness", dsh],
     ["copilot", "GitHub Copilot CLI", copilot],
     ["gemini", "Gemini CLI", gemini],
+    ["pi", "Cindy Pi", pi],
   ] as const) {
     for (const m of snapshot?.stats.by_model ?? []) {
       const hasPrice = hasPositivePrice(m.model_id, pricing);
@@ -731,6 +734,7 @@ export function SummaryTab({
   kimi,
   copilot,
   gemini,
+  pi,
   dsh,
   opencode,
   minimaxcode,
@@ -771,6 +775,7 @@ export function SummaryTab({
     kimiError,
     copilotError,
     geminiError,
+    piError,
     dshError,
     opencodeError,
     minimaxcodeError,
@@ -1280,6 +1285,25 @@ export function SummaryTab({
       empty: t("summary.noQuotaData"),
     },
     {
+      id: "pi",
+      name: "Cindy Pi",
+      color: AGENT_COLOR.pi,
+      tintBg: "rgba(13, 148, 136, 0.07)",
+      nameClass: "text-teal-700",
+      badge: pi?.stats.current_model?.model_id ?? null,
+      badgeClass: "bg-teal-600/12 text-teal-700",
+      badgeIsModel: true,
+      cost: (pi?.trend ?? []).reduce(
+        (sum, point) => sum + (currency === "cny" ? point.cost_cny : point.cost_usd), 0
+      ),
+      tokens: pi?.stats.overall.total_tokens ?? 0,
+      loaded: pi != null || piError != null,
+      currentModel: pi?.stats.current_model ?? null,
+      cacheHitPct: cacheHitPctIncluded(pi?.stats.overall),
+      metrics: [],
+      empty: t("summary.noQuotaData"),
+    },
+    {
       // DSH（DeepSeek Harness）：纯本地采集型（~/.dsh 会话数据），与
       // claude/kimi 同级——有花费/token 与速度，但**没有订阅额度窗口**
       // （后端无 rate_limits 字段），故 metrics 恒为空数组。
@@ -1416,6 +1440,7 @@ export function SummaryTab({
     kimi?.trend ?? [],
     copilot?.trend ?? [],
     gemini?.trend ?? [],
+    pi?.trend ?? [],
     dsh?.trend ?? [],
     opencode?.trend ?? [],
     minimaxcode?.trend ?? [],
@@ -1432,6 +1457,7 @@ export function SummaryTab({
     kimi,
     copilot,
     gemini,
+    pi,
     dsh,
     opencode,
     minimaxcode,

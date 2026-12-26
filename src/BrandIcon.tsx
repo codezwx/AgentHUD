@@ -8,6 +8,7 @@ export type BrandIconName =
   | "cursor"
   | "kimi"
   // 本地采集型（有独立品牌图形，走 BRAND_PATHS 单色 currentColor 渲染）
+  | "pi"
   | "dsh"
   // 凭证驱动的新 provider：品牌色圆底 + 白色首字母/简笔图形
   | "gemini"
@@ -45,6 +46,7 @@ export const BRAND_PATHS: Record<Exclude<BrandIconName, "zai" | "kimi" | "gemini
   // DeepSeek Harness mark：鲸鱼（DeepSeek 鲸鱼意象 = 本地深潜采集）。
   // 身体（胶囊）+ 尾鳍（三角）+ 两粒喷气水花；眼睛是反向绕行的子路径
   // （nonzero 填充规则下挖空），单色 currentColor、viewBox 24×24。
+  pi: "M2 10Q3 5 7 5H22V8H18V15Q18 19 22 16V19Q15 23 15 16V8H10Q10 16 7 20H3Q7 15 7 8Q5 8 4 10Z",
   dsh: "M7.9 8.4h7.8a4.3 4.3 0 0 1 0 8.6H7.9a4.3 4.3 0 0 1 0-8.6ZM17.5 10 22.8 6.2v6.4ZM9.9 3.6a1.2 1.2 0 1 1-2.4 0 1.2 1.2 0 0 1 2.4 0ZM13.9 5.4a.9.9 0 1 1-1.8 0 .9.9 0 0 1 1.8 0ZM7.5 12.2a1.1 1.1 0 1 0 2.2 0 1.1 1.1 0 0 0-2.2 0Z",
 };
 
@@ -136,7 +138,7 @@ function letterTile(
 const CREDENTIAL_AGENT_TILES: Record<
   Exclude<
     BrandIconName,
-    "zai" | "dsh" | "codex" | "claude" | "cursor" | "kimi" | "opencodego" | "minimax"
+    "zai" | "pi" | "dsh" | "codex" | "claude" | "cursor" | "kimi" | "opencodego" | "minimax"
   >,
   { bg: string; icon: ReactNode }
 > = {

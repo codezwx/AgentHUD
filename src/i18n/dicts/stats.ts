@@ -79,7 +79,9 @@ export const stats = {
   "stats.claudeNotFoundHint":
     "请安装并使用 Anthropic Claude Code 产生本地会话记录\n（~/.claude/projects）后再查看",
   "stats.geminiQuota": "Gemini 官方额度",
+  "stats.piEmpty": "暂无 Cindy Pi 本机用量",
   "stats.geminiEmpty": "暂无 Gemini CLI 本机用量",
+  "stats.piHint": "在 Cindy 中使用 Pi 完成一次对话。",
   "stats.geminiHint": "在 Gemini CLI 中完成一次任务，确认已开启会话记录。",
   "stats.copilotQuota.title": "Copilot 订阅额度",
   "stats.copilotQuota.query": "查询额度",

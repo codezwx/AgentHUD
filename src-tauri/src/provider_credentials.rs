@@ -389,6 +389,9 @@ fn list_meta(provider: &str) -> Result<Vec<CredentialMeta>, String> {
 fn has_credentials(provider: &str) -> Result<bool, String> {
     // 本地型 provider（Gemini CLI）特判：无凭证也能出数据——
     // 本地用量和 OAuth 额度独立，任一可用即可显示。
+    if provider == "pi" {
+        return Ok(crate::pi_usage::has_local_data());
+    }
     if provider == "gemini" {
         return Ok(crate::gemini::has_local_data() || crate::gemini_usage::has_local_data());
     }

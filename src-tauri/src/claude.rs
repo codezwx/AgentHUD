@@ -64,15 +64,18 @@ pub(crate) fn projects_dir_path() -> PathBuf {
     config_root().join("projects")
 }
 
+pub(crate) fn project_roots() -> Vec<PathBuf> {
+    crate::cindy::roots(projects_dir_path(), "claude", "projects")
+}
+
 /// 定位 Claude 会话目录。目录不存在返回友好中文错误（调用方按需容错降级）。
 pub fn projects_dir() -> Result<PathBuf, String> {
-    let p = projects_dir_path();
-    if p.is_dir() {
+    if let Some(p) = project_roots().into_iter().next() {
         Ok(p)
     } else {
         Err(format!(
             "未找到 Claude 会话目录: {}。请确认 Claude Code 已安装并使用过，或设置 ZBAR_CLAUDE_HOME 环境变量指向 .claude 根目录。",
-            p.display()
+            projects_dir_path().display()
         ))
     }
 }
@@ -1270,7 +1273,10 @@ fn import_sessions(force: bool) -> Result<(), String> {
     let _guard = import_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dir = projects_dir()?;
+    let roots = project_roots();
+    if roots.is_empty() {
+        return Err(format!("未找到 Claude 会话目录: {}", projects_dir_path().display()));
+    }
     let mut conn = open_claude_db()?;
 
     let mut progress: HashMap<String, (u64, u64)> = HashMap::new();
@@ -1295,7 +1301,7 @@ fn import_sessions(force: bool) -> Result<(), String> {
 
     static CACHE: DirectoryCache = Mutex::new(None);
     let mut scan = Discovery::take(&CACHE);
-    scan.refresh(&dir, 5, "", force, session_id_from_filename);
+    scan.refresh_roots(&roots, 5, "", force, session_id_from_filename);
 
     // 计时 / 状态一次性回填（PRAGMA user_version 标记）：标记 < 2 时，对
     // 最近 90 天修改过的文件无视已有偏移从头重放（已存在的行原地补计时，
@@ -1411,7 +1417,7 @@ fn backfill_project_keys_locked(conn: &mut Connection, scanned: Option<&[PathBuf
     // 的会话直接落 UNKNOWN 哨兵）
     let mut fallback = Vec::new();
     let files = scanned.unwrap_or_else(|| {
-        collect_session_files(&projects_dir_path(), 5, &mut fallback);
+        for root in project_roots() { collect_session_files(&root, 5, &mut fallback); }
         &fallback
     });
     let mut by_session: HashMap<String, &Path> = HashMap::new();
@@ -3042,11 +3048,9 @@ pub fn debug_info() -> Result<ClaudeDebugInfo, String> {
         eprintln!("[agenthud-claude] 诊断时增量导入失败: {e}");
     }
 
-    let dir = projects_dir_path();
-    let mut files = Vec::new();
-    if dir.is_dir() {
-        collect_session_files(&dir, 5, &mut files);
-    }
+    let roots = project_roots();
+    let mut scan = Discovery::default();
+    scan.refresh_roots(&roots, 5, "", true, session_id_from_filename);
 
     let (imported_records, latest_session_ms) = open_claude_db()
         .map(|conn| {
@@ -3060,9 +3064,11 @@ pub fn debug_info() -> Result<ClaudeDebugInfo, String> {
         .unwrap_or((0, None));
 
     Ok(ClaudeDebugInfo {
-        projects_dir: dir.display().to_string(),
-        projects_dir_exists: dir.is_dir(),
-        session_files: files.len(),
+        projects_dir: if roots.is_empty() { projects_dir_path().display().to_string() } else {
+            roots.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(" · ")
+        },
+        projects_dir_exists: !roots.is_empty(),
+        session_files: scan.files().len(),
         imported_records,
         latest_session_ms,
     })

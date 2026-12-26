@@ -148,7 +148,7 @@ pub(crate) fn local_groups(
             continue;
         }
         let Ok(Some(conn)) = request_logs::open_source_read_only(source) else { continue };
-        let session_totals = matches!(source, "gemini" | "copilot");
+        let session_totals = matches!(source, "gemini" | "pi" | "copilot");
         if let Ok(models) = session_usage::billing_groups(&conn, from, to, session_totals) {
             groups.push((source, models));
         }
@@ -381,6 +381,7 @@ const SOURCE_NAMES: &[(&str, Option<&str>, &str)] = &[
     ("cursor", None, "cursor"),
     ("copilot", None, "copilot"),
     ("gemini", None, "gemini"),
+    ("pi", None, "pi"),
     ("kimi", Some("kimi"), "kimi"),
     ("dsh", Some("dsh"), "dsh"),
     ("opencodego", Some("opencode"), "opencode"),

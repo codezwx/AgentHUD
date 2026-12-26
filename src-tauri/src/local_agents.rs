@@ -714,7 +714,7 @@ static MINIMAXCODE_SOURCE: MinimaxcodeSource = MinimaxcodeSource;
 /// 数组顺序 = 各集成面里该族的稳定顺序（悬浮窗固定序、项目页默认来源顺序）；
 /// 用切片而不是定长数组，是为了让「加一行」真的只加一行（不必再改长度）。
 static SOURCES: &[&'static dyn LocalAgentSource] =
-    &[&KIMI_SOURCE, &DSH_SOURCE, &OPENCODE_SOURCE, &MINIMAXCODE_SOURCE, &crate::copilot::SOURCE, &crate::gemini_usage::SOURCE];
+    &[&KIMI_SOURCE, &DSH_SOURCE, &OPENCODE_SOURCE, &MINIMAXCODE_SOURCE, &crate::copilot::SOURCE, &crate::gemini_usage::SOURCE, &crate::pi_usage::SOURCE];
 
 /// 全部本地读取型来源（顺序即注册顺序）。
 pub fn all() -> &'static [&'static dyn LocalAgentSource] {
@@ -1081,8 +1081,8 @@ mod tests {
         let names: Vec<&str> = all().iter().map(|s| s.source()).collect();
         assert_eq!(
             names,
-            [KIMI, DSH, OPENCODE, MINIMAXCODE, "copilot", "gemini"],
-            "注册表覆盖 kimi/dsh/opencode/minimaxcode/copilot/gemini（顺序即各组固定序）"
+            [KIMI, DSH, OPENCODE, MINIMAXCODE, "copilot", "gemini", "pi"],
+            "注册表覆盖 kimi/dsh/opencode/minimaxcode/copilot/gemini/pi（顺序即各组固定序）"
         );
         // 名字唯一（否则 find 会静默取第一个，两个实现互相遮蔽）
         let mut uniq = names.clone();
@@ -1158,6 +1158,7 @@ mod tests {
         );
 
         assert!(find("gemini").unwrap().sync_cursor(&cfg).is_none());
+        assert!(find("pi").unwrap().sync_cursor(&cfg).is_none());
         assert!(find("copilot").unwrap().sync_cursor(&cfg).is_none());
         // 无游标来源（未来新增但尚未接入同步的 agent）：max_rowid 再大也计 0，
         // 不产生「永远有待上传」的假信号

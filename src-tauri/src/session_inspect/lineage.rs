@@ -189,22 +189,20 @@ fn resolve(
     source: &str,
     active: &HashSet<&str>,
 ) -> rusqlite::Result<Resolved> {
-    Ok(resolve_paths(root, source, active, indexed_paths(conn, source, active)?))
+    Ok(resolve_paths(&[root.to_owned()], source, active, indexed_paths(conn, source, active)?))
 }
 
-fn resolve_paths(root: &Path, source: &str, active: &HashSet<&str>, paths: IndexedPaths) -> Resolved {
+fn resolve_paths(roots: &[PathBuf], source: &str, active: &HashSet<&str>, paths: IndexedPaths) -> Resolved {
     let mut resolved = Resolved::default();
-    let Ok(real_root) = root.canonicalize() else {
-        return resolved;
-    };
+    let roots: Vec<_> = roots.iter().filter_map(|root| Some((root, root.canonicalize().ok()?))).collect();
     let mut aliases: HashMap<String, Option<&str>> = HashMap::new();
     let mut parents = Vec::new();
     for (id, path) in &paths {
         let Some(path) = path else { continue };
-        let Some(relative) = checked_relative(root, path) else {
-            continue;
-        };
-        if readable_log(&real_root, relative, path) {
+        let Some((root, real_root, relative)) = roots.iter().find_map(|(root, real)| {
+            Some((root, real, checked_relative(root, path)?))
+        }) else { continue };
+        if readable_log(real_root, relative, path) {
             resolved
                 .keys
                 .insert(id.clone(), super::task_key(source, path));
@@ -256,12 +254,12 @@ pub(super) fn attach(
     source: &str,
     indexed: Option<IndexedPaths>,
 ) {
-    let root = match source {
-        "codex" => crate::codex::sessions_dir(),
-        "claude" => crate::claude::projects_dir(),
+    let roots = match source {
+        "codex" => crate::codex::session_roots(),
+        "claude" => crate::claude::project_roots(),
         _ => return,
     };
-    let Ok(root) = root else { return };
+    if roots.is_empty() { return; }
     let active: HashSet<_> = sessions.iter()
         .map(|s| s.session_id.as_str())
         .filter(|id| !id.is_empty())
@@ -280,7 +278,7 @@ pub(super) fn attach(
             Err(_) => return,
         },
     };
-    let mut resolved = resolve_paths(&root, source, &active, paths);
+    let mut resolved = resolve_paths(&roots, source, &active, paths);
     for session in sessions {
         session.task_key = resolved.keys.remove(&session.session_id);
         match resolved.links.remove(&session.session_id) {

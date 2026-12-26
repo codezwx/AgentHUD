@@ -38,6 +38,7 @@ export type CompareAgent =
   | "kimi"
   | "copilot"
   | "gemini"
+  | "pi"
   | "dsh"
   | "opencodego"
   | "minimax";
@@ -50,6 +51,7 @@ export const COMPARE_AGENTS: CompareAgent[] = [
   "kimi",
   "copilot",
   "gemini",
+  "pi",
   "dsh",
   "opencodego",
   "minimax",
@@ -69,6 +71,7 @@ const AGENT_META: Record<
   copilot: { label: "GitHub Copilot CLI", brand: "copilot" },
   // 凭证驱动的新 provider（对比页暂未纳入，元数据先补齐保证类型完整）
   gemini: { label: "Gemini CLI", brand: "gemini" },
+  pi: { label: "Cindy Pi", brand: "pi" },
   grok: { label: "Grok", brand: "grok" },
   qoder: { label: "Qoder", brand: "qoder" },
   // remoteSource 是后端来源名 "opencode"（不是 UI id `opencodego`）
@@ -119,6 +122,7 @@ export const LOCAL_COMPARE_SOURCE: Record<CompareAgent, CompareTokenSource> = {
   kimi: "kimi",
   copilot: "copilot",
   gemini: "gemini",
+  pi: "pi",
   dsh: "dsh",
   opencodego: "opencode",
   minimax: "minimaxcode",

@@ -5133,6 +5133,19 @@ try {
     assert(lang["settings.agentCopilotDesc"]);
     assert(lang["stats.copilotHint"]);
   }
+  assert(agents.PRESENCE_PROVIDERS.includes("pi"));
+  assert(!agents.CREDENTIAL_AGENTS.includes("pi"));
+  assert(agents.isLocalCollectAgent("pi"));
+  assert(overview.USAGE_AGENT_IDS.includes("pi"));
+  assert.equal(overview.agentLabel("pi"), "Cindy Pi");
+  assert(logs.LOG_SOURCES.includes("pi"));
+  assert.equal(logs.sourceLabel("pi"), "Cindy Pi");
+  assert.equal(compare.LOCAL_COMPARE_SOURCE.pi, "pi");
+  assert.equal(compare.remoteSourceOf("pi"), undefined);
+  for (const lang of [zh, en]) {
+    assert(lang["settings.agentPiDesc"]);
+    assert(lang["stats.piHint"]);
+  }
   assert(isCredResettableError("读取凭证失败：凭证文件解析失败（kilo）"));
   for (const message of ["系统凭据库不可用", "无法验证加密凭证", "凭证文件版本不受支持", "无法访问凭证文件"]) {
     assert(!isCredResettableError(message));

@@ -9,6 +9,7 @@ const MAX_FILES: usize = 16_384;
 
 #[derive(Default)]
 pub(crate) struct Discovery {
+    roots: Vec<PathBuf>,
     dirs: Vec<(PathBuf, SystemTime)>,
     files: Vec<PathBuf>,
     scanned: Option<Instant>,
@@ -50,9 +51,22 @@ impl Discovery {
         force: bool,
         session_id: fn(&Path) -> String,
     ) {
+        self.refresh_roots(std::slice::from_ref(&root.to_owned()), depth, prefix, force, session_id);
+    }
+
+    // Earlier roots own duplicate sessions. Keep all files within the owning
+    // root in their original order, including same-session split logs.
+    pub(crate) fn refresh_roots(
+        &mut self,
+        roots: &[PathBuf],
+        depth: u32,
+        prefix: &str,
+        force: bool,
+        session_id: fn(&Path) -> String,
+    ) {
         if !force
             && self.scanned.is_some_and(|at| at.elapsed() < MAX_AGE)
-            && self.dirs.first().is_some_and(|(path, _)| path == root)
+            && self.roots == roots
             && self
                 .dirs
                 .iter()
@@ -62,16 +76,26 @@ impl Discovery {
         }
         let mut next = Self::default();
         let started = Instant::now();
-        let complete = walk(root, depth, prefix, &mut next.files, &mut |dir| {
-            if next.dirs.len() >= MAX_DIRS {
-                return false;
+        next.roots = roots.to_vec();
+        let mut owners = std::collections::HashMap::new();
+        let mut complete = true;
+        for (index, root) in roots.iter().enumerate() {
+            let mut files = Vec::new();
+            complete &= walk(root, depth, prefix, &mut files, &mut |dir| {
+                if next.dirs.len() >= MAX_DIRS {
+                    return false;
+                }
+                let Some(stamp) = modified(dir) else {
+                    return false;
+                };
+                next.dirs.push((dir.to_owned(), stamp));
+                true
+            });
+            if roots.len() > 1 {
+                files.retain(|path| *owners.entry(session_id(path)).or_insert(index) == index);
             }
-            let Some(stamp) = modified(dir) else {
-                return false;
-            };
-            next.dirs.push((dir.to_owned(), stamp));
-            true
-        });
+            next.files.append(&mut files);
+        }
         next.files.sort();
         if complete
             && next.files.len() <= MAX_FILES
@@ -92,7 +116,7 @@ impl Discovery {
                     next.unique[i] = false;
                 }
             }
-            if !force && self.dirs.first().is_some_and(|(path, _)| path == root) {
+            if !force && self.roots == roots {
                 for &i in &self.hot {
                     if let Ok(j) = next.files.binary_search(&self.files[i]) {
                         if next.unique[j] {

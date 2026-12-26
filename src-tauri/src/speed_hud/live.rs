@@ -664,11 +664,11 @@ impl Monitor {
                 }
             }
         }
-        for (source, root) in [
-            ("codex", crate::codex::sessions_dir_path()),
-            ("dsh", crate::dsh::sessions_root_path()),
-            ("claude", crate::claude::projects_dir_path()),
-        ] {
+        let mut codex_ids = HashSet::new();
+        let codex = crate::codex::session_roots().into_iter().map(|p| ("codex", p));
+        let claude = crate::claude::project_roots().into_iter().map(|p| ("claude", p));
+        let mut claude_ids = HashSet::new();
+        for (source, root) in codex.chain(claude).chain([("dsh", crate::dsh::sessions_root_path())]) {
             if !root.is_dir() {
                 continue;
             }
@@ -695,9 +695,12 @@ impl Monitor {
             if source == "codex" {
                 for offset in [0, 86_400_000] {
                     if let Some(date) = chrono::DateTime::from_timestamp_millis(now - offset) {
-                        let day = root.join(date.format("%Y/%m/%d").to_string());
-                        if let Ok(rd) = fs::read_dir(day) {
-                            candidates.extend(rd.flatten().map(|e| e.path()));
+                        let utc = date.format("%Y/%m/%d").to_string();
+                        let local = date.with_timezone(&chrono::Local).format("%Y/%m/%d").to_string();
+                        for day in std::iter::once(&utc).chain((utc != local).then_some(&local)) {
+                            if let Ok(rd) = fs::read_dir(root.join(day)) {
+                                candidates.extend(rd.flatten().map(|e| e.path()));
+                            }
                         }
                     }
                 }
@@ -729,6 +732,12 @@ impl Monitor {
                 if path.extension().and_then(|s| s.to_str())
                     != Some(if source == "dsh" { "zstd" } else { "jsonl" })
                 {
+                    continue;
+                }
+                if source == "claude" && !claude_ids.insert(path.file_stem().unwrap_or_default().to_owned()) {
+                    continue;
+                }
+                if source == "codex" && !codex_ids.insert(crate::codex::session_id_from_filename(&path)) {
                     continue;
                 }
                 if live_log_len(&mut self.logs, &path, source, now).is_none() {

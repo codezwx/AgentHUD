@@ -49,6 +49,7 @@ import {
   fetchDshUsage,
   fetchCopilotUsage,
   fetchGeminiUsage,
+  fetchPiUsage,
   fetchKimiUsage,
   fetchMinimaxcodeUsage,
   fetchOpencodeUsage,
@@ -781,8 +782,10 @@ export interface DataCacheValue {
   dshError: string | null;
   copilot: LocalUsageSnapshot | null;
   gemini: LocalUsageSnapshot | null;
+  pi: LocalUsageSnapshot | null;
   copilotError: string | null;
   geminiError: string | null;
+  piError: string | null;
 
   // ===== OpenCode 数据（当前范围，读缓存；纯本地采集型，快照只有
   //      stats/trend；Go 套餐额度在 providerQuota["opencodego"] 里）=====
@@ -1300,6 +1303,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     setMinimaxcodeCache((prev) => localOnlyScopedCacheEntries(prev));
     setCopilotCache((prev) => localOnlyScopedCacheEntries(prev));
     setGeminiCache((prev) => localOnlyScopedCacheEntries(prev));
+    setPiCache((prev) => localOnlyScopedCacheEntries(prev));
     // 同步身份变化立刻作废依赖远端合并的增量请求，不能让事件与 React
     // 重渲染之间到达的旧响应再写回状态。
     accountTodayDeltasReqId.current += 1;
@@ -1443,7 +1447,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
   const refreshProviderQuota = useCallback(
     (provider: string, opts?: { force?: boolean }): Promise<void> => {
       // Copilot 只检测 CLI 或会话目录，账号额度由用户手动查询。
-      if (provider === "copilot") return Promise.resolve();
+      if (provider === "copilot" || provider === "pi") return Promise.resolve();
       if (opts?.force) {
         setProviderQuotaErrors(prev => {
           if (!(provider in prev)) return prev;
@@ -1600,6 +1604,12 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
   const geminiInflight = useRef<Set<string>>(new Set());
   const geminiCacheRef = useRef(geminiCache);
   useEffect(() => { geminiCacheRef.current = geminiCache; }, [geminiCache]);
+  const [piCache, setPiCache] = useState<
+    Record<string, LocalCollectEntry<LocalUsageSnapshot>>
+  >({});
+  const piInflight = useRef<Set<string>>(new Set());
+  const piCacheRef = useRef(piCache);
+  useEffect(() => { piCacheRef.current = piCache; }, [piCache]);
   const dshInflight = useRef<Set<string>>(new Set());
   const opencodeInflight = useRef<Set<string>>(new Set());
   const minimaxcodeInflight = useRef<Set<string>>(new Set());
@@ -1618,6 +1628,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     setKimiCache({});
     setCopilotCache({});
     setGeminiCache({});
+    setPiCache({});
     setDshCache({});
     setOpencodeCache({});
     setMinimaxcodeCache({});
@@ -2191,6 +2202,22 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
           fetchLocal: fetchGeminiUsage,
           inflight: geminiInflight.current,
           setCache: setGeminiCache,
+          reloadAgentQuota: false,
+        },
+        df, key, from, to, bucket
+      ),
+    [refreshLocalCollectRange]
+  );
+
+  const refreshPiRange = useCallback(
+    (df: string, key: string, from: number, to: number, bucket: TrendBucket) =>
+      refreshLocalCollectRange(
+        {
+          source: null,
+          label: "Cindy Pi",
+          fetchLocal: fetchPiUsage,
+          inflight: piInflight.current,
+          setCache: setPiCache,
           reloadAgentQuota: false,
         },
         df, key, from, to, bucket
@@ -2925,7 +2952,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
       [zaiCacheRef, refreshZaiRange], [codexCacheRef, refreshCodexRange],
       [claudeCacheRef, refreshClaudeRange], [kimiCacheRef, refreshKimiRange],
       [dshCacheRef, refreshDshRange], [copilotCacheRef, refreshCopilotRange],
-      [geminiCacheRef, refreshGeminiRange], [opencodeCacheRef, refreshOpencodeRange],
+      [geminiCacheRef, refreshGeminiRange], [piCacheRef, refreshPiRange], [opencodeCacheRef, refreshOpencodeRange],
       [minimaxcodeCacheRef, refreshMinimaxcodeRange],
     ] as const) {
       if (needsRangeRead(mode, range, cache.current[key]?.ts, now, 60_000)) {
@@ -2933,7 +2960,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
       }
     }
   }, [deviceFilter, refreshZaiRange, refreshCodexRange, refreshClaudeRange, refreshKimiRange,
-    refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshOpencodeRange, refreshMinimaxcodeRange]);
+    refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshPiRange, refreshOpencodeRange, refreshMinimaxcodeRange]);
 
   const refreshCursorPreset = useCallback((range: RangePreset, mode: RangeRead) => {
     if (typeof mode === "object" || mode === "periodic") {
@@ -3153,6 +3180,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     refreshKimiRange(deviceFilter, zKey, f, t, trendBucket);
     refreshCopilotRange(deviceFilter, zKey, f, t, trendBucket);
     refreshGeminiRange(deviceFilter, zKey, f, t, trendBucket);
+    refreshPiRange(deviceFilter, zKey, f, t, trendBucket);
     refreshDshRange(deviceFilter, zKey, f, t, trendBucket);
     refreshOpencodeRange(deviceFilter, zKey, f, t, trendBucket);
     refreshMinimaxcodeRange(deviceFilter, zKey, f, t, trendBucket);
@@ -3173,7 +3201,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
       if (!agentQuotaActiveRef.current) return;
       agentQuotaDeltaRefreshRef.current();
     }, 1_000);
-  }, [preset, custom, deviceFilter, trendBucket, syncConfig, syncConfigReady, refreshZaiRange, refreshCodexRange, refreshClaudeRange, refreshKimiRange, refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshOpencodeRange, refreshMinimaxcodeRange, refreshCursorRange, refreshProviderQuota, readSyncConfig]);
+  }, [preset, custom, deviceFilter, trendBucket, syncConfig, syncConfigReady, refreshZaiRange, refreshCodexRange, refreshClaudeRange, refreshKimiRange, refreshDshRange, refreshCopilotRange, refreshGeminiRange, refreshPiRange, refreshOpencodeRange, refreshMinimaxcodeRange, refreshCursorRange, refreshProviderQuota, readSyncConfig]);
 
   useEffect(() => {
     if (!syncConfigReady || !pendingManualRefreshRef.current) return;
@@ -3198,6 +3226,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
   const curKimi = kimiCache[curZaiKey] ?? EMPTY_KIMI;
   const curCopilot = copilotCache[curZaiKey] ?? EMPTY_LOCAL_USAGE;
   const curGemini = geminiCache[curZaiKey] ?? EMPTY_LOCAL_USAGE;
+  const curPi = piCache[curZaiKey] ?? EMPTY_LOCAL_USAGE;
   const curDsh = dshCache[curZaiKey] ?? EMPTY_LOCAL_USAGE;
   const curOpencode = opencodeCache[curZaiKey] ?? EMPTY_OPENCODE;
   const curMinimaxcode = minimaxcodeCache[curZaiKey] ?? EMPTY_MINIMAXCODE;
@@ -3212,6 +3241,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     curDsh.ts,
     curCopilot.ts,
     curGemini.ts,
+    curPi.ts,
     curOpencode.ts,
     curMinimaxcode.ts,
   ].filter((t) => t > 0);
@@ -3225,6 +3255,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
     curDsh.refreshing ||
     curCopilot.refreshing ||
     curGemini.refreshing ||
+    curPi.refreshing ||
     curOpencode.refreshing ||
     curMinimaxcode.refreshing;
 
@@ -3313,6 +3344,10 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
         ? { ...curGemini.snapshot, stats: foldByModelStats(curGemini.snapshot.stats) }
         : null,
       geminiError: curGemini.error,
+      pi: curPi.snapshot
+        ? { ...curPi.snapshot, stats: foldByModelStats(curPi.snapshot.stats) }
+        : null,
+      piError: curPi.error,
       opencode: curOpencode.snapshot
         ? {
             ...curOpencode.snapshot,
@@ -3375,6 +3410,7 @@ export function DataProvider({ pricing, credentialPresence, eventPresence, range
       curDsh,
       curCopilot,
       curGemini,
+      curPi,
       curOpencode,
       curMinimaxcode,
       fxRate,

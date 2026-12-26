@@ -333,6 +333,7 @@ const SOURCE_LABELS: Record<string, string> = {
   dsh: "DeepSeek Harness",
   copilot: "GitHub Copilot CLI",
   gemini: "Gemini CLI",
+  pi: "Cindy Pi",
 };
 
 /** OpenCode Go 来源文案；只在来源判定成功后使用。 */

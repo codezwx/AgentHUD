@@ -44,7 +44,7 @@ mod usage_reconciliation;
 
 /// 全部来源（顺序即默认归并的稳定次序，同毫秒按此升序）。pub(crate)：
 /// model_speed（速度页多源聚合）与本模块共用同一份来源清单。
-pub(crate) const SOURCES: [&str; 9] = [
+pub(crate) const SOURCES: [&str; 10] = [
     "zcode",
     "codex",
     "claude",
@@ -54,6 +54,7 @@ pub(crate) const SOURCES: [&str; 9] = [
     "minimaxcode",
     "copilot",
     "gemini",
+    "pi",
 ];
 
 /// Only canonical sync names can arrive in remote records. Local CLI
@@ -76,7 +77,7 @@ const MAX_MODEL_OPTIONS: usize = 100;
 /// 请求日志的一行（一次模型请求）。字段为 snake_case，与既有 usage 系契约一致。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RequestLogRow {
-    /// 来源名："zcode" | "codex" | "claude" | "kimi" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini"
+    /// 来源名："zcode" | "codex" | "claude" | "kimi" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini" | "pi"
     pub source: String,
     /// 请求开始时间（毫秒时间戳）
     pub started_at: i64,
@@ -375,6 +376,7 @@ pub(crate) fn import_fn_for_source(source: &str) -> Option<fn() -> Result<(), St
         "minimaxcode" => Some(crate::minimaxcode::import_incremental),
         "opencode" => Some(crate::opencode::import_incremental),
         "gemini" => Some(crate::gemini_usage::import_incremental),
+        "pi" => Some(crate::pi_usage::import_incremental),
         "copilot" => Some(crate::copilot::import_incremental),
         _ => None,
     }
@@ -421,6 +423,7 @@ pub(crate) fn source_db_path(source: &str) -> Result<PathBuf, String> {
         "dsh" => crate::dsh::dsh_db_path(),
         "opencode" => crate::opencode::opencode_db_path(),
         "gemini" => crate::gemini_usage::path(),
+        "pi" => crate::pi_usage::path(),
         "copilot" => crate::copilot::path(),
         "minimaxcode" => crate::minimaxcode::minimaxcode_db_path(),
         other => Err(format!("未知的请求日志来源: {other}")),
@@ -480,7 +483,7 @@ fn session_meta_project_expr(conn: &Connection) -> Option<String> {
 fn project_expr(conn: &Connection, source: &str) -> Option<String> {
     match source {
         "codex" | "kimi" => session_meta_project_expr(conn),
-        "claude" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini" => row_project_expr(conn),
+        "claude" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini" | "pi" => row_project_expr(conn),
         // zcode：主库无项目列，归属在 zcode_sessions 派生库（不做跨库解析）
         _ => None,
     }
@@ -2435,7 +2438,7 @@ fn query_source_groups(
     } else {
         match source {
             "codex" | "kimi" if has("session_id") => session_meta_project_expr(conn),
-            "claude" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini" =>
+            "claude" | "dsh" | "opencode" | "minimaxcode" | "copilot" | "gemini" | "pi" =>
                 combine_project(has("project_key"), has("cwd"), ""),
             _ => None,
         }
@@ -6635,7 +6638,7 @@ mod tests {
         let lanes = split_remote_records(Default::default(), &SOURCES);
         let names: Vec<_> = lanes.iter().map(|lane| lane.0).collect();
         assert_eq!(names, ["zcode","codex","claude","kimi","dsh","opencode","minimaxcode"]);
-        for source in ["copilot", "gemini"] {
+        for source in ["copilot", "gemini", "pi"] {
             assert!(!is_remote_source(source));
             assert!(fetch_remote_lane(&[source], 0, 1, None, 1, None).unwrap().rows.is_empty());
         }
@@ -6648,6 +6651,7 @@ mod tests {
         let expected = [
             "copilot",
             "gemini",
+            "pi",
             "claude",
             "codex",
             "dsh",
@@ -7699,7 +7703,7 @@ mod tests {
             assert!(tray_local_source(UsageDeviceScope::All, false, source));
             assert_eq!(
                 tray_local_source(UsageDeviceScope::All, true, source),
-                matches!(source, "copilot" | "gemini"),
+                matches!(source, "copilot" | "gemini" | "pi"),
             );
             for synced in [false, true] {
                 assert!(!tray_local_source(UsageDeviceScope::Remote("mac"), synced, source));
@@ -8547,7 +8551,7 @@ mod tests {
 
             // 显式核对事件 source 的镜像/去重/legacy 有意差异：
             // request_logs 与 CLI 都读过滤后的 model_usage；usage_total 仍包含 Copilot legacy。
-            if matches!(source, "copilot" | "gemini") {
+            if matches!(source, "copilot" | "gemini" | "pi") {
                 let raw_events: i64 = conn
                     .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
                     .unwrap();

@@ -797,6 +797,7 @@ const HUD_SOURCES: &[&str] = &[
     "minimax",
     "copilot",
     "gemini",
+    "pi",
 ];
 
 /// 占位条目的准入证据（纯数据，单测不必碰真实设置文件/系统时钟）。

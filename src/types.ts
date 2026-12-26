@@ -811,6 +811,7 @@ export type StatsTab =
   | "dsh"
   // 凭证驱动的新 provider（通用额度面板，数据接入逐步上线）
   | "gemini"
+  | "pi"
   | "grok"
   | "qoder"
   | "opencodego"
@@ -1700,6 +1701,7 @@ export type RequestLogSource =
   | "kimi"
   | "copilot"
   | "gemini"
+  | "pi"
   | "dsh"
   | "opencode"
   | "minimaxcode";

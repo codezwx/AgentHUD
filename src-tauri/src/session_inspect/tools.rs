@@ -889,15 +889,15 @@ pub(crate) async fn get_session_tools(
     today: Option<bool>,
 ) -> Result<ToolFeed, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let root = match source.as_str() {
-            "codex" => crate::codex::sessions_dir().ok()?,
-            "claude" => crate::claude::projects_dir().ok()?,
+        let roots = match source.as_str() {
+            "codex" => crate::codex::session_roots(),
+            "claude" => crate::claude::project_roots(),
             _ => return None,
         };
         let conn = crate::request_logs::open_source(&source).ok()??;
         let to = generated_at.min(super::now_ms());
         let from = super::session_start(to, super::clamp_window(Some(window_hours)), today.unwrap_or(false));
-        read_indexed(&conn, &root, &source, &session_id, from, to)
+        roots.iter().find_map(|root| read_indexed(&conn, root, &source, &session_id, from, to))
     })
     .await
     .ok()

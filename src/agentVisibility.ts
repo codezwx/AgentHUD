@@ -28,6 +28,7 @@ export type AgentId =
   // 纯本地采集型（读取本地 ~/.dsh 会话数据，无凭证可录、无订阅额度窗口），
   // 与 claude/codex/kimi 同级：tab 纯偏好控制，默认隐藏
   | "copilot"
+  | "pi"
   | "dsh";
 
 /**
@@ -43,7 +44,7 @@ export type AgentId =
  */
 export type CredentialAgentId = Exclude<
   AgentId,
-  "zai" | "codex" | "claude" | "cursor" | "copilot" | "dsh"
+  "zai" | "codex" | "claude" | "cursor" | "copilot" | "pi" | "dsh"
 >;
 
 /**
@@ -110,6 +111,7 @@ export const PRESENCE_PROVIDERS: readonly string[] = [
   ...CREDENTIAL_AGENTS,
   "claude",
   "cursor",
+  "pi",
   "dsh",
   "copilot",
   "deepseek",
@@ -123,6 +125,7 @@ export const PRESENCE_PROVIDERS: readonly string[] = [
  * provider quota 链路按实际凭证/本地数据查询。
  */
 export const RESUME_PRESENCE_PROVIDERS: readonly string[] = [
+  "pi",
   "grok",
   "deepseek",
   "minimax",
@@ -316,6 +319,7 @@ export const AGENT_COLOR: Record<AgentId, string> = {
   stepfun: "#3b82f6",
   doubao: "#00d4aa",
   copilot: "#7356d7",
+  pi: "#0D9488",
   dsh: "#4D6BFE",
 };
 
@@ -344,6 +348,7 @@ export const AGENT_COLOR_SCALE: Record<AgentId, readonly string[]> = {
   doubao: ["#00a486", "#00d4aa", "#33debb", "#66e6cc"],
   // DeepSeek 蓝同色系 4 档（与 deepseek 同款色阶）
   copilot: ["#5339ac", "#7356d7", "#9d88ef", "#c3b8f7"],
+  pi: ["#0f766e", "#0D9488", "#2dd4bf", "#99f6e4"],
   dsh: ["#3a53d0", "#4D6BFE", "#7a90fe", "#a6b4fe"],
 };
 
@@ -381,6 +386,7 @@ export const AGENT_GROUP: Record<AgentId, AgentGroupKind> = {
   cursor: "local",
   kimi: "local",
   copilot: "local",
+  pi: "local",
   dsh: "local",
   gemini: "local",
   grok: "credential",
@@ -466,6 +472,11 @@ export const AGENT_VISIBILITY_OPTIONS: ReadonlyArray<{
     id: "dsh",
     label: "DeepSeek Harness",
     descriptionKey: "settings.agentDshDesc",
+  },
+  {
+    id: "pi",
+    label: "Cindy Pi",
+    descriptionKey: "settings.agentPiDesc",
   },
   {
     // 合并 MiniMax Code 后仍是既有的 minimax（凭证、可见性、额度卡都不动），
@@ -641,6 +652,7 @@ const DEFAULT_VISIBILITY: AgentVisibility = {
   doubao: false,
   // 纯本地采集型：无凭证联动，默认隐藏，由设置页开关开启
   copilot: false,
+  pi: false,
   dsh: false,
 };
 
@@ -792,6 +804,7 @@ const SOURCE_META: Record<string, { label: string; color: string }> = {
   stepfun: { label: "StepFun", color: AGENT_COLOR.stepfun },
   doubao: { label: "火山引擎", color: AGENT_COLOR.doubao },
   copilot: { label: "GitHub Copilot CLI", color: AGENT_COLOR.copilot },
+  pi: { label: "Cindy Pi", color: AGENT_COLOR.pi },
   dsh: { label: "DeepSeek Harness", color: AGENT_COLOR.dsh },
   // OpenCode 是首个「UI id 与后端来源名不同字面」的 agent：后端来源名固定
   // "opencode"（本地 opencode.db 导入库、项目页会话、悬浮窗分组、远端上传

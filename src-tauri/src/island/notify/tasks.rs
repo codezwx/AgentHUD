@@ -432,7 +432,21 @@ impl Watcher {
         let since = self.since.max(now.saturating_sub(MAX_LAG_MS));
         let mut logs = Vec::new();
         let depth = if source == Source::Codex { 3 } else { 1 };
-        collect(root, source, depth, since, &mut logs);
+        if source == Source::Codex && root == &crate::codex::sessions_dir_path() {
+            for dir in crate::codex::session_roots() {
+                collect(&dir, source, depth, since, &mut logs);
+            }
+            let mut seen = std::collections::HashSet::new();
+            logs.retain(|log| seen.insert(crate::codex::session_id_from_filename(&log.path)));
+        } else if source == Source::Claude && root == &crate::claude::projects_dir_path() {
+            for dir in crate::claude::project_roots() {
+                collect(&dir, source, depth, since, &mut logs);
+            }
+            let mut seen = std::collections::HashSet::new();
+            logs.retain(|log| seen.insert(log.path.file_stem().unwrap_or_default().to_owned()));
+        } else {
+            collect(root, source, depth, since, &mut logs);
+        }
         logs.sort_unstable_by_key(|l| std::cmp::Reverse(l.modified));
         let mut items = Vec::new();
         for log in logs.iter().take(MAX_FILES) {

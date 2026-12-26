@@ -622,7 +622,10 @@ pub(crate) fn codex_titles() -> HashMap<String, String> {
 fn read_codex_titles(active: Option<&std::collections::HashSet<&str>>) -> HashMap<String, String> {
     use std::io::{BufRead, BufReader};
     let mut titles = HashMap::new();
-    if let Ok(file) = std::fs::File::open(crate::codex::codex_home().join("session_index.jsonl")) {
+    // Read the primary index last so an imported copy cannot replace its title.
+    for root in crate::codex::session_roots().into_iter().rev() {
+        let Some(home) = root.parent() else { continue };
+        let Ok(file) = std::fs::File::open(home.join("session_index.jsonl")) else { continue };
         for line in BufReader::new(file).lines().map_while(Result::ok) {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;

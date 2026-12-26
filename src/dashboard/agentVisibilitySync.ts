@@ -60,6 +60,7 @@ import {
 
 const targets = new Map<string, AgentId>([
   ["copilot", "copilot"],
+  ["pi", "pi"],
   ...CREDENTIAL_AGENTS.map(id => [id, id] as const),
   ...CREDENTIAL_AGENT_ALIAS.map(({ provider, agent }) => [provider, agent] as const),
 ]);

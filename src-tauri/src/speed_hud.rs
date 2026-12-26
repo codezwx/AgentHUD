@@ -81,7 +81,7 @@ const SNAPSHOT_CACHE_TTL_MS: i64 = 250;
 /// 慢查询/日志去重时间（毫秒）。
 const ERROR_LOG_THROTTLE_MS: i64 = 60_000;
 
-const LIVE_SOURCES: [&str; 8] = [
+const LIVE_SOURCES: [&str; 9] = [
     "claude",
     "codex",
     "dsh",
@@ -89,6 +89,7 @@ const LIVE_SOURCES: [&str; 8] = [
     "opencode",
     "minimaxcode",
     "gemini",
+    "pi",
     "copilot",
 ];
 
@@ -1435,6 +1436,7 @@ fn live_source_db_path(source: &str) -> Option<PathBuf> {
         "opencode" => crate::opencode::opencode_db_path().ok(),
         "minimaxcode" => crate::minimaxcode::minimaxcode_db_path().ok(),
         "gemini" => crate::gemini_usage::path().ok(),
+        "pi" => crate::pi_usage::path().ok(),
         "copilot" => crate::copilot::path().ok(),
         _ => None,
     }

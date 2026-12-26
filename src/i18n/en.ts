@@ -219,7 +219,9 @@ export const en: typeof zh = {
     "stats.claudeNotFoundHint":
       "Install and run Claude Code to create local sessions\n(~/.claude/projects), then check back",
     "stats.geminiQuota": "Gemini account quotas",
+    "stats.piEmpty": "No local Cindy Pi usage found",
     "stats.geminiEmpty": "No local Gemini CLI usage found",
+    "stats.piHint": "Complete a conversation with Pi in Cindy.",
     "stats.geminiHint": "Run a task in Gemini CLI with session recording enabled.",
     "stats.copilotQuota.title": "Copilot quota",
     "stats.copilotQuota.query": "Check quota",
@@ -880,6 +882,7 @@ export const en: typeof zh = {
       "DeepSeek Harness usage and cost (read from local ~/.dsh session data; add a DeepSeek platform API key to see the account balance)",
     // Credential-based providers: hidden by default; shown once enabled or a
     // credential is added (quota integrations rolling out progressively)
+    "settings.agentPiDesc": "Local session usage from Cindy Pi",
     "settings.agentGeminiDesc": "Local Gemini CLI session usage and model quotas for OAuth accounts",
     "settings.agentGrokDesc": "Grok subscription quota (hidden by default; shown once enabled or a credential is added)",
     "settings.agentQoderDesc": "Qoder subscription quota (hidden by default; shown once enabled or a credential is added)",

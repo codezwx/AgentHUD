@@ -33,6 +33,7 @@ import {
   fetchCursorUsageEvents,
   fetchDshUsage,
   fetchGeminiUsage,
+  fetchPiUsage,
   fetchKimiUsage,
   fetchMinimaxcodeUsage,
   fetchOpencodeUsage,
@@ -262,6 +263,7 @@ const REPORT_SOURCE_REGISTRY = {
   cursor: { label: "Cursor", brand: "cursor" },
   copilot: { label: "Copilot", brand: "copilot" },
   gemini: { label: "Gemini", brand: "gemini" },
+  pi: { label: "Cindy Pi", brand: "pi" },
   // Kimi Code（本地 ~/.kimi-code 会话采集型）：本地取数走 fetchKimiUsage，
   // remoteSource 是**后端来源名 "kimi"**（sync.rs 增量上传与 server 白名单
   // 同值）。订阅额度（rate_limits）只来自本机 OAuth 查询，报告页额度区块
@@ -810,6 +812,7 @@ function localResultsFromEntry(entry: ReportCacheEntry): LocalResults {
     minimax: loaded("minimax"),
     copilot: loaded("copilot"),
     gemini: loaded("gemini"),
+    pi: loaded("pi"),
     cursor: null,
     fxRate: entry.fxRate,
   };
@@ -837,6 +840,7 @@ interface LocalResults {
   minimax: LoadedSource | null;
   copilot: LoadedSource | null;
   gemini: LoadedSource | null;
+  pi: LoadedSource | null;
   cursor: CursorEventUsage | null;
   fxRate: number;
 }
@@ -849,7 +853,7 @@ export async function collectLocalReport(
 ): Promise<LocalResults> {
   const local: LocalResults = {
     zai: null, codex: null, claude: null, cursor: null, kimi: null, dsh: null,
-    opencodego: null, minimax: null, copilot: null, gemini: null, fxRate: 0,
+    opencodego: null, minimax: null, copilot: null, gemini: null, pi: null, fxRate: 0,
   };
   const pending = new Set(REPORT_AGENT_IDS);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -983,6 +987,7 @@ export function createReportAssembler({
     );
     addSourceAgent("copilot", local.copilot?.source ?? null, null);
     addSourceAgent("gemini", local.gemini?.source ?? null, null);
+    addSourceAgent("pi", local.pi?.source ?? null, null);
     const cursorAgent = reuse("cursor", local.cursor, null, fxRate,
       () => local.cursor ? makeCursorAgent(local.cursor, fxRate) : null);
     if (cursorAgent && hasUsageInRange(cursorAgent.trend, fromMs, toMs, bucket)) {
@@ -1507,6 +1512,12 @@ export function ReportContent({
           return { source: { stats, trend } };
         })
       : Promise.resolve(null);
+    const localPiPromise = wantLocal
+      ? safe(async () => {
+          const { stats, trend } = await fetchPiUsage(fromMs, usageToMs, bucket);
+          return { source: { stats, trend } };
+        })
+      : Promise.resolve(null);
     const fxRatePromise = loadFxRate().catch(() => 7.2);
 
     // 每次加载/手动刷新都重新核对同步配置；共享读取自带 5s 超时与失败兜底。
@@ -1572,6 +1583,7 @@ export function ReportContent({
         minimax: localMinimaxPromise,
         copilot: localCopilotPromise,
         gemini: localGeminiPromise,
+        pi: localPiPromise,
         fxRate: fxRatePromise,
       }, wantLocal ? (local, pending) => {
         if (reqId !== loadReqId.current || hasReport.current) return;
