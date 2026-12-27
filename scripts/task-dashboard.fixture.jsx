@@ -1,0 +1,93 @@
+// Isolated browser test for task and subscription controls. All IPC is synthetic.
+import { createRoot } from "react-dom/client";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { I18nProvider } from "../src/i18n";
+import { SubscriptionBook } from "../src/dashboard/quota/SubscriptionBook";
+import { TaskCenter } from "../src/dashboard/sessions/TaskCenter";
+import { RemoteTaskBoard } from "../src/dashboard/sessions/RemoteTaskBoard";
+
+const find = selector => document.querySelector(selector);
+const report = fields => { find("#report").textContent = JSON.stringify(fields); };
+const pause = () => new Promise(resolve => setTimeout(resolve, 80));
+const check = (ok, label) => { if (!ok) throw Error(label); };
+const button = label => [...document.querySelectorAll("button")].find(b => b.innerText.trim() === label);
+async function setInput(element, value) {
+  const select = element.tagName === "SELECT";
+  Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype, "value").set.call(element, value);
+  element.dispatchEvent(new Event(select ? "change" : "input", { bubbles:true }));
+  await pause();
+}
+const base = { source: "codex", session_id:"main", task_key:"key", project:"/project",
+  model_id:"model", title:"Main", started_at:1000, last_at:5000, requests:2, total_tokens:1000,
+  state:"idle", cost_usd:1, cost_cny:7, unpriced_requests:0 };
+const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:"child", parent_session_id:"main",
+  insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
+  { ...base, source:"pi", title:"Other", session_id:"pi", task_key:undefined }];
+let saved = [], opened;
+mockWindows("main-window");
+mockIPC((cmd, args) => {
+  switch (cmd) {
+    case "get_task_signals": return { key:["waiting", 6000] };
+    case "get_remote_task_board": return { status:"ws", devices:[
+      { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
+      { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
+    ] };
+    case "local_subscriptions": return saved;
+    case "edit_subscription":
+      saved = args.remove ? saved.filter(p => p.id !== args.remove) : [{ ...args.plan, id:"test" }];
+      return saved;
+    case "subscription_month": return { requests:30, active_days:3, usd:20, cny:140, missing:0 };
+    default: return null;
+  }
+}, { shouldMockEvents:true });
+
+async function run() {
+  localStorage.setItem("zbar-locale","zh");
+  createRoot(find("#root")).render(<I18nProvider>
+    <SubscriptionBook now={Date.now()} />
+    <RemoteTaskBoard />
+    <TaskCenter sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />
+  </I18nProvider>);
+  await pause();
+  await pause();
+  check(find("#root").innerText.includes("等待回答 · 2 分钟"), "task timestamps");
+  button("只看等待和出错").click();
+  await pause();
+  check(!find("#root").innerText.includes("Desktop A") && find("#root").innerText.includes("Desktop B"), "remote attention filter");
+  await setInput(find('[aria-label="全部效率线索"]'), "growth");
+  check(document.querySelectorAll(".db-center__name").length === 1, "efficiency filter");
+  find(".db-center__clues button").click();
+  check(opened === "child", "click goes to evidence session");
+  find(".db-center__stats button").click();
+  await pause();
+  check(document.querySelectorAll(".db-center__member").length === 2, "agent tree");
+  find(".db-plans summary").click();
+  button("添加订阅").click();
+  await pause();
+  const inputs = find(".db-plans form").querySelectorAll("input");
+  await setInput(inputs[0], "Test plan");
+  await setInput(inputs[1], "70.00");
+  await setInput(inputs[2], "2028-02-29");
+  await setInput(find(".db-plans option[value=codex]").parentElement, "codex");
+  find(".db-plans button[type=submit]").click();
+  await pause();
+  check(saved[0]?.cents === 7000 && !saved[0].remind && saved[0].source === "codex", "opt-in and exact cents");
+  button("对照已结束月份").click();
+  await pause();
+  check(find(".db-plans").innerText.includes("2.00×"), "plan comparison");
+  button("编辑").click();
+  await pause();
+  find(".db-plans input[type=checkbox]").click();
+  await pause();
+  find(".db-plans button[type=submit]").click();
+  await pause();
+  check(saved[0].remind, "renewal opt-in");
+  button("删除").click();
+  await pause();
+  check(saved.length === 1,"remove requires confirmation");
+  button("确认删除").click();
+  await pause();
+  check(saved.length === 0 && !find(".db-plans__row"), "remove confirmed");
+  report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
+}
+run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

@@ -13,12 +13,14 @@ const browser = process.env.AGENTHUD_BROWSER || [
   "/usr/bin/chromium", "/usr/bin/google-chrome",
 ].find(existsSync);
 if (!browser) throw new Error("Set AGENTHUD_BROWSER to a Chromium executable");
-const surface = process.argv.includes("--dashboard") ? "dashboard"
+const surface = process.argv.includes("--task-dashboard") ? "task-dashboard"
+  : process.argv.includes("--dashboard") ? "dashboard"
   : process.argv.includes("--panel") ? "panel" : "island";
 const soak = surface === "island" && process.argv.includes("--soak");
 const ticks = soak ? 19200 : 10;
 const bundle = buildSync({
-  entryPoints: [surface === "island" ? "scripts/island-memory.fixture.js" : "scripts/window-memory.fixture.js"],
+  entryPoints: [surface === "island" ? "scripts/island-memory.fixture.js"
+    : surface === "task-dashboard" ? "scripts/task-dashboard.fixture.jsx" : "scripts/window-memory.fixture.js"],
   conditions: ["style"],
   bundle:true,write:false,format:"iife",minify:true,outdir:"out",jsx:"automatic",
   define:{TEST_SURFACE:JSON.stringify(surface),TEST_TICKS:String(ticks),TEST_SOAK:String(soak),"process.env.NODE_ENV":'"production"',"import.meta.env.DEV":"false"},
