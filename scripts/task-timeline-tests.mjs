@@ -232,7 +232,7 @@ try {
     assert.deepEqual(trends.map(t => t.delta), [14, -7]);
     assert.deepEqual(trends[0].after.days.map(d => d.amount), [7, 7]);
     assert.equal(trends[0].after.agents.amount, 7);
-    const { validRule, budgetUsage } = await server.ssrLoadModule("/src/dashboard/sessions/BudgetProvider.tsx");
+    const { validRule, budgetUsage, backgroundRules } = await server.ssrLoadModule("/src/dashboard/sessions/BudgetProvider.tsx");
     const budget = { path: root.project, cycle: "day", currency: "usd", limit: 2.5 };
     const snapshot = { sessions: samples.map(s => ({ ...s, unpriced_requests: 0 })), from: 5, to: 10 };
     assert.ok(validRule(budget));
@@ -255,6 +255,12 @@ try {
     assert.equal(near.level, 1);
     assert.equal(near.amount, 2);
     assert.equal(near.tasks.length, 1);
+    for (const warn of [0, 1.5, 100, Infinity, "70"]) assert.ok(!validRule({ ...budget, warn }));
+    assert.deepEqual(backgroundRules([budget]), []);
+    assert.deepEqual(backgroundRules([{ ...budget, background: true, acknowledged: { from: 1, level: 1 } }]),
+      [{ ...budget, warn: 80 }]);
+    assert.equal(budgetUsage([{ ...budget, warn: 81 }], [snapshot, null])[0].level, 0);
+    assert.equal(budgetUsage([{ ...budget, warn: 65 }], [snapshot, null])[0].level, 1);
     const ack = { ...budget, acknowledged: { from: 5, level: 1 } };
     assert.equal(budgetUsage([ack], [snapshot, null])[0].notify, false);
     assert.equal(budgetUsage([ack], [{ ...snapshot, from: 8 }, null])[0].notify, true);

@@ -1,6 +1,7 @@
 //! On-demand comparison of adjacent, half-open windows in the indexed task ledger.
 use super::*;
 use crate::local_day::{day_bucket_start, next_day_bucket_start};
+pub(crate) mod alerts;
 
 #[derive(Clone, Default, Serialize)]
 pub(super) struct Day {

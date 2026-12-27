@@ -17,6 +17,8 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
   const [cycle, setCycle] = useState<Cycle>("day");
   const [unit, setUnit] = useState(currency);
   const [value, setValue] = useState("");
+  const [warn, setWarn] = useState("80");
+  const [background, setBackground] = useState(false);
   const [remove, setRemove] = useState("");
   const [expanded, setExpanded] = useState(state?.focus ?? "");
   const [page, setPage] = useState(0);
@@ -33,7 +35,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
   }, [state?.focus]);
   if (!state) return null;
   const { rules, usage, busy, failed, save, reload } = state;
-  const draft = { path: path.trim(), cycle, currency: unit, limit: Number(value) };
+  const draft = { path: path.trim(), cycle, currency: unit, limit: Number(value), warn: Number(warn), background };
   const key = ruleKey(draft);
   // Prefer exact legacy keys so users who saved two spellings can still
   // edit or delete either one without silently overwriting the other.
@@ -41,6 +43,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
     rules.find(r => r.cycle === cycle && budgetPath(r.path) === budgetPath(draft.path));
   const edit = (r: Rule) => {
     setPath(r.path); setCycle(r.cycle); setUnit(r.currency); setValue(String(r.limit));
+    setWarn(String(r.warn ?? 80)); setBackground(!!r.background);
     panel.current?.querySelector("input")?.focus();
   };
   return <details className="db-project-cost db-budgets" ref={panel}>
@@ -49,10 +52,11 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
     <form className="db-ranking__filters" onSubmit={event => {
       event.preventDefault();
       if (!validRule(draft)) return;
-      const rule = existing?.limit === draft.limit && existing.currency === unit ? existing :
-        { ...draft, path: existing?.path ?? draft.path };
+      const preserve = existing?.limit === draft.limit && existing.currency === unit && (existing.warn ?? 80) === draft.warn;
+      const rule = { ...draft, path: existing?.path ?? draft.path, acknowledged: preserve ? existing.acknowledged : undefined };
       if (save(existing ? rules.map(r => r === existing ? rule : r) : [...rules, rule])) {
         setPage(0); setExpanded(ruleKey(rule)); setPath(""); setValue(""); setRemove("");
+        setWarn("80"); setBackground(false);
       }
     }}>
       <input list="budget-paths" value={path} required onChange={e => setPath(e.target.value)}
@@ -76,6 +80,10 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
       <select value={unit} aria-label={t("dashboard.sessions.budget.unit")} onChange={e => setUnit(e.target.value as Currency)}>
         <option value="usd">USD</option><option value="cny">CNY</option>
       </select>
+      <label>{t("dashboard.sessions.budget.warn")} <input type="number" min="1" max="99" step="1" required
+        value={warn} onChange={e => setWarn(e.target.value)} /> %</label>
+      <label><input type="checkbox" checked={background} onChange={e => setBackground(e.target.checked)} />
+        {t("dashboard.sessions.budget.background")}</label>
       <button type="submit" disabled={!validRule(draft)} className="db-btn db-btn--sm">
         {t(existing ? "dashboard.sessions.budget.update" : "common.save")}
       </button>
@@ -97,11 +105,12 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
         <div className="db-compare__links">
           <strong>{rule.path} · {t(rule.cycle === "day" ? "dashboard.sessions.budget.day" : "dashboard.sessions.budget.month")}</strong>
           <span>{row ? money(row.amount) + (row.missing ? "*" : "") : "—"} / {money(rule.limit)}</span>
+          <span>{t("dashboard.sessions.budget.warn")} {rule.warn ?? 80}%{rule.background && " · " + t("dashboard.sessions.budget.background")}</span>
           <button type="button" className="db-linkbtn" onClick={() => edit(rule)}>{t("dashboard.sessions.budget.edit")}</button>
           {remove !== id ? <button type="button" className="db-linkbtn" onClick={() => setRemove(id)}>{t("common.delete")}</button>
             : <>
               <button type="button" className="db-linkbtn" onClick={() => {
-                if (save(rules.filter(r => r !== rule))) { setRemove(""); if (existing === rule) { setPath(""); setValue(""); } }
+                if (save(rules.filter(r => r !== rule))) { setRemove(""); if (existing === rule) { setPath(""); setValue(""); setBackground(false); setWarn("80"); } }
               }}>{t("dashboard.sessions.budget.confirm")}</button>
               <button type="button" className="db-linkbtn" onClick={() => setRemove("")}>{t("common.cancel")}</button>
             </>}
@@ -111,7 +120,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
           <div className="db-compare__links">
             <progress max={1} value={Math.min(row.ratio, 1)} aria-label={rule.path} />
             <span>{Math.floor(row.ratio * 1000 + 1e-9) / 10}%</span>
-            {row.level > 0 && <strong>{t(row.level === 2 ? "dashboard.sessions.budget.over" : "dashboard.sessions.budget.near")}</strong>}
+            {row.level > 0 && <strong>{t(row.level === 2 ? "dashboard.sessions.budget.over" : "dashboard.sessions.budget.near", { n: rule.warn ?? 80 })}</strong>}
             {row.missing > 0 && <span>{t("dashboard.sessions.cost.partial", { n: row.missing })}</span>}
             <span>{stamp(row.from)} – {stamp(row.to)}</span>
             <button type="button" className="db-linkbtn" aria-expanded={expanded === id}

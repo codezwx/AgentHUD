@@ -205,6 +205,7 @@ pub(crate) fn spawn() {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
         check();
+        crate::session_inspect::trends::alerts::tick();
     });
 }
 

@@ -12,6 +12,7 @@ const STORAGE = "agenthud.project-budgets.v1";
 export type Cycle = "day" | "month";
 export type Rule = {
   path: string; cycle: Cycle; currency: Currency; limit: number;
+  warn?: number; background?: boolean;
   acknowledged?: { from: number; level: number };
 };
 type Period = BudgetHistory & { sessions: LiveSession[] };
@@ -21,8 +22,19 @@ export const ruleKey = (r: Pick<Rule, "path" | "cycle">) => JSON.stringify([r.pa
 export function validRule(r: Rule) {
   return !!r && typeof r.path === "string" && r.path.trim().length > 0 &&
     (r.cycle === "day" || r.cycle === "month") && (r.currency === "usd" || r.currency === "cny") &&
-    Number.isFinite(r.limit) && r.limit >= 0.01 && r.limit <= 1e12;
+    Number.isFinite(r.limit) && r.limit >= 0.01 && r.limit <= 1e12 &&
+    (r.warn === undefined || (Number.isInteger(r.warn) && r.warn >= 1 && r.warn <= 99)) &&
+    (r.background === undefined || typeof r.background === "boolean");
 }
+
+export function backgroundRules(rules: Rule[]) {
+  return rules.filter(r => validRule(r) && r.background).map(r => ({
+    path: budgetPath(r.path), cycle: r.cycle, currency: r.currency, limit: r.limit, warn: r.warn ?? 80,
+  }));
+}
+
+// Serialize writes so a rapid edit followed by disabling cannot land out of order.
+let pendingSync = Promise.resolve();
 
 function readRules(): Rule[] {
   try {
@@ -65,7 +77,7 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
       }
     }
     const ratio = amount / rule.limit;
-    const level = ratio >= 1 - 1e-12 ? 2 : ratio >= 0.8 - 1e-12 ? 1 : 0;
+    const level = ratio >= 1 - 1e-12 ? 2 : ratio >= (rule.warn ?? 80) / 100 - 1e-12 ? 1 : 0;
     const acknowledged = rule.acknowledged;
     const notify = level > 0 && !(acknowledged && acknowledged.from === period.from && acknowledged.level >= level);
     const forecast = rule.cycle === "month" ? monthlyForecast(period,
@@ -86,12 +98,21 @@ export const useBudgets = () => useContext(Context);
 export function BudgetProvider({ children, onOpen, onPrice }: {
   children: ReactNode; onOpen: () => void; onPrice: (model: string) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [rules, setRules] = useState(readRules);
   const [ledger, setLedger] = useState<Ledger>([null, null]);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [storageError, setStorageError] = useState(false);
+  const [syncError, setSyncError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    let current = true;
+    const data = { rules: backgroundRules(rules), english: locale === "en" };
+    pendingSync = pendingSync.then(() => invoke<void>("sync_budget_alerts", data))
+      .then(() => { if (current) setSyncError(false); }, () => { if (current) setSyncError(true); });
+    return () => { current = false; };
+  }, [rules, locale, retry]);
   const [focus, setFocus] = useState("");
   const [refresh, setRefresh] = useState(0);
   const daily = rules.some(r => r.cycle === "day");
@@ -157,8 +178,11 @@ export function BudgetProvider({ children, onOpen, onPrice }: {
   return <Context.Provider value={{ rules, usage, busy, failed, save, focus, reload: () => setRefresh(n => n + 1),
     price: (rule, model) => { setFocus(ruleKey(rule)); onPrice(model); } }}>
     {storageError && <div className="db-hintbar" role="alert">{t("dashboard.sessions.budget.storage")}</div>}
+    {syncError && <div className="db-hintbar" role="alert">{t("dashboard.sessions.budget.syncError")}{" "}
+      <button className="db-linkbtn" type="button" onClick={() => setRetry(n => n + 1)}>{t("common.retry")}</button>
+    </div>}
     {alert && <div className="db-budget-alert" role="alert" data-level={alert.level}>
-      <strong>{t(alert.level === 2 ? "dashboard.sessions.budget.over" : "dashboard.sessions.budget.near")}</strong>
+      <strong>{t(alert.level === 2 ? "dashboard.sessions.budget.over" : "dashboard.sessions.budget.near", { n: alert.rule.warn ?? 80 })}</strong>
       <span>{alert.rule.path} · {t(alert.rule.cycle === "day" ? "dashboard.sessions.budget.day" : "dashboard.sessions.budget.month")}
         {" · "}{formatTaskCost(alert.amount, alert.rule.currency)} / {formatTaskCost(alert.rule.limit, alert.rule.currency)}
         {alert.missing > 0 && " · " + t("dashboard.sessions.cost.missing", { n: alert.missing })}</span>
