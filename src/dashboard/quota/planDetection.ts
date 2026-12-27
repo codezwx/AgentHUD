@@ -75,6 +75,15 @@ function readDate(r:Reading, hint:LocalHint | undefined, now:number): Pick<Detec
   return {renewal:[...dates][0], dateKind:r.source === "kilo" ? "billing" : "cycle"};
 }
 
+export function latestSample(r:Reading) {
+  return Math.max(0,...(r.windows ?? []).map(w=>w.samples[w.samples.length-1]?.ts ?? 0));
+}
+
+export function freshReading(r:Reading,now:number) {
+  const ts=latestSample(r);
+  return ts>0 && ts>=now-15*60_000 && ts<=now+60_000;
+}
+
 function goWindow(r:Reading, now:number) {
   if (r.source !== "opencodego" || r.opencodeOrigin !== "official" || !r.id) return;
   const samples = r.windows?.find(w=>w.key==="monthly")?.samples;
@@ -90,6 +99,8 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
   for (const r of rows) {
     const h = hints.find(h=>h.source === r.source && (!h.id || h.id===r.id));
     if (h?.cached_status) continue;
+    if (r.source==="zai" && (!h?.marker || !r.id || h.id!==r.id)) continue;
+    if (!h && r.windows && !freshReading(r,now)) continue;
     if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.tracking.provider === r.source))) continue;
     const go = goWindow(r,now);
     if (r.source==="opencodego" && !go && !h?.marker) continue;

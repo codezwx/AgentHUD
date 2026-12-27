@@ -93,6 +93,14 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.deepEqual(multi.map(r=>[r.tracking.marker,r.renewal]),[["session0","2027-03-05"],["session1","2027-03-06"]]);
   assert.equal(detectPlans(accounts,[{label:"personal",tracking:multi[1].tracking}],scoped,now)[0].tracking.marker,"session0");
   assert.deepEqual(detectPlans([series[2]],[],[{source:"cursor",plan:"Pro",cached_status:"active",until:null}],now),[]);
+  const zai = {...read("zai","Max","weekly"),id:"zai:old"};
+  const logged = {...zai, id:"zai:current"};
+  assert.deepEqual(detectPlans([zai,logged],[],[],now),[]);
+  const loggedHint = {source:"zai",id:logged.id,marker:"current",plan:"Pro",until:null};
+  assert.deepEqual(detectPlans([zai],[],[loggedHint],now),[]);
+  assert.equal(detectPlans([zai,logged],[],[loggedHint],now).length,1);
+  assert.deepEqual(detectPlans(series,[],[],now+16*60000),[]);
+  assert.equal(detectPlans([series[0]],[],current,now+16*60000)[0].tracking.marker,"local");
   const official = accounts.map((r,i)=>({...r,...read("opencodego",null,"monthly",next+i*86400000),
     id:"opencodego:"+i,opencodeOrigin:"official"}));
   const go=detectPlans(official,[],[],now);

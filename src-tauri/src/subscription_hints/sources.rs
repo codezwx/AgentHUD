@@ -263,6 +263,13 @@ pub(super) fn collect(requested: &[String], series: Option<&[String]>) -> Vec<Su
         return result;
     };
     let mut active = Vec::new();
+    // History contains every Z.ai account, including those signed out moments ago.
+    // Verify the current owner again for both previews and background updates.
+    if wants("zai") {
+        if let Some(fp) = crate::accounts::current_fingerprint() {
+            active.push(scope("zai", &[&fp.user_id]));
+        }
+    }
     let mut grok = None;
     if requested
         .iter()
@@ -291,9 +298,7 @@ pub(super) fn collect(requested: &[String], series: Option<&[String]>) -> Vec<Su
     }
     let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     for (key, h) in cache.iter() {
-        if h.observed < now - MAX_AGE
-            || !(active.contains(key) || (h.source == "zai" && wants("zai")))
-        {
+        if h.observed < now - MAX_AGE || h.observed > now + 60_000 || !active.contains(key) {
             continue;
         }
         let mut row = h.clone();
