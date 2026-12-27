@@ -360,6 +360,58 @@ struct Cache {
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteTask {
+    id: String,
+    name: String,
+    sessions: usize,
+    streams: usize,
+    task_counts: Counts,
+}
+
+#[derive(Serialize)]
+pub(crate) struct TaskBoard {
+    status: &'static str,
+    devices: Vec<RemoteTask>,
+}
+
+fn board(cfg: &SpeedHudConfig, owner: &Identity, cached: Option<&Cache>, now: Instant) -> TaskBoard {
+    let empty = |status| TaskBoard { status, devices: vec![] };
+    if !cfg.live_sync || !cfg.live_tasks { return empty("disabled"); }
+    let Some(c) = cached.filter(|c| &c.owner == owner) else { return empty("connecting") };
+    if !matches!(c.status, "ws" | "http") { return empty(c.status); }
+    let age = now.saturating_duration_since(c.received).as_millis() as u64;
+    if age > 3500 { return empty("offline"); }
+    let mut seen = HashSet::new();
+    let devices = c.peers.iter().filter_map(|peer| {
+        if peer.id.is_empty() || peer.id == owner.id || age >= peer.ttl_ms.min(15000)
+            || !(cfg.speed_scope == "all" || (cfg.speed_scope == "selected" && cfg.speed_devices.contains(&peer.id)))
+            || !seen.insert(&peer.id)
+        { return None; }
+        let counts = peer.frame.task_counts.filter(Counts::valid)?;
+        Some(RemoteTask {
+            id: peer.id.clone(), name: peer.name.clone(), sessions: peer.frame.sessions,
+            streams: peer.frame.streams, task_counts: counts,
+        })
+    }).collect();
+    TaskBoard { status: c.status, devices }
+}
+
+/// This view only consumes the existing exchange. It must not start a sync,
+/// scan logs, or expose the model/rate breakdown or request digests.
+#[tauri::command]
+pub(crate) fn get_remote_task_board() -> Option<TaskBoard> {
+    if !ENABLED.load(std::sync::atomic::Ordering::Acquire) { return None; }
+    let cfg = super::load_speed_hud_config();
+    if !cfg.live_sync || !cfg.live_tasks { return None; }
+    let Some(owner) = identity() else {
+        return Some(TaskBoard { status: "disabled", devices: vec![] });
+    };
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    Some(board(&cfg, &owner, cache.as_ref(), Instant::now()))
+}
+
 fn cache(owner: &Identity, status: &'static str, peers: Vec<Peer>, received: Instant) {
     *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Cache {
         owner: owner.clone(),
@@ -898,6 +950,32 @@ mod tests {
                 cost: Some(0.02),
             },
         }
+    }
+
+    #[test]
+    fn remote_board_filters_identity_scope_ttl_and_duplicate_devices() {
+        let now = Instant::now();
+        let mut peer = remote("b");
+        peer.frame.task_counts = Some(Counts { errors: 1, ..Default::default() });
+        let cache = Cache { owner: device(), status: "ws", received: now,
+            peers: vec![peer.clone(),peer,remote("legacy"),remote("a")] };
+        let mut cfg = SpeedHudConfig { live_sync: true, live_tasks: true, ..Default::default() };
+        let check = |cfg: &SpeedHudConfig, ms| board(cfg,&device(),Some(&cache),now + Duration::from_millis(ms));
+        let first = check(&cfg,0);
+        assert_eq!(first.devices.len(),1);
+        assert_eq!(first.devices[0].task_counts.errors,1);
+        assert!(!serde_json::to_string(&first).unwrap().contains("model"));
+        assert!(check(&cfg,1000).devices.is_empty());
+        assert_eq!(check(&cfg,3501).status,"offline");
+        let mut other = device();
+        other.token = "different".into();
+        assert!(board(&cfg,&other,Some(&cache),now).devices.is_empty());
+        cfg.speed_scope = "selected".into();
+        assert!(check(&cfg,0).devices.is_empty());
+        cfg.speed_devices.push("b".into());
+        assert_eq!(check(&cfg,0).devices.len(),1);
+        cfg.live_tasks = false;
+        assert!(check(&cfg,0).devices.is_empty());
     }
 
     #[test]

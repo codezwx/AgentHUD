@@ -21,4 +21,11 @@ await withDesktopModule("/src/speed/RoomLife.tsx", ({ RoomMenu }) => {
   assert.match(menu("b"), /等待 1/);
   assert.doesNotMatch(menu("b"), /等待 3/);
 });
-console.log("Office task counts, selection, legacy peers and room rendering passed.");
+await withDesktopModule("/src/dashboard/sessions/RemoteTaskBoard.tsx", ({ orderedDevices }) => {
+  const board = { status:"ws", devices:[{ ...peer, taskCounts:{ waiting:0, errors:0, done:5, interrupted:1 } }, devices.at(-1)] };
+  assert.deepEqual(orderedDevices(board,false).map(d => d.id), ["c","b"]);
+  assert.deepEqual(orderedDevices(board,true).map(d => d.id), ["c"]);
+  assert.deepEqual(orderedDevices({ ...board, status:"offline" },false), []);
+  assert.equal(board.devices[0].id, "b");
+});
+console.log("Office task counts, selection, legacy peers, board filters and room rendering passed.");

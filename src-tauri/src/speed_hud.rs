@@ -28,7 +28,7 @@ mod cues;
 pub mod hardware;
 mod ambient;
 mod live;
-mod network;
+pub(crate) mod network;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;

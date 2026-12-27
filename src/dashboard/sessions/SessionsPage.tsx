@@ -26,6 +26,7 @@ import { filterSessions, nearestContextPoint } from "./sessionList";
 
 const DailyReport = lazy(() => import("./DailyReport").then(m => ({ default: m.DailyReport })));
 const TaskCenter = lazy(() => import("./TaskCenter").then(m => ({ default: m.TaskCenter })));
+const RemoteTaskBoard = lazy(() => import("./RemoteTaskBoard").then(m => ({ default: m.RemoteTaskBoard })));
 const TaskTimeline = lazy(() => import("./TaskTimelinePanel").then(m => ({ default: m.TaskTimeline })));
 
 /** 时间窗口档位（小时）：1h 看正在跑、72h 看长会话的回溯范围 */
@@ -828,6 +829,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
       </div>}
 
       {tab === "tasks" && <BudgetPanel sessions={sessions} currency={currency} />}
+      {tab === "center" && <Suspense fallback={null}><RemoteTaskBoard /></Suspense>}
 
       {loading && feed == null ? (
         <Card>
