@@ -22,6 +22,7 @@
 #[cfg(test)]
 mod fixture;
 mod aggregate_cache;
+pub(crate) mod center;
 mod watch;
 mod refresh;
 mod lineage;

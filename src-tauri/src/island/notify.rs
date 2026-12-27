@@ -39,6 +39,7 @@ use tauri::{AppHandle, Emitter};
 
 mod deepseek;
 mod tasks;
+pub(crate) use tasks::latest_task_status;
 #[cfg(any(target_os = "windows", test))]
 mod wechat;
 pub(super) mod mail;

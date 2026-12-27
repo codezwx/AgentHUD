@@ -26,7 +26,7 @@ try {
   const claudeAgent = row("agent-abc", "a", 100, 140, "claude");
   const sample = [nested, parallel, sameId, first, claudeAgent, root];
   {
-    const { centerGroups, matchesTask } = await server.ssrLoadModule("/src/dashboard/sessions/TaskCenter.tsx");
+    const { centerGroups, matchesTask, centerSignals } = await server.ssrLoadModule("/src/dashboard/sessions/TaskCenter.tsx");
     const groups = centerGroups([root, { ...first, state: "running", model_id: "Worker-1" },
       nested, sameId, { ...root, source: "pi", last_at: 999, unpriced_requests: 2 }]);
     assert.deepEqual(groups.map(item => item.group.root.source), ["codex", "pi", "claude"]);
@@ -36,6 +36,13 @@ try {
     assert.equal(groups[1].missing, 2);
     assert.equal(matchesTask(groups[0].group, "worker-1"), true);
     assert.equal(matchesTask(groups[1].group, "worker-1"), false);
+    const tasks = centerGroups([{ ...root, task_key: "one", last_at: 10000 },
+      { ...sameId, task_key: "two", last_at: 20000 }]);
+    const states = centerSignals(tasks, { one: ["waiting", 11000], two: ["error", 21000] }, 132000);
+    assert.deepEqual(states.map(s => s.status), ["waiting", "error"]);
+    assert.equal(states[0].minutes, 2);
+    assert.deepEqual(centerSignals(tasks, { one: ["done", 3000], two: ["error", 200000] }, 132000)
+      .map(s => s.status), ["idle","idle"]);
   }
   {
     const { filterSessions, nearestContextPoint } = await server.ssrLoadModule("/src/dashboard/sessions/sessionList.ts");

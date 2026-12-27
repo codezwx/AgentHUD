@@ -7,7 +7,9 @@
 }
 .db-center__head b { margin-inline-start: auto; }
 .db-center__head strong, .db-center__head b { color: var(--db-text); }
-.db-center__head [data-active=true] { color: var(--db-accent); font-weight: 600; }
+.db-center__head [data-status=active] { color: var(--db-accent); font-weight: 600; }
+.db-center__head [data-status=waiting] { color: #c18011; font-weight: 600; }
+.db-center__head [data-status=error] { color: #dc5151; font-weight: 600; }
 .db-center__name.db-linkbtn { display: block; text-align: start; font-size: 14px; margin: 7px 0; white-space: normal; overflow-wrap: anywhere; }
 .db-center__tree { margin-top: 10px; border-inline-start: 2px solid var(--db-border); }
 .db-center__member { width: 100%; padding: 6px; text-align: start; justify-content: space-between; cursor: pointer; }

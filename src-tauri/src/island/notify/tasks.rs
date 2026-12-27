@@ -114,6 +114,7 @@ struct Cursor {
     // A tool result, retry or terminal event can supersede a prompt/error
     // before the next poll. Do not flash transient intermediate states.
     pending: Option<Event>,
+    last_terminal: Option<(Status, i64)>,
     current_turn: Option<String>,
     seen: HashMap<(Status, String), i64>,
 }
@@ -305,8 +306,14 @@ impl Cursor {
             if at <= cutoff || at > now {
                 continue;
             }
+            let before = fresh.len();
             match source {
-                Source::Codex => self.codex(&line, at, &mut fresh),
+                Source::Codex => {
+                    if matches!(line["payload"]["type"].as_str(), Some("task_started" | "turn_started" | "user_message" | "request_user_input" | "function_call")) {
+                        self.last_terminal = None;
+                    }
+                    self.codex(&line, at, &mut fresh);
+                }
                 Source::Claude => {
                     if line["sessionId"]
                         .as_str()
@@ -314,8 +321,15 @@ impl Cursor {
                     {
                         continue;
                     }
+                    if line["isSidechain"] != true && line["isMeta"] != true &&
+                        matches!(line["type"].as_str(), Some("user" | "assistant")) {
+                        self.last_terminal = None;
+                    }
                     self.claude(&line, at, &mut fresh);
                 }
+            }
+            if let Some(event) = fresh.get(before) {
+                self.last_terminal = Some((event.status, event.time));
             }
         }
         if prior.is_some() && prior == self.pending.as_ref().map(|e| e.time) {
@@ -327,6 +341,24 @@ impl Cursor {
         self.observed = Some((log.modified, log.len));
         Some(fresh)
     }
+}
+
+// One-shot read for the task center. Reuse the same tail bounds, fork cutoff,
+// explicit question/result matching and terminal events as the island. A new
+// cursor never delivers notifications or affects the background watch.
+pub(crate) fn latest_task_status(kind: &str, path: PathBuf, since: i64, now: i64) -> Option<(&'static str, i64)> {
+    let source = match kind { "codex" => Source::Codex, "claude" => Source::Claude, _ => return None };
+    let len = path.metadata().ok()?.len();
+    let mut cursor = Cursor::default();
+    cursor.scan(source, &Log { path, modified: 0, len }, since, now)?;
+    let (status, at) = match cursor.pending {
+        Some(e) => (e.status, e.time),
+        None => cursor.last_terminal?,
+    };
+    Some((match status {
+        Status::Reply => "done", Status::Interrupted => "interrupted",
+        Status::Error => "error", Status::Input => "waiting",
+    }, at))
 }
 
 struct Log {

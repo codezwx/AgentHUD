@@ -857,7 +857,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         />
       ) : tab === "center" ? (
         <Suspense fallback={<Skeleton className="h-24 w-full" />}>
-          <TaskCenter sessions={sessions} currency={currency} open={session => {
+          <TaskCenter sessions={sessions} currency={currency} now={now} open={session => {
             if (session.task_key && (session.source === "codex" || session.source === "claude")) {
               setLanding({ source: session.source, task_key: session.task_key, time: session.last_at });
               setTab("tasks");

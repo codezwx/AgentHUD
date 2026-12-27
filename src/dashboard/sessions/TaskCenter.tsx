@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import type { Currency, LiveSession } from "../../types";
 import { formatTokensLocale } from "../../format";
 import { useI18n } from "../../i18n";
@@ -10,9 +11,13 @@ import "./taskCenter.css";
 
 const copy = {
   zh: { scope: "本机 · Codex 和 Claude 按主任务合并子代理，其余来源按会话展示。速度为会话平均值，* 仅含已计价部分。",
+    signals: "最近 32 个可定位的 Codex / Claude 主任务按日志事件标记。其余按近期请求显示，空闲不代表已完成。",
+    waiting: "等待回答", error: "请求出错", interrupted: "已中断", done: "本轮已结束", minutes: "分钟",
     projects: "全部项目", unknown: "未标注项目", children: "子代理", requests: "次请求", tasks: "项任务",
     empty: "没有符合筛选条件的任务", missing: "缺少父会话", latest: "最近请求", average: "平均速度" },
   en: { scope: "Local · Codex and Claude include known subagents. Other sources show individual sessions. Speed is the session average. * Partial estimate.",
+    signals: "Events cover the latest 32 identifiable Codex / Claude tasks. Others show recent activity. Idle does not imply completion.",
+    waiting: "Awaiting input", error: "Request error", interrupted: "Interrupted", done: "Turn ended", minutes: "min",
     projects: "All projects", unknown: "No project", children: "subagents", requests: "requests", tasks: "tasks",
     empty: "No matching tasks", missing: "Parent missing", latest: "Last request", average: "Average speed" },
 };
@@ -38,7 +43,24 @@ export function matchesTask(group: TaskGroup, query: string) {
 }
 
 const size = 12;
-type Props = { sessions: LiveSession[]; currency: Currency; open: (s: LiveSession) => void };
+type Props = { sessions: LiveSession[]; currency: Currency; now: number; open: (s: LiveSession) => void };
+const states = ["waiting", "error", "interrupted", "done"] as const;
+type Signal = typeof states[number];
+type Signals = Record<string, [Signal, number]>;
+
+export function centerSignals(items: ReturnType<typeof centerGroups>, signals: Signals, now: number) {
+  return items.map(item => {
+    const { root } = item.group;
+    const event = root.task_key && signals[root.task_key];
+    // An older terminal event cannot describe a new request. Allow small
+    // ordering differences when the client writes usage at turn completion.
+    const valid = event && states.includes(event[0]) && event[1] >= root.last_at - 2000 && event[1] <= now;
+    const status: Signal | "active" | "idle" = valid ? event[0] : item.active ? "active" : "idle";
+    const minutes = valid && status === "waiting" ? Math.floor((now-event[1])/60000) : 0;
+    const priority = status === "waiting" ? 0 : status === "error" ? 1 : status === "active" ? 2 : 3;
+    return { ...item, status, minutes, priority };
+  }).sort((a,b) => a.priority-b.priority || b.group.end-a.group.end);
+}
 
 function MemberList({ group, open }: { group: TaskGroup; open: Props["open"] }) {
   const { locale } = useI18n();
@@ -56,7 +78,7 @@ function MemberList({ group, open }: { group: TaskGroup; open: Props["open"] }) 
   </div>;
 }
 
-export function TaskCenter({ sessions, currency, open }: Props) {
+export function TaskCenter({ sessions, currency, open, now }: Props) {
   const { t, locale } = useI18n();
   const text = copy[locale];
   const [page,setPage] = useState(0);
@@ -66,14 +88,29 @@ export function TaskCenter({ sessions, currency, open }: Props) {
   const [query,setQuery] = useState("");
   const [expanded,setExpanded] = useState("");
   const items = useMemo(() => centerGroups(sessions), [sessions]);
+  const [signals,setSignals] = useState<Signals>({});
+  useEffect(() => {
+    let current = true;
+    const targets = items.filter(({ group: g }) => g.root.task_key && !g.missing &&
+      (g.root.source === "codex" || g.root.source === "claude"))
+      .sort((a,b) => b.group.end - a.group.end).slice(0,32)
+      .map(({ group: { root: s } }) => [s.source, s.session_id, s.task_key]);
+    if (!targets.length) { setSignals({}); return; }
+    void invoke<Signals>("get_task_signals", { targets })
+      .then(data => { if (current) setSignals(data); })
+      .catch(() => { if (current) setSignals({}); });
+    return () => { current = false; };
+  }, [items, now]);
+  const labeled = useMemo(() => centerSignals(items, signals, now), [items, signals, now]);
   const sources = useMemo(() => [...new Set(items.map(x => x.group.root.source))].sort(), [items]);
   const projects = useMemo(() => [...new Set(items.map(x => x.group.root.project).filter((v): v is string => !!v))].sort(), [items]);
-  const visible = items.filter(({ group, active }) =>
+  const visible = labeled.filter(({ group, status }) =>
     (!project || group.root.project === project) && (!source || group.root.source === source) &&
-    (!state || (state === "active") === active) && matchesTask(group, query));
+    (!state || state === status) && matchesTask(group, query));
   const pages = Math.max(1, Math.ceil(visible.length / size));
   const current = Math.min(page, pages - 1);
   return <Card title={t("dashboard.sessions.tabCenter")} sub={text.scope}>
+    <p className="db-set-note">{text.signals}</p>
     <div className="db-ranking__filters db-center__filters" onChange={() => setPage(0)}>
       <select aria-label={t("dashboard.sessions.sourceAll")} value={source} onChange={e => setSource(e.target.value)}>
         <option value="">{t("dashboard.sessions.sourceAll")}</option>
@@ -85,6 +122,7 @@ export function TaskCenter({ sessions, currency, open }: Props) {
       </select>
       <select aria-label={t("dashboard.sessions.stateAll")} value={state} onChange={e => setState(e.target.value)}>
         <option value="">{t("dashboard.sessions.stateAll")}</option>
+        {states.map(s => <option key={s} value={s}>{text[s]} · {labeled.filter(v => v.status === s).length}</option>)}
         <option value="active">{t("dashboard.sessions.metricRunning")}</option>
         <option value="idle">{t("dashboard.sessions.stateIdle")}</option>
       </select>
@@ -93,12 +131,14 @@ export function TaskCenter({ sessions, currency, open }: Props) {
       <span>{visible.length} {text.tasks}</span>
     </div>
     {!visible.length && <p>{text.empty}</p>}
-    {visible.slice(current*size, (current+1)*size).map(({ group, active, missing }) => {
+    {visible.slice(current*size, (current+1)*size).map(({ group, status, minutes, missing }) => {
       const root = group.root;
       const show = expanded === group.key;
       return <article className="db-center__row" key={group.key}>
         <div className="db-center__head">
-          <span data-active={active}>{t(active ? "dashboard.sessions.metricRunning" : "dashboard.sessions.stateIdle")}</span>
+          <span data-status={status}>{status === "active" ? t("dashboard.sessions.metricRunning") :
+            status === "idle" ? t("dashboard.sessions.stateIdle") : text[status]}
+            {minutes > 0 && " · " + minutes + " " + text.minutes}</span>
           <strong>{sourceLabel(root.source)}</strong>
           <span title={root.project ?? ""}>{projectName(root) || text.unknown}</span>
           {group.missing && <span>{text.missing}</span>}
