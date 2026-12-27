@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 mod login;
+pub(crate) mod subscription;
 pub(crate) use login::{
     backfill, confirmed, current_key, current_period, fetch_live_rate_limits, forecast_scope,
     panel_limits, period_state, verified_live_period,

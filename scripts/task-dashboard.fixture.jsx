@@ -136,6 +136,9 @@ async function run() {
   find(".db-plans summary").click();
   await pause(); await pause();
   const field = label=>find('.db-detected [aria-label="'+label+'"]');
+  button("核对到期日").click(); await pause();
+  check(button("确认刷新登录") && !saved.length,"explicit refresh confirmation");
+  button("确认刷新登录").parentElement.querySelector(".db-linkbtn").click(); await pause();
   find(".db-subdiag summary").click(); await pause(); await pause();
   check(document.querySelectorAll(".db-subdiag__row").length===3 &&
     find(".db-subdiag").innerText.includes("未检测到登录") && !find(".db-subdiag").innerText.includes("first"),"redacted source diagnostics");

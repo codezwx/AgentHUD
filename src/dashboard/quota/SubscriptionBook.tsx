@@ -6,6 +6,7 @@ import { useI18n } from "../../i18n";
 import type { Currency, RequestLogSource } from "../../types";
 import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
+import { CodexExpiry } from "./CodexExpiry";
 import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
 import { sourceLabelOf } from "./model";
@@ -173,6 +174,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     finally { setBusy(false); }
   };
   const liveHints = hints.filter(h=>sources.includes(h.source) && (!h.id || series.some(r=>r.id===h.id)));
+  const codex = liveHints.find(h=>h.source==="codex" && h.marker);
   const available = liveHints.filter(h=>h.marker && !plans?.some(p=>p.tracking?.marker===h.marker));
   const toggleSync = async (p:Plan, chosen?:LocalHint) => {
     const tracking = p.tracking ? null : trackingOf(chosen);
@@ -221,6 +223,10 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
         onClick={()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);}}>
         {refreshing ? (zh ? "同步中…" : "Syncing…") : (zh ? "立即同步" : "Sync now")}</button>
     </div>}
+    {expanded && codex && !edit && <CodexExpiry key={codex.marker}
+      hint={active.some(p=>p.review_date && p.tracking?.marker===codex.marker) ? {...codex,until:null} : codex}
+      disabled={busy || !!refreshing}
+      onChecked={()=>setReload(n=>n+1)} />}
     {sources.length>0 && expanded && <SubscriptionDiagnostics sources={sources} series={series} hints={liveHints}
       plans={sorted} now={now} failures={failures} failed={hintFailed} refreshing={refreshing} reload={reload} />}
     {!edit && links.map(({plan:p,hint:h})=><div key={p.id} className="db-plans__sync db-plans__link">
@@ -228,6 +234,9 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
         <small>{zh ? "保留实付金额" : "Keep paid amount"} · {h.until && h.until>now
           ? (zh ? "同步套餐和到期日 " : "Sync tier and expiry ")+localDate(h.until)
           : (zh ? "仅同步套餐，保留续费日 " : "Tier only. Keep renewal ")+p.renewal}</small>
+        {h.source==="codex" && h.until && localDate(h.until)<p.renewal && <small>
+          {zh ? "早于已填续费日，关联后保留 " : "Earlier expiry. Linking keeps "}{p.renewal}
+        </small>}
         {h.previous_until && h.previous_until>now && !h.until && <small>
           {zh ? "上次识别到期日 " : "Last known expiry "}{localDate(h.previous_until)}
           {zh ? "，仅供核对" : " · verify"}
@@ -312,6 +321,10 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
       <p className="db-set-note">{!edit.source ?
         (locale === "zh" ? "关联本机用量来源后才能对照 API 参考价。" : "Link a local source to compare API estimates.") :
         (locale === "zh" ? "对照将汇总此来源下所有本机账号。请核对实付金额、币种、周期和续费日。" : "All local accounts for this source are combined. Check price, currency, cycle and renewal.")}</p>
+      {!edit.review_date && codex?.until && codex.marker===edit.tracking?.marker && localDate(codex.until)!==edit.renewal &&
+        <button type="button" className="db-linkbtn" disabled={busy} onClick={()=>{
+          if (codex.until) setEdit({...edit,renewal:localDate(codex.until),anchor:null});
+        }}>{zh ? "采用 Codex 套餐到期日 " : "Use Codex expiry "}{localDate(codex.until)}</button>}
       {edit.review_date && <p className="db-set-note">{zh ? "暂未读到新套餐的到期日，旧日期已暂停提醒。可等待同步或修改续费日。" : "New expiry unavailable. Reminders are on hold. Wait for sync or change the renewal date."}</p>}
       {edit.review_price && <div className="db-plans__sync">
         <span>{zh ? "核对每期实付" : "Verify payment"} · {edit.tracking?.tier}</span>

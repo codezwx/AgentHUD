@@ -4356,6 +4356,7 @@ pub fn run() {
             session_inspect::center::get_task_signals,
             subscriptions::local_subscriptions,
             subscription_hints::subscription_hints,
+            codex::subscription::refresh_codex_subscription,
             subscription_hints::subscription_login_status,
             subscriptions::import_subscriptions,
             subscriptions::set_subscription_sync,
