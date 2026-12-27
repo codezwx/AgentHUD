@@ -109,6 +109,7 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
             }} />
         </div>
         <label><small data-warn={!d.renewal}>{dateLabel}</small>
+          {row.monthlyReset && <small>{zh ? "月额度重置 " : "Monthly quota reset "}{row.monthlyReset}</small>}
           {row.previousExpiry && !d.renewal && <small>{zh ? "上次到期日 · 待核对 " : "Last known expiry · verify "}{row.previousExpiry}</small>}
           <input type="date" min="2000-01-01" max="2200-12-31" className="db-search" disabled={busy}
             aria-label={row.label+(zh ? " 日期" : " date")} value={d.renewal}

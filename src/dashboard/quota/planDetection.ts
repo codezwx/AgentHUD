@@ -4,7 +4,7 @@ import { sourceLabelOf, type CockpitSeries } from "./model";
 import type { Plan } from "./SubscriptionBook";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
-  Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName">>;
+  Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName" | "opencodeOrigin">>;
 export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; cached_status?:string; marker?:string; row?:number; id?:string };
 
 export function matchesSource(p:Plan, provider:Reading["source"]) {
@@ -18,7 +18,7 @@ export function trackingOf(h?:LocalHint) {
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
   key:string; account?:string; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
-  monthly:number[]; yearly?:number; previousExpiry?:string;
+  monthly:number[]; yearly?:number; previousExpiry?:string; monthlyReset?:string;
 };
 
 // USD list prices only. A quoted amount must be confirmed before writing to the book.
@@ -75,6 +75,13 @@ function readDate(r:Reading, hint:LocalHint | undefined, now:number): Pick<Detec
   return {renewal:[...dates][0], dateKind:r.source === "kilo" ? "billing" : "cycle"};
 }
 
+function goWindow(r:Reading, now:number) {
+  if (r.source !== "opencodego" || r.opencodeOrigin !== "official" || !r.id) return;
+  const samples = r.windows?.find(w=>w.key==="monthly")?.samples;
+  const monthly = samples?.[samples.length-1];
+  if (monthly && monthly.ts >= now-15*60_000 && monthly.ts <= now+60_000) return monthly;
+}
+
 export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[], now:number) {
   const rows = [...readings];
   for (const h of hints) if (!h.id && !rows.some(r=>r.source === h.source)) rows.push(h);
@@ -84,13 +91,15 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     const h = hints.find(h=>h.source === r.source && (!h.id || h.id===r.id));
     if (h?.cached_status) continue;
     if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.tracking.provider === r.source))) continue;
-    const name = (h?.plan ?? r.plan)?.trim().replace(/\s+/g," ");
+    const go = goWindow(r,now);
+    if (r.source==="opencodego" && !go && !h?.marker) continue;
+    const name = (h?.plan ?? r.plan ?? (go ? "Go" : null))?.trim().replace(/\s+/g," ");
     if (!name || /^(unknown|n\/a|none|未知|—|-|free|free tier|免费版?|hobby)$/i.test(name)) continue;
     const brand = sourceLabelOf(r.source);
     const plan = name.replace(/^(plus|pro|max|ultra)\b/i, tier=>tier[0].toUpperCase()+tier.slice(1).toLowerCase());
     const raw = plan.toLowerCase().startsWith(brand.toLowerCase()) ? plan : brand + " " + plan;
-    const account = r.accountName && rows.some(other=>other !== r && other.source === r.source)
-      ? (r.displayName ?? r.accountName).slice(-17) : undefined;
+    const account = (r.accountName || go) && rows.some(other=>other !== r && other.source === r.source)
+      ? (r.displayName ?? r.accountName ?? brand).slice(-17) : undefined;
     const suffix = account ? " · " + account : "";
     const label = Array.from(raw).slice(0,48-suffix.length).join("") + suffix;
     if (known.has(label.toLowerCase())) continue;
@@ -101,6 +110,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     result.push({
       key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
       tracking:trackingOf(h),
+      monthlyReset:go?.resetAt && go.resetAt>now && go.resetAt<7289654400000 ? localDate(go.resetAt) : undefined,
       previousExpiry:!date.renewal && h?.previous_until && h.previous_until>now ? localDate(h.previous_until) : undefined,
       origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),
     });

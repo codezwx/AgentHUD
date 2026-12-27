@@ -202,6 +202,15 @@ fn provider(source: &str, period: &str, entry: &ProviderQuotaEntry) -> Option<Su
     if entry.status != "ok" {
         return None;
     }
+    // Only the official Go usage endpoint confirms the product. Local estimates
+    // also carry a monthly window, but cannot confirm a subscription.
+    let plan = match entry.plan_name.as_deref() {
+        Some(plan) => plan,
+        None if source == "opencodego"
+            && entry.credential_id != "local"
+            && entry.windows.iter().any(|w| w.key == "monthly" && w.used_percent.is_some()) => "Go",
+        None => return None,
+    };
     let billing = match source {
         "kilo" => Some("kilo_pass"),
         "grok" => Some("monthly"), // billingCycle.billingPeriodEnd
@@ -211,7 +220,7 @@ fn provider(source: &str, period: &str, entry: &ProviderQuotaEntry) -> Option<Su
     identified(
         source,
         &[period],
-        entry.plan_name.as_deref()?,
+        plan,
         until,
         entry.updated_at,
     )
@@ -450,5 +459,12 @@ mod tests {
         entry.status = "ok".into();
         entry.plan_name = None;
         assert!(provider("kilo", "one", &entry).is_none());
+        assert!(provider("opencodego", "one", &entry).is_none());
+        entry.windows[0].key = "monthly".into();
+        let go = provider("opencodego", "one", &entry).unwrap();
+        assert_eq!(go.plan, "Go");
+        assert!(go.until.is_none());
+        entry.credential_id = "local".into();
+        assert!(provider("opencodego", "one", &entry).is_none());
     }
 }
