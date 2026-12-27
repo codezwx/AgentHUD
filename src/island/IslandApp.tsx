@@ -1232,14 +1232,20 @@ export default function IslandApp() {
     canvas.addEventListener("webglcontextlost", onLost);
     canvas.addEventListener("webglcontextrestored", onRestored);
 
+    let unchanged = 0;
     const interval = () => {
       const fps = clampNumber(configRef.current?.blurFps, 2, 30, 8);
       const delay = Math.max(60, Math.round(1000 / fps));
-      return openRef.current || dragActiveRef.current ? delay : delay * 3;
+      if (dragActiveRef.current) return delay;
+      const base = openRef.current ? delay : delay * 3;
+      if (unchanged < 6) return base;
+      // Stop requesting identical frames at animation speed. One changed
+      // revision or an interaction brings back the configured cadence.
+      return Math.max(base, openRef.current ? 500 : 1200);
     };
     const canCapture = () => !document.hidden;
     const schedule = (ms: number) => {
-      if (!alive || timer !== undefined) return;
+      if (!alive || !canCapture() || timer !== undefined) return;
       timer = window.setTimeout(() => {
         timer = undefined;
         void tick();
@@ -1248,16 +1254,14 @@ export default function IslandApp() {
 
     const tick = async () => {
       if (!alive || capturing) return;
-      if (!canCapture()) {
-        schedule(250);
-        return;
-      }
+      if (!canCapture()) return;
 
       capturing = true;
       const start = performance.now();
       try {
         const captured = await getIslandBackdrop(knownRevision, sampleNeighbor);
         if (!alive || !canCapture()) return;
+        unchanged = captured ? 0 : Math.min(6, unchanged + 1);
         if (captured) {
           let sampled: number | null = null;
           if (wantsRefraction && captured.aligned && captured.image) {
@@ -1301,6 +1305,7 @@ export default function IslandApp() {
 
     const refreshBackdrop = () => {
       if (!alive || !canCapture()) return;
+      unchanged = 0;
       if (capturing) {
         refreshOnFinish = true;
         return;
@@ -1312,7 +1317,12 @@ export default function IslandApp() {
     refreshBackdropRef.current = refreshBackdrop;
 
     const onVisible = () => {
-      if (!canCapture()) return;
+      if (!canCapture()) {
+        window.clearTimeout(timer);
+        timer = undefined;
+        refreshOnFinish = false;
+        return;
+      }
       uploadFrame();
       refreshBackdrop();
     };
@@ -1331,6 +1341,10 @@ export default function IslandApp() {
       clearBackdrop();
     };
   }, [backdropReady, enabled, feedLuminance, nativeGlassActive, sampleNeighbor, wantsRefraction]);
+
+  useEffect(() => {
+    if (open) refreshBackdropRef.current?.();
+  }, [open]);
 
   // ===== 外部事件 =====
   useEffect(() => {
@@ -4171,7 +4185,7 @@ export default function IslandApp() {
   // 收起态冻结整岛 1s 时钟（内存压降专项 3b）：胶囊不消费 now，展开解冻
   // 时 NowProvider 会立即重新同步，倒计时/相对时间无陈旧残留
   return (
-    <NowProvider frozen={!open}>
+    <NowProvider frozen={!open || !pageVisible}>
       <div
         ref={rootRef}
         className={`island-root edge-${edge} ${open ? "is-open" : "is-collapsed"} ${

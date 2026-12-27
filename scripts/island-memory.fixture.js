@@ -131,7 +131,18 @@ async function run() {
     await emit("zbar://island-config",{...config, excludeFromCapture:true, theme:"auto"});
     await pause(650);
     assert(images.size === 1 && backdropRevisions.has(1), "first glass frame");
+    await pause(650);
+    const steady = calls.island_backdrop;
+    await pause(1100);
+    assert(calls.island_backdrop - steady <= 3, "unchanged glass should slow down");
+    Object.defineProperty(document, "hidden", { configurable:true, value:true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    const hidden = calls.island_backdrop;
     backdrop = 2;
+    await pause(800);
+    assert(calls.island_backdrop === hidden, "hidden glass should suspend captures");
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
     await pause(650);
     assert(images.size === 1 && backdropRevisions.has(2), "glass frame replacement");
     backdrop = 3;
