@@ -163,7 +163,11 @@ fn subscription_hint(cookie: &str, info: &Subscription) -> Option<crate::subscri
         "pro_plus" | "pro-plus" | "pro+" => "Pro+",
         _ => tier,
     };
-    let until = summary.billing_cycle_end.as_deref().and_then(crate::parse_iso_ts_ms);
+    let until = if membership_tier(Some(tier)) == MembershipTier::Paid {
+        summary.billing_cycle_end.as_deref().and_then(crate::parse_iso_ts_ms)
+    } else {
+        None
+    };
     crate::subscription_hints::identified("cursor", &[user], tier, until, info.observed_at)
 }
 

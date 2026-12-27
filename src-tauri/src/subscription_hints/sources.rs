@@ -250,8 +250,10 @@ pub(super) fn collect(requested: &[String], series: Option<&[String]>) -> Vec<Su
     }
     if wants("cursor") {
         let live = crate::cursor::subscription_plan();
-        // The local app's cache is preview-only and never enters background sync.
-        result.extend(live.or_else(|| series.and_then(|_| crate::cursor::cached_membership())));
+        // Unowned or inconsistent desktop records remain preview-only.
+        result.extend(live.or_else(|| {
+            crate::cursor::cached_membership().filter(|h| series.is_some() || h.marker.is_some())
+        }));
     }
     if wants("gemini") {
         result.extend(crate::gemini::subscription_plan());

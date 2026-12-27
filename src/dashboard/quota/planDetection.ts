@@ -16,7 +16,7 @@ export function matchesSource(p:Plan, provider:Reading["source"]) {
 export function suggestedLinks(plans:Plan[], hints:LocalHint[]) {
   const norm = (s:string)=>s.trim().replace(/\s+/g," ").toLowerCase();
   return hints.flatMap(h=>{
-    if (!h.marker || h.cached_status || hints.filter(other=>other.source===h.source).length!==1 ||
+    if (!trackingOf(h) || hints.filter(other=>other.source===h.source).length!==1 ||
       plans.some(p=>p.tracking?.marker===h.marker)) return [];
     const brand = sourceLabelOf(h.source);
     const target = norm(h.plan).startsWith(norm(brand)+" ") ? norm(h.plan) : norm(brand+" "+h.plan);
@@ -26,8 +26,12 @@ export function suggestedLinks(plans:Plan[], hints:LocalHint[]) {
   });
 }
 
+export function freeCursor(h:LocalHint) {
+  return h.source==="cursor" && /^(free|hobby)$/i.test(h.plan);
+}
+
 export function trackingOf(h?:LocalHint) {
-  return h?.marker ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
+  return h?.marker && !freeCursor(h) ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
 }
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
   key:string; account?:string; origin:"login" | "quota"; renewal:string;
@@ -64,6 +68,9 @@ export function listPrice(source:Reading["source"], raw:string): Pick<Detected,"
     if (/^(ultra|max20x?)$/.test(name)) return { monthly:[200] };
   }
   if (source === "cursor") {
+    if (name === "plus") return { monthly:[8] };
+    if (name === "premium") return { monthly:[30] };
+    if (name === "super") return { monthly:[100] };
     if (name === "pro") return { monthly:[20] };
     if (name === "pro+" || name === "proplus") return { monthly:[60] };
     if (name === "ultra") return { monthly:[200] };
@@ -120,7 +127,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
   const result:Detected[] = [];
   for (const r of rows) {
     const h = hints.find(h=>h.source === r.source && (!h.id || h.id===r.id));
-    if (h?.cached_status) continue;
+    if (h?.cached_status && !h.marker) continue;
     if (r.source==="zai" && (!h?.marker || !r.id || h.id!==r.id)) continue;
     if (!h && r.windows && !freshReading(r,now)) continue;
     if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.tracking.provider === r.source))) continue;

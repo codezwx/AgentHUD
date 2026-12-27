@@ -1259,8 +1259,17 @@ async fn get_cursor_usage_period() -> Result<Option<String>, String> {
 #[tauri::command]
 async fn refresh_cursor_quota() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let Some(reading) = cursor::fetch_plan()? else {
-            return Ok(false);
+        let reading = match cursor::fetch_plan() {
+            Ok(Some(reading)) => reading,
+            Ok(None) => return Ok(false),
+            // Desktop-only tiers supply no usage windows. Keep existing samples
+            // untouched and let the cockpit flag stale history when present.
+            Err(e) if e.contains("登录格式")
+                && cursor::cached_membership().is_some_and(|h| h.marker.is_some()) =>
+            {
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
         };
         if cursor::current_period().as_ref() != Some(&reading.period) {
             return Err("Cursor 登录已变更，请刷新额度".into());

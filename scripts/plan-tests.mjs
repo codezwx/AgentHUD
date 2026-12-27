@@ -55,7 +55,7 @@ await withDesktopModule("/src/dashboard/quota/QuotaPace.tsx", ({ quotaPace }) =>
   assert.equal(quotaPace(slow, now).reachesReset, false);
   assert.equal(quotaPace(slow, now).runOut, null);
 });
-await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans, suggestedLinks, receiptFields, validDay }) => {
+await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans, suggestedLinks, trackingOf, receiptFields, validDay }) => {
   const now = new Date(2027,1,1).getTime();
   const next = new Date(2027,2,5,12).getTime();
   const read = (source, plan, key, resetAt=next) => ({source, plan, windows:[{key,samples:[{ts:now,resetAt}]}]});
@@ -121,6 +121,15 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.equal(cursor.renewal,"");
   assert.equal(cursor.tracking.provider,"cursor");
   assert.equal(cursor.source,"");
+  const desktop={source:"cursor",marker:"desktop",plan:"Free",cached_status:"unpaid",until:null};
+  assert.equal(trackingOf(desktop),undefined);
+  assert.deepEqual(detectPlans([series[2]],[],[desktop],now),[]);
+  const upgrade={...desktop,plan:"Premium",cached_status:"active"};
+  const candidate=detectPlans([],[],[upgrade],now)[0];
+  assert.equal(candidate.tracking.marker,"desktop");
+  assert.equal(candidate.renewal,"");
+  assert.deepEqual(candidate.monthly,[30]);
+  assert.equal(suggestedLinks([{label:"Cursor Premium",source:""}],[upgrade]).length,1);
   assert.equal(validDay("2027-02-29"),false);
   assert.deepEqual(receiptFields("Amount paid USD 17.99\nRenews on 2028-02-29\nBilled annually"),
     {amount:"17.99",currency:"usd",renewal:"2028-02-29",annual:true});
@@ -140,6 +149,10 @@ await withDesktopModule("/src/dashboard/quota/SubscriptionDiagnostics.tsx", ({di
   assert.equal(rows[0].quote,"参考价 $100/月");
   assert.ok(rows[0].reason.includes("历史到期日") && rows[0].at!=="—");
   assert.ok(rows[1].reason.includes("登录格式") && rows[1].reason.includes("刷新失败"));
+  const client=diagnosticRows({...props,hints:[{source:"cursor",plan:"Free",marker:"desktop",cached_status:"unpaid",observed:now}],failures:[]},{cursor:"unsupported"},true)[1];
+  assert.equal(client.status,"跟随客户端");
+  assert.equal(client.tier,"Free");
+  assert.ok(client.ok && client.reason.includes("无需续费") && client.at!=="—" && !client.quote);
   assert.equal(rows[2].tier,"—");
   assert.equal(rows[3].status,"未检测到登录");
   assert.equal(rows[4].tier,"Go");

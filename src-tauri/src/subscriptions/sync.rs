@@ -49,7 +49,7 @@ fn default_tier(provider: &str, label: &str) -> Option<String> {
     match rest.to_ascii_lowercase().as_str() {
         "plus" | "pro" | "prolite" | "promax" | "free" | "go" | "team" | "business"
         | "enterprise" | "pro_100" | "pro_200" | "pro_500" | "max" | "max 5x" | "max 20x"
-        | "pro+" | "ultra" => Some(rest.to_owned()),
+        | "pro+" | "ultra" | "premium" | "super" => Some(rest.to_owned()),
         _ => None,
     }
 }
@@ -83,6 +83,10 @@ impl Book {
                     && h.plan.eq_ignore_ascii_case(&request.tier)
             })
             .ok_or("login changed")?;
+        // Free can flag a downgrade on an existing link, never create a paid one.
+        if h.source == "cursor" && matches!(h.plan.to_ascii_lowercase().as_str(), "free" | "hobby") {
+            return Err("free membership".into());
+        }
         let scope = h.scope.as_ref().ok_or("missing account")?;
         let p = self
             .plans

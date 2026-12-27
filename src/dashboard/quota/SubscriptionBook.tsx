@@ -10,7 +10,7 @@ import { CodexExpiry } from "./CodexExpiry";
 import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
 import { sourceLabelOf } from "./model";
-import { detectPlans, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
+import { detectPlans, freeCursor, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
 export { parseCents } from "./planDetection";
 import "./subscriptionBook.css";
 
@@ -175,7 +175,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
   };
   const liveHints = hints.filter(h=>sources.includes(h.source) && (!h.id || series.some(r=>r.id===h.id)));
   const codex = liveHints.find(h=>h.source==="codex" && h.marker);
-  const available = liveHints.filter(h=>h.marker && !plans?.some(p=>p.tracking?.marker===h.marker));
+  const available = liveHints.filter(h=>trackingOf(h) && !plans?.some(p=>p.tracking?.marker===h.marker));
   const toggleSync = async (p:Plan, chosen?:LocalHint) => {
     const tracking = p.tracking ? null : trackingOf(chosen);
     if (busy || refreshing || (!p.tracking && !tracking)) return;
@@ -245,9 +245,19 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
       <button type="button" className="db-btn" disabled={busy || refreshing}
         onClick={()=>void toggleSync(p,h)}>{(zh ? "关联当前 " : "Link current ")+sourceLabelOf(h.source)+" · "+h.plan}</button>
     </div>)}
-    {liveHints.filter(h=>h.cached_status).map(h=><p className="db-set-note" key={h.source}>
-      Cursor · {h.plan} · {h.cached_status} · {zh ? "仅本机缓存，尚未验证在线登录，不参与同步" : "Local cache only. Online login unverified. Sync off."}
-    </p>)}
+    {liveHints.filter(h=>h.cached_status).map(h=>h.marker ?
+      <div className="db-plans__sync" key={h.source}>
+        <span>Cursor · {h.plan}
+          <small>{freeCursor(h)
+            ? (zh ? "免费套餐，无需续费。升级后会自动识别新套餐。" : "Free plan. No renewal. Upgrades are detected automatically.")
+            : (zh ? "仅跟随客户端套餐，实付金额和续费日需核对。" : "Follows the desktop tier. Confirm the paid amount and renewal date.")}</small>
+        </span>
+        <strong className="db-plans__state" data-live="true">{zh ? "跟随客户端" : "Following desktop"}</strong>
+      </div> :
+      <p className="db-set-note" key={h.source}>
+        Cursor · {h.plan} · {h.cached_status} · {zh ? "客户端账号或套餐状态未确认，仅供参考" : "Unconfirmed desktop account or status. Preview only."}
+      </p>
+    )}
     {plans && <div hidden={!!edit}>
       <DetectedPlans rows={suggestions} busy={busy || !!refreshing} limit={128-plans.length} onSave={importPlans} />
     </div>}

@@ -998,6 +998,9 @@ const FREE_MEMBERSHIPS: &[&str] = &["free", "hobby"];
 
 /// 已知付费档位。未知档位不能只凭非空 membership 或 enabled=true 判成付费。
 const PAID_MEMBERSHIPS: &[&str] = &[
+    "plus",
+    "premium",
+    "super",
     "pro",
     "pro_plus",
     "pro-plus",

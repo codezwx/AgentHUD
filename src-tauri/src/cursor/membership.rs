@@ -1,4 +1,5 @@
-//! The desktop cache is not proof of an active subscription or an online login.
+//! Follow the desktop's own membership record without using its login credentials.
+//! A desktop reading never establishes an online session, a price or a billing date.
 use super::*;
 use crate::subscription_hints::SubscriptionHint;
 
@@ -35,12 +36,14 @@ pub(crate) fn cached_membership() -> Option<SubscriptionHint> {
 }
 
 fn cached_fields(db: &Connection) -> Option<SubscriptionHint> {
-    // Read the two non-secret fields in one snapshot. Never send local account identifiers to IPC.
-    let (tier, status): (String,String) = db.query_row(
-        "SELECT m.value, s.value FROM ItemTable m, ItemTable s
+    // Read one coherent snapshot. Only check that a login is present. Never
+    // return the membership owner to IPC, logs, or the subscription book.
+    let (tier, status, owner): (String, String, Option<String>) = db.query_row(
+        "SELECT m.value, s.value, (SELECT value FROM ItemTable WHERE key='cursorAuth/stripeMembershipAuthId')
+         FROM ItemTable m, ItemTable s
          WHERE m.key='cursorAuth/stripeMembershipType' AND s.key='cursorAuth/stripeSubscriptionStatus'
          AND EXISTS(SELECT 1 FROM ItemTable WHERE key='cursorAuth/cachedEmail' AND length(trim(value))>0)",
-        [], |row| Ok((row.get(0)?, row.get(1)?))
+        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     ).ok()?;
     let tier = tier.trim().trim_matches('"').to_ascii_lowercase();
     if membership_tier(Some(&tier)) == MembershipTier::Unknown {
@@ -54,6 +57,29 @@ fn cached_fields(db: &Connection) -> Option<SubscriptionHint> {
         .into_iter()
         .find(|s| s.eq_ignore_ascii_case(status))
         .unwrap_or("unknown");
+    let consistent = match membership_tier(Some(&tier)) {
+        MembershipTier::Paid => status == "active",
+        MembershipTier::Free => matches!(status, "unpaid" | "inactive" | "active"),
+        MembershipTier::Unknown => false,
+    };
+    if let Some(owner) = owner.as_deref().filter(|s| consistent && valid_owner(s)) {
+        let plan = match tier.as_str() {
+            "pro_plus" | "pro-plus" | "pro+" => "Pro+",
+            "hobby" | "free" => "Free",
+            _ => &tier,
+        };
+        // Separate this source from a manually configured dashboard account.
+        // observed is the time we read the desktop, not a server timestamp.
+        let mut hint = crate::subscription_hints::identified(
+            "cursor",
+            &["desktop", owner],
+            plan,
+            None,
+            chrono::Utc::now().timestamp_millis(),
+        )?;
+        hint.cached_status = Some(status);
+        return Some(hint);
+    }
     Some(SubscriptionHint {
         source: "cursor".into(),
         plan: tier,
@@ -67,6 +93,21 @@ fn cached_fields(db: &Connection) -> Option<SubscriptionHint> {
     })
 }
 
+fn valid_owner(owner: &str) -> bool {
+    let Some((issuer, user)) = owner.split_once('|') else {
+        return false;
+    };
+    let valid = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    };
+    (2..=24).contains(&issuer.len())
+        && valid(issuer)
+        && user
+            .strip_prefix("user_")
+            .is_some_and(|id| (4..=120).contains(&id.len()) && valid(id))
+}
+
 #[test]
 fn accepts_wrapped_logins_and_rejects_opaque_or_malformed_values() {
     for raw in ["a.b.c", r#""a.b.c""#, r#"{"accessToken":"Bearer a.b.c"}"#] {
@@ -78,7 +119,7 @@ fn accepts_wrapped_logins_and_rejects_opaque_or_malformed_values() {
 }
 
 #[test]
-fn cached_membership_is_never_linkable() {
+fn anonymous_cache_is_preview_only_and_desktop_follows_one_owner() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(
         "CREATE TABLE ItemTable (key TEXT PRIMARY KEY,value TEXT);
@@ -96,4 +137,59 @@ fn cached_membership_is_never_linkable() {
     assert_eq!(h.cached_status, Some("unpaid"));
     assert!(h.scope.is_none() && h.marker.is_none() && h.until.is_none());
     assert!(!serde_json::to_string(&h).unwrap().contains("example"));
+    db.execute(
+        "INSERT INTO ItemTable VALUES('cursorAuth/stripeMembershipAuthId','issuer|user_1234')",
+        [],
+    )
+    .unwrap();
+    let free = cached_fields(&db).unwrap();
+    assert_eq!(free.plan, "Free");
+    assert!(free.marker.is_some() && free.until.is_none());
+    assert!(!serde_json::to_string(&free).unwrap().contains("user_1234"));
+    db.execute(
+        "UPDATE ItemTable SET value='pro_plus' WHERE key='cursorAuth/stripeMembershipType'",
+        [],
+    )
+    .unwrap();
+    assert!(cached_fields(&db).unwrap().marker.is_none()); // unpaid
+    db.execute(
+        "UPDATE ItemTable SET value='active' WHERE key='cursorAuth/stripeSubscriptionStatus'",
+        [],
+    )
+    .unwrap();
+    let paid = cached_fields(&db).unwrap();
+    assert_eq!(paid.marker, free.marker);
+    assert_eq!(paid.plan, "Pro+");
+    assert!(paid.until.is_none());
+    db.execute("UPDATE ItemTable SET value='issuer|user_5678' WHERE key='cursorAuth/stripeMembershipAuthId'", []).unwrap();
+    assert_ne!(cached_fields(&db).unwrap().marker, paid.marker);
+    db.execute(
+        "UPDATE ItemTable SET value='invalid' WHERE key='cursorAuth/stripeMembershipAuthId'",
+        [],
+    )
+    .unwrap();
+    assert!(cached_fields(&db).unwrap().marker.is_none());
+    db.execute(
+        "DELETE FROM ItemTable WHERE key='cursorAuth/cachedEmail'",
+        [],
+    )
+    .unwrap();
+    assert!(cached_fields(&db).is_none());
+}
+
+#[test]
+#[ignore = "reads this machine's Cursor membership metadata"]
+fn installed_desktop_tier() {
+    let first = cached_membership().expect("no desktop membership");
+    let again = cached_membership().expect("desktop membership disappeared");
+    assert!(first.marker.is_some() && first.scope.is_some() && first.until.is_none());
+    assert_eq!(first.marker, again.marker);
+    let current = crate::subscription_hints::current(&["cursor".into()]);
+    assert!(current
+        .iter()
+        .any(|h| h.marker == first.marker && h.plan == first.plan));
+    println!(
+        "Desktop tier {} · stable owner · no billing date",
+        first.plan
+    );
 }

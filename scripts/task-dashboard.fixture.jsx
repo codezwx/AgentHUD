@@ -33,7 +33,7 @@ const base = { source: "codex", session_id:"main", task_key:"key", project:"/pro
 const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:"child", parent_session_id:"main",
   insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
   { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
-let saved = [], opened, tier = "Plus", marker = "first", multi = false;
+let saved = [], opened, tier = "Plus", marker = "first", multi = false, desktop = "";
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
@@ -47,6 +47,7 @@ mockIPC((cmd, args) => {
     case "subscription_login_status": return {codex:"local",cursor:"unverified",claude:"missing"};
     case "subscription_hints": return [
       ...(args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : []),
+      ...(desktop ? [{source:"cursor",plan:desktop,marker:"local-cursor",cached_status:desktop==="Free"?"unpaid":"active",until:null}] : []),
       ...(multi && args.claude && args.sources.includes("cursor") ? [
         {source:"claude",plan:"Max 5x",marker:"claude-acct",until:null},
         {source:"cursor",plan:"Pro",marker:"cursor-acct",until:new Date(2029,4,5,12).getTime()}
@@ -206,6 +207,14 @@ async function run() {
     button("确认删除").click(); await pause();
   }
   multi = false;
+  desktop = "Free";
+  button("立即同步").click(); await pause(); await pause();
+  check(find(".db-plans").innerText.includes("跟随客户端") && find(".db-plans").innerText.includes("无需续费") &&
+    !find(".db-plans").innerText.includes("连接 Cursor") && !find(".db-detected").innerText.includes("Cursor"),"no second login or paid entry for Free");
+  desktop = "Premium";
+  button("立即同步").click(); await pause(); await pause();
+  check(field("Cursor Premium 金额").value==="30.00" && !field("Cursor Premium 日期").value && !saved.length,"desktop upgrade preview without invented renewal");
+  desktop = "";
   button("立即同步").click(); await pause();
   button("添加订阅").click();
   await pause();

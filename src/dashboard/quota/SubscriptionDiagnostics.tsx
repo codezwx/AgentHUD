@@ -33,8 +33,9 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
     return items.map((r,index)=>{
       const h=matches.find(v=>!v.id || v.id===r?.id);
       const probe=probes[source];
-      const cached=!!h?.cached_status;
       const live=!!h?.marker;
+      const desktop=live && !!h?.cached_status;
+      const cached=!live && !!h?.cached_status;
       const fresh=!!r && freshReading(r,now);
       const balance=source==="deepseek" && !!r?.platformBalance;
       const monthly=r?.windows?.find(w=>w.key==="monthly")?.samples;
@@ -48,6 +49,7 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       const linked=live && plans.some(p=>p.tracking?.marker===h?.marker);
       const lastRefreshFailed=failures?.includes(title);
       const status=linked ? tr("已关联","Linked")
+        : desktop ? tr("跟随客户端","Following desktop")
         : live ? tr("账号已识别","Identified")
         : cached ? tr("仅本机缓存","Cached only")
         : balance ? tr("仅余额","Balance only")
@@ -58,7 +60,9 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
         : probe==="local" || probe==="configured" || h ? tr("待验证","Unverified")
         : rows.length ? tr("仅历史记录","History only") : tr("暂无数据","No data");
       let reason="";
-      if (probe==="unsupported") reason=tr("当前登录格式无法在线验证","Login format unsupported");
+      if (source==="cursor" && live && /^(free|hobby)$/i.test(tier)) reason=tr("免费套餐，无需续费","Free plan, no renewal");
+      else if (desktop) reason=tr("客户端仅提供套餐，未提供账期","Desktop tier only. No billing date.");
+      else if (probe==="unsupported") reason=tr("当前登录格式无法在线验证","Login format unsupported");
       else if (probe==="expired") reason=tr("请在客户端重新登录","Sign in again in the app");
       else if (cached) reason=tr("未验证在线登录，不参与同步","Online login unverified. Sync off.");
       else if (balance) reason=tr("仅返回账户余额","Only the account balance is available");
@@ -73,10 +77,10 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       else reason=tr("未获取到当前套餐","No current tier returned");
       if (failed) reason=tr("读取订阅信息失败，请重试","Unable to read plan data. Retry.");
       else if (lastRefreshFailed) reason+=tr(" · 上次刷新失败"," · Last refresh failed");
-      const at=cached ? 0 : Math.max(h?.observed ?? 0,r ? latestSample(r) : 0,r?.platformBalance?.sampledAt ?? 0);
+      const at=desktop ? h?.observed ?? 0 : cached ? 0 : Math.max(h?.observed ?? 0,r ? latestSample(r) : 0,r?.platformBalance?.sampledAt ?? 0);
       return {
         name:title+(items.length>1 ? " #"+(index+1) : ""), status, reason, at:timestamp(at),
-        tier: [tier,h?.cached_status].filter(Boolean).join(" · ") || "—", quote,
+        tier: [tier,cached && h?.cached_status].filter(Boolean).join(" · ") || "—", quote,
         ok:!failed && !lastRefreshFailed && live,
       };
     });
