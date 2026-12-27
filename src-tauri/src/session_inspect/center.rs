@@ -4,10 +4,61 @@ use super::{lineage, now_ms, open_source, task_key};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 
 type Target = (String, String, String);
 type Signals = HashMap<String, (&'static str, i64)>;
+type Signal = Option<(&'static str, i64)>;
+type Signature = (u64, SystemTime, Option<SystemTime>);
+const HISTORY: i64 = 72 * 3600_000;
+
+fn signature(path: &std::path::Path) -> Option<Signature> {
+    let info = path.metadata().ok()?;
+    Some((info.len(), info.modified().ok()?, info.created().ok()))
+}
+
+// Cache only the opaque task key, file signature and derived state. All path
+// checks run first. Never hold a shared lock over filesystem work.
+fn cached_signal(
+    key: &str,
+    path: &std::path::Path,
+    now: i64,
+    read: impl FnOnce() -> Signal,
+) -> Signal {
+    type Cache = HashMap<String, (Signature, i64, Signal)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let Some(before) = signature(path) else {
+        return read();
+    };
+    if let Some((stamp, at, value)) = cache.lock().ok().and_then(|map| map.get(key).copied()) {
+        let ttl = if value.is_some() { 75_000 } else { 30_000 };
+        if before == stamp && (0..ttl).contains(&now.saturating_sub(at)) {
+            return value.filter(|(_, time)| *time > now - HISTORY && *time <= now);
+        }
+    }
+    let result = read();
+    if signature(path) == Some(before) {
+        if let Ok(mut map) = cache.lock() {
+            if map.len() >= 64 && !map.contains_key(key) {
+                map.retain(|_, (_, at, _)| (0..75_000).contains(&now.saturating_sub(*at)));
+                if map.len() >= 64 {
+                    if let Some(oldest) = map
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.1)
+                        .map(|(k, _)| k.clone())
+                    {
+                        map.remove(&oldest);
+                    }
+                }
+            }
+            map.insert(key.to_owned(), (before, now, result));
+        }
+    }
+    result
+}
 
 fn inspect(
     conn: &rusqlite::Connection,
@@ -28,6 +79,10 @@ fn inspect(
     let Ok(paths) = lineage::indexed_paths(conn, source, &wanted) else {
         return;
     };
+    let roots: Vec<_> = roots
+        .iter()
+        .filter_map(|root| Some((root, root.canonicalize().ok()?)))
+        .collect();
     for (id, path) in paths {
         let Some(path) = path else { continue };
         let key = task_key(source, &path);
@@ -37,7 +92,7 @@ fn inspect(
         {
             continue;
         }
-        let valid = roots.iter().any(|root| {
+        let valid = roots.iter().any(|(root, real)| {
             let Some(relative) = lineage::checked_relative(root, &path) else {
                 return false;
             };
@@ -48,17 +103,14 @@ fn inspect(
                 "claude" => relative.components().count() == 2,
                 _ => false,
             };
-            valid_name
-                && root
-                    .canonicalize()
-                    .is_ok_and(|real| lineage::readable_log(&real, relative, &path))
+            valid_name && lineage::readable_log(real, relative, &path)
         });
         if !valid {
             continue;
         }
-        if let Some(signal) =
-            crate::island::notify::latest_task_status(source, path, now - 72 * 3600_000, now)
-        {
+        if let Some(signal) = cached_signal(&key, &path, now, || {
+            crate::island::notify::latest_task_status(source, path.clone(), now - HISTORY, now)
+        }) {
             out.insert(key, signal);
         }
     }
@@ -97,6 +149,35 @@ mod tests {
     use super::super::fixture::Fixture;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unchanged_tail_costs_no_second_scan_but_changes_and_time_invalidate() {
+        let f = Fixture::new();
+        let path = f.dir.join("cache.jsonl");
+        let key = task_key("claude", &path);
+        std::fs::write(&path, "first").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let check = |now| {
+            cached_signal(&key, &path, now, || {
+                calls.set(calls.get() + 1);
+                Some(("done", 10_000))
+            })
+        };
+        check(20_000);
+        for t in [35_000, 50_000, 65_000, 80_000] {
+            assert_eq!(check(t), Some(("done", 10_000)));
+        }
+        assert_eq!(calls.get(), 1);
+        check(95_000);
+        std::fs::write(&path, "changed length").unwrap();
+        check(96_000);
+        std::fs::write(&path, "x").unwrap();
+        check(97_000);
+        check(94_000);
+        assert_eq!(calls.get(), 5);
+        check(HISTORY);
+        assert_eq!(check(HISTORY + 10_000), None);
+    }
 
     #[test]
     fn explicit_questions_resolve_and_stale_keys_never_select_another_path() {
