@@ -41,6 +41,7 @@ import { CopilotQuotaCard } from "./quota/CopilotQuotaCard";
 import { CodexQuotaCard } from "./quota/CodexQuotaCard";
 import { InstrumentCard } from "./quota/InstrumentCard";
 import { ResetRail } from "./quota/ResetRail";
+import { SubscriptionBook } from "./quota/SubscriptionBook";
 import { useQuotaData, QUOTA_COCKPIT_DAYS } from "./quota/useQuotaData";
 import {
   quotaScope,
@@ -224,6 +225,7 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
         </div>
       </header>
 
+      <SubscriptionBook now={nowMs} />
       {agentVisibility.copilot && <CopilotQuotaCard />}
 
       {state.codexAnalysisStatus !== "hidden" && (

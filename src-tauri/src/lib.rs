@@ -68,6 +68,7 @@ mod quota_history;
 mod quota_samples;
 // 额度重置提醒：额度窗口临近重置时弹系统通知（只读内存登记表，不发网络请求）
 mod quota_reminder;
+mod subscriptions;
 mod remote_time;
 mod request_logs;
 mod session_hud;
@@ -4351,6 +4352,8 @@ pub fn run() {
             session_inspect::trends::get_project_trends,
             session_inspect::trends::get_project_budgets,
             session_inspect::center::get_task_signals,
+            subscriptions::local_subscriptions,
+            subscriptions::edit_subscription,
             session_inspect::trends::alerts::sync_budget_alerts,
             session_inspect::trends::alerts::get_budget_spikes,
             session_inspect::trends::get_budget_backtest,

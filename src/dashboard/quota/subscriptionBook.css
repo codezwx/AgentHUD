@@ -1,0 +1,10 @@
+.db-plans { border: 1px solid var(--db-border); padding: 12px 16px; border-radius: 12px; color: var(--db-text); font-size: 13px; }
+.db-plans summary { font-weight: 600; cursor: pointer; }
+.db-plans summary strong { color: var(--db-accent); }
+.db-plans[open] > * + * { margin-top: 10px; }
+.db-plans__row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; overflow-wrap: anywhere; padding-block: 8px; border-top: 1px solid var(--db-row-border); }
+.db-plans__row div { display: flex; gap: 12px; margin-inline-start: auto; }
+.db-plans .db-ranking__filters { align-items: end; gap: 12px; border: 0; padding: 0; min-width: 0; }
+.db-plans label { color: var(--db-text-dim); font-size: 12px; max-width: 100%; }
+.db-plans .db-search, .db-plans select { display: block; width: 145px; max-width: 100%; margin-top: 4px; color: var(--db-text); }
+.db-plans .db-search[aria-invalid=true] { border-color: #d85858; }

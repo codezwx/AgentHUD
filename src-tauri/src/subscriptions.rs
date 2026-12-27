@@ -1,0 +1,211 @@
+//! Manually recorded local plans. Renewal dates never advance on their own.
+use chrono::{Local, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Plan {
+    id: String,
+    label: String,
+    source: String,
+    currency: String,
+    cents: u64,
+    annual: bool,
+    renewal: NaiveDate,
+    remind: bool,
+}
+
+impl Plan {
+    fn valid(&self) -> bool {
+        !self.label.trim().is_empty()
+            && self.label.chars().count() <= 48
+            && !self.label.contains(char::is_control)
+            && (self.source.is_empty()
+                || crate::request_logs::SOURCES.contains(&self.source.as_str()))
+            && matches!(self.currency.as_str(), "usd" | "cny")
+            && self.cents <= 99_999_999_999
+            && (2000..=2200).contains(&chrono::Datelike::year(&self.renewal))
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Book {
+    plans: Vec<Plan>,
+    sent: std::collections::HashMap<String, NaiveDate>,
+    english: bool,
+}
+
+impl Book {
+    fn upsert(&mut self, mut plan: Plan) -> Result<(), String> {
+        plan.label = plan.label.trim().to_owned();
+        if !plan.valid() {
+            return Err("invalid plan".into());
+        }
+        if plan.id.is_empty() {
+            if self.plans.len() >= 128 {
+                return Err("plan limit".into());
+            }
+            plan.id = uuid::Uuid::new_v4().to_string();
+            self.plans.push(plan);
+        } else {
+            let previous = self
+                .plans
+                .iter_mut()
+                .find(|p| p.id == plan.id)
+                .ok_or("unknown plan")?;
+            *previous = plan;
+        }
+        Ok(())
+    }
+
+    fn due(&mut self, today: NaiveDate) -> Vec<NaiveDate> {
+        let mut dates = Vec::new();
+        for plan in &self.plans {
+            if plan.remind
+                && (0..=3).contains(&(plan.renewal - today).num_days())
+                && self.sent.get(&plan.id) != Some(&plan.renewal)
+            {
+                self.sent.insert(plan.id.clone(), plan.renewal);
+                dates.push(plan.renewal);
+            }
+        }
+        dates.sort_unstable();
+        dates
+    }
+
+    fn read() -> Result<Self, String> {
+        let file = crate::pricing::config_dir()?.join("subscriptions.json");
+        let book: Self = match std::fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.to_string()),
+        };
+        if book.plans.iter().any(|p| !p.valid() || p.id.is_empty()) {
+            return Err("invalid subscription file".into());
+        }
+        Ok(book)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let dir = crate::pricing::config_dir()?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        crate::provider_credentials::atomic_write(
+            &dir.join("subscriptions.json"),
+            &serde_json::to_string(self).map_err(|e| e.to_string())?,
+        )
+    }
+}
+
+fn access<T>(f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String> {
+    static STORE: OnceLock<Mutex<Option<Book>>> = OnceLock::new();
+    let mut state = STORE
+        .get_or_init(Default::default)
+        .lock()
+        .map_err(|_| "subscriptions busy")?;
+    if state.is_none() {
+        *state = Some(Book::read()?);
+    }
+    f(state.as_mut().unwrap())
+}
+
+#[tauri::command]
+pub fn local_subscriptions() -> Result<Vec<Plan>, String> {
+    access(|book| Ok(book.plans.clone()))
+}
+
+#[tauri::command]
+pub fn edit_subscription(
+    plan: Option<Plan>,
+    remove: Option<String>,
+    english: bool,
+) -> Result<Vec<Plan>, String> {
+    access(|book| {
+        let mut next = book.clone();
+        match (plan, remove) {
+            (Some(value), None) => next.upsert(value)?,
+            (None, Some(id)) => {
+                next.plans.retain(|p| p.id != id);
+                next.sent.remove(&id);
+            }
+            _ => return Err("invalid edit".into()),
+        }
+        next.english = english;
+        next.save()?;
+        *book = next;
+        Ok(book.plans.clone())
+    })
+}
+
+pub fn tick() {
+    let result = access(|book| {
+        let today = Local::now().date_naive();
+        if !book.plans.iter().any(|p| p.remind) {
+            return Ok(None);
+        }
+        let previous = book.sent.clone();
+        let dates = book.due(today);
+        if dates.is_empty() {
+            return Ok(None);
+        }
+        if let Err(e) = book.save() {
+            book.sent = previous;
+            return Err(e);
+        }
+        Ok(Some((book.english, dates.len(), dates[0])))
+    });
+    if let Ok(Some((english, count, date))) = result {
+        // Lock screen notifications omit user labels, accounts and amounts.
+        let body = if english {
+            format!("Upcoming renewals · {count} · Earliest {date}. See Quota for details.")
+        } else {
+            format!("{count} 项订阅即将续费，最近日期 {date}。请在额度页核对。")
+        };
+        crate::notify("AgentHUD".into(), body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn plan() -> Plan {
+        Plan {
+            id: String::new(),
+            label: " Example ".into(),
+            source: "codex".into(),
+            currency: "usd".into(),
+            cents: 2000,
+            annual: false,
+            renewal: "2028-02-29".parse().unwrap(),
+            remind: true,
+        }
+    }
+    #[test]
+    fn calendar_and_dedup_survive_restart_and_edits() {
+        let mut book = Book::default();
+        book.upsert(plan()).unwrap();
+        assert_eq!(book.plans[0].label, "Example");
+        assert!(book.due("2028-02-25".parse().unwrap()).is_empty());
+        assert_eq!(book.due("2028-02-26".parse().unwrap()).len(), 1);
+        let mut book: Book = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        let mut p = book.plans[0].clone();
+        p.cents = 0;
+        book.upsert(p.clone()).unwrap();
+        assert!(book.due(p.renewal).is_empty());
+        p.renewal = "2028-03-01".parse().unwrap();
+        book.upsert(p.clone()).unwrap();
+        assert_eq!(book.due(p.renewal), vec![p.renewal]);
+    }
+    #[test]
+    fn validates_before_mutation_and_skips_disabled_or_past() {
+        let mut book = Book::default();
+        let mut p = plan();
+        p.remind = false;
+        book.upsert(p.clone()).unwrap();
+        assert!(book.due(p.renewal).is_empty());
+        book.upsert(plan()).unwrap();
+        assert!(book.due("2028-03-01".parse().unwrap()).is_empty());
+        p.source = "bad".into();
+        assert!(book.upsert(p).is_err());
+        assert_eq!(book.plans.len(), 2);
+    }
+}
