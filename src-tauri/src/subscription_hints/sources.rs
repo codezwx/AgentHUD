@@ -76,6 +76,7 @@ pub fn scoped(
         source: source.to_owned(),
         plan: plan.into(),
         row: None,
+        previous_until: None,
         until: until.filter(|t| *t > now && *t < 7_289_654_400_000),
         marker: Some(marker(&scope)),
         scope: Some(scope),
@@ -131,6 +132,7 @@ fn claude_from(data: &str, profile: &Value, observed: i64) -> Option<Subscriptio
         marker: None,
         scope: None,
         row: None,
+        previous_until: None,
         observed,
     })
 }

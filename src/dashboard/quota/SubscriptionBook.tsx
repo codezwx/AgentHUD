@@ -8,7 +8,7 @@ import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
 import { DetectedPlans } from "./DetectedPlans";
 import { sourceLabelOf } from "./model";
-import { detectPlans, listPrice, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
+import { detectPlans, listPrice, localDate, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
 export { parseCents } from "./planDetection";
 import "./subscriptionBook.css";
 
@@ -241,6 +241,8 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
             : current ? (current.until ? (zh ? "自动同步" : "Auto-sync") : (zh ? "仅同步套餐" : "Tier only"))
             : (zh ? "等待原账号或新数据" : "Waiting for linked account")}
         </span> : p.source && <span>{sourceLabel(p.source)}</span>}
+        {current?.previous_until && current.previous_until>now && !current.until &&
+          <span className="db-plans__state">{zh ? "上次识别到期日 · 待核对 " : "Last known expiry · verify "}{localDate(current.previous_until)}</span>}
         {p.review_price ? <button type="button" className="db-linkbtn" data-due="soon"
           disabled={busy || !!edit} onClick={()=>start(p)}>{zh ? "价格待核对" : "Review price"}</button> :
           <span>{formatCost(p.cents / 100, p.currency)} · {p.annual ? t.annual : t.monthly}</span>}

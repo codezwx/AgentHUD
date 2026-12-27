@@ -5,7 +5,7 @@ import type { Plan } from "./SubscriptionBook";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
   Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName">>;
-export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; marker?:string; row?:number; id?:string };
+export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; marker?:string; row?:number; id?:string };
 
 export function matchesSource(p:Plan, provider:Reading["source"]) {
   const source = provider==="minimax" ? "minimaxcode" : provider==="opencodego" ? "opencode" : provider;
@@ -18,7 +18,7 @@ export function trackingOf(h?:LocalHint) {
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
   key:string; account?:string; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
-  monthly:number[]; yearly?:number;
+  monthly:number[]; yearly?:number; previousExpiry?:string;
 };
 
 // USD list prices only. A quoted amount must be confirmed before writing to the book.
@@ -49,7 +49,7 @@ export function listPrice(source:Reading["source"], raw:string): Pick<Detected,"
   return { monthly:[] };
 }
 
-function localDate(ms:number) {
+export function localDate(ms:number) {
   const d = new Date(ms);
   return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
 }
@@ -100,6 +100,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     result.push({
       key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
       tracking:trackingOf(h),
+      previousExpiry:!date.renewal && h?.previous_until && h.previous_until>now ? localDate(h.previous_until) : undefined,
       origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),
     });
   }

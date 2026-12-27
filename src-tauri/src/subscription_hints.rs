@@ -12,6 +12,9 @@ pub struct SubscriptionHint {
     pub row: Option<usize>,
     pub plan: String,
     pub until: Option<i64>,
+    // Display only. Never consumed by the book's expiry() or reminder scheduler.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
     #[serde(skip)]
@@ -35,6 +38,7 @@ fn codex(account: &str, plan: String, until: Option<i64>, observed: i64) -> Subs
         row: None,
         plan,
         until,
+        previous_until: None,
         observed,
         marker: Some(marker(&scope)),
         scope: Some(scope),
@@ -51,9 +55,22 @@ pub fn codex_hint(
         return None;
     }
     let mut best = tokens
-        .into_iter()
+        .iter()
         .flatten()
-        .max_by_key(|h| (h.observed, h.until.is_some()));
+        .max_by_key(|h| (h.observed, h.until.is_some()))
+        .cloned();
+    // Access tokens can be newer than the ID token but omit the subscription field.
+    if let Some(h) = &mut best {
+        if h.until.is_none() {
+            h.until = tokens
+                .iter()
+                .flatten()
+                .find(|t| {
+                    t.scope == h.scope && t.plan.eq_ignore_ascii_case(&h.plan) && t.until.is_some()
+                })
+                .and_then(|t| t.until);
+        }
+    }
     if let Some((plan, observed)) = live {
         if let Some(plan) = plan_label(&plan) {
             if best.as_ref().is_none_or(|h| observed >= h.observed) {
@@ -66,6 +83,30 @@ pub fn codex_hint(
         }
     }
     best
+}
+
+pub(crate) fn codex_local(
+    account: &str,
+    id: Option<&str>,
+    access: &str,
+    now: i64,
+    live: Option<(String, i64)>,
+) -> Option<SubscriptionHint> {
+    let parse = |token: &str| codex_claims(token, account, now);
+    let mut hint = codex_hint(account, [id.and_then(parse), parse(access)], live)?;
+    // A recently expired ID token cannot establish a login, tier or synced date.
+    // Only show its explicit subscription field alongside an independent current match.
+    if hint.until.is_none() {
+        hint.previous_until = id
+            .and_then(|t| claims_at(t, account, now, now.saturating_sub(7 * 86_400_000)))
+            .filter(|old| {
+                old.observed > 0
+                    && old.observed <= hint.observed
+                    && old.plan.eq_ignore_ascii_case(&hint.plan)
+            })
+            .and_then(|old| old.until);
+    }
+    Some(hint)
 }
 
 // Explicit local diagnostic. Print field availability only, never identifiers or credentials.
@@ -94,13 +135,17 @@ fn plan_label(s: &str) -> Option<String> {
 // The local claims are hints, never used to authenticate or modify a subscription.
 // A sign-in expiry is unrelated to a subscription expiry.
 pub(crate) fn codex_claims(token: &str, account: &str, now: i64) -> Option<SubscriptionHint> {
+    claims_at(token, account, now, now)
+}
+
+fn claims_at(token: &str, account: &str, now: i64, min_exp: i64) -> Option<SubscriptionHint> {
     let mut parts = token.split('.');
     let payload = parts.nth(1)?;
     if payload.len() > 65_536 || parts.next()?.is_empty() || parts.next().is_some() {
         return None;
     }
     let body: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
-    if body.get("exp")?.as_i64()? <= now / 1000 {
+    if body.get("exp")?.as_i64()? <= min_exp / 1000 {
         return None;
     }
     let auth = body.get("https://api.openai.com/auth")?;
@@ -148,6 +193,9 @@ pub fn subscription_hints(
 fn newer_claims_win_and_live_tier_cannot_inherit_another_expiry() {
     let stale = codex("demo", "plus".into(), Some(25), 1);
     let recent = codex("demo", "pro".into(), Some(35), 3);
+    let newer = codex("demo", "pro".into(), None, 4);
+    let pair = [Some(recent.clone()), Some(newer)];
+    assert_eq!(codex_hint("demo", pair, None).unwrap().until, Some(35));
     let both = [Some(stale), Some(recent)];
     let h = codex_hint("demo", both.clone(), Some(("plus".into(), 2))).unwrap();
     assert_eq!((h.plan.as_str(), h.until), ("pro", Some(35)));
@@ -156,6 +204,31 @@ fn newer_claims_win_and_live_tier_cannot_inherit_another_expiry() {
     let h = codex_hint("demo", both, Some(("plus".into(), 4))).unwrap();
     assert_eq!(h.until, None);
     assert!(codex_hint("demo", [None, None], Some(("unknown".into(), 4))).is_none());
+}
+
+#[test]
+fn historical_expiry_requires_a_current_matching_tier_and_is_display_only() {
+    let now = 1_700_000_000_000;
+    let data = serde_json::json!({"exp": 1_699_999_900, "iat":1_699_999_000, "https://api.openai.com/auth": {
+        "chatgpt_account_id":"demo","chatgpt_plan_type":"prolite",
+        "chatgpt_subscription_active_until":"2028-01-01T00:00:00Z"
+    }});
+    let token = format!(
+        "header.{}.signature",
+        URL_SAFE_NO_PAD.encode(data.to_string())
+    );
+    let preview = |account, plan: &str, at| {
+        codex_local(account, Some(&token), "", at, Some((plan.into(), at))).unwrap()
+    };
+    let h = preview("demo", "prolite", now);
+    assert_eq!(h.previous_until, Some(1_830_297_600_000));
+    assert!(h.until.is_none());
+    assert!(codex_local("demo", Some(&token), "", now, None).is_none());
+    assert!(preview("other", "prolite", now).previous_until.is_none());
+    assert!(preview("demo", "plus", now).previous_until.is_none());
+    assert!(preview("demo", "prolite", now + 7 * 86_400_000)
+        .previous_until
+        .is_none());
 }
 
 #[test]

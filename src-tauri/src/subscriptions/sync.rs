@@ -222,6 +222,7 @@ mod tests {
         SubscriptionHint {
             source: "codex".into(),
             row: None,
+            previous_until: None,
             plan: plan.into(),
             until: Some(when.timestamp_millis()),
             marker: Some(marker(account)),
