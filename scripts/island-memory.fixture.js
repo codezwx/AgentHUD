@@ -23,6 +23,12 @@ let list = [
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="), c=>c.charCodeAt(0));
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const assert = (condition, msg) => { if (!condition) throw Error(msg) };
+// Chromium advances virtual timers independently of native JPEG decode.
+// Observe the actual release, including which URL survived the swap.
+async function settle(check, message) {
+  for (let i = 0; i < 60 && !check(); i++) await pause(50);
+  assert(check(), message);
+}
 const report = (value) => {document.querySelector("#report").textContent=JSON.stringify(value)};
 const stats = () => ({heap:performance.memory?.usedJSHeapSize,nodes:document.querySelectorAll("*").length,urls:images.size});
 mockWindows("island");
@@ -129,9 +135,9 @@ async function run() {
   assert(!find(".clip-item") && !images.size, "delete / release thumbnail");
   if (navigator.userAgent.includes("Windows")) {
     await emit("zbar://island-config",{...config, excludeFromCapture:true, theme:"auto"});
-    await pause(650);
-    assert(images.size === 1 && backdropRevisions.has(1), "first glass frame");
-    await pause(650);
+    await settle(() => images.size === 1 && backdropRevisions.has(1) && calls.island_backdrop >= 7,
+      "first glass frame and stable revisions");
+    const [previous] = images;
     const steady = calls.island_backdrop;
     await pause(1100);
     assert(calls.island_backdrop - steady <= 3, "unchanged glass should slow down");
@@ -143,16 +149,15 @@ async function run() {
     assert(calls.island_backdrop === hidden, "hidden glass should suspend captures");
     delete document.hidden;
     document.dispatchEvent(new Event("visibilitychange"));
-    await pause(650);
-    assert(images.size === 1 && backdropRevisions.has(2), "glass frame replacement");
+    await settle(() => images.size === 1 && !images.has(previous) && backdropRevisions.has(2),
+      "glass frame replacement must release the previous URL");
+    const [replacement] = images;
     backdrop = 3;
-    await pause(650);
-    assert(!images.size, "neighbor should release glass image");
+    await settle(() => !images.has(replacement) && !images.size, "neighbor should release glass image");
     backdrop = 4;
-    await pause(650);
+    await settle(() => images.size === 1 && backdropRevisions.has(4), "restore aligned image");
     await emit("zbar://island-config",config);
-    await pause(200);
-    assert(!images.size && backdropRevisions.has(4), "glass shutdown");
+    await settle(() => !images.size, "glass shutdown");
   }
   report({ok:true,ticks:TEST_TICKS,cold,before,samples,after,covers:calls.island_media_cover,frames:backdropRevisions.size});
 }
