@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { withDesktopModule } from "./desktop-ssr-loader.mjs";
 
-await withDesktopModule("/src/dashboard/quota/SubscriptionBook.tsx", ({ parseCents, renewalDays, planTotals }) => {
+await withDesktopModule("/src/dashboard/quota/SubscriptionBook.tsx", ({ parseCents, renewalDays, planTotals, renewalSummary }) => {
+  const dates = ["2025-12-31","2026-01-01","2026-01-04","2026-01-30","2026-01-31"];
+  const renewals = dates.map((renewal,i)=>({renewal, currency:i===2?"usd":"cny", cents:199, annual:i===3}));
+  assert.deepEqual(renewalSummary(renewals, new Date(2026,0,1).getTime()),
+    {overdue:1,due:2,upcoming:[["cny",398],["usd",199]]});
   assert.equal(parseCents("1.01"), 101);
   assert.equal(parseCents("0.1"), 10);
   assert.equal(parseCents("19.99"), 1999);

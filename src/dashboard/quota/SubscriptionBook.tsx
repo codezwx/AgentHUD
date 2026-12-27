@@ -30,6 +30,18 @@ export function renewalDays(renewal: string, now: number) {
   return (Date.parse(renewal + "T00:00:00Z") - Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000;
 }
 
+export function renewalSummary(plans: Plan[], now: number) {
+  const upcoming = new Map<Currency, number>();
+  let overdue = 0, due = 0;
+  for (const p of plans) {
+    const days = renewalDays(p.renewal, now);
+    if (days < 0) { overdue++; continue; }
+    if (days <= 3) due++;
+    if (days < 30) upcoming.set(p.currency, (upcoming.get(p.currency) ?? 0) + p.cents);
+  }
+  return { overdue, due, upcoming: [...upcoming] };
+}
+
 export function planTotals(plans: Plan[]) {
   const totals = new Map<Currency, number>();
   for (const plan of plans) totals.set(plan.currency,
@@ -78,11 +90,16 @@ export function SubscriptionBook({ now }: { now: number }) {
   };
   const cents = parseCents(amount);
   const sorted = [...plans ?? []].sort((a, b) => a.renewal.localeCompare(b.renewal));
-  const due = sorted.filter(p => renewalDays(p.renewal, now) <= 3);
+  const summary = renewalSummary(sorted, now);
   return <details className="db-plans">
     <summary>{t.title} · {sorted.length}
-      {due.length > 0 && <strong> · {renewalDays(due[0].renewal, now) < 0 ? t.overdue : t.due} · {due[0].renewal}</strong>}
+      {summary.overdue > 0 && <strong data-due="past">{locale === "zh" ? "待核对" : "Past due"} · {summary.overdue}</strong>}
+      {summary.due > 0 && <strong data-due="soon">{t.due} · {summary.due}</strong>}
     </summary>
+    {summary.upcoming.length > 0 && <p className="num">
+      {locale === "zh" ? "未来 30 天（含今天，每项仅计下次续费）" : "Next renewal per plan in 30 days including today"}
+      {summary.upcoming.map(([currency, cents]) => <b key={currency}> · {formatCost(cents / 100, currency)}</b>)}
+    </p>}
     <p className="db-set-note">{t.help}</p>
     {error && <p role="alert">{t.error} {!plans && <button type="button" className="db-btn" onClick={() => setReload(r => r+1)}>{t.retry}</button>}</p>}
     {planTotals(sorted).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
@@ -92,7 +109,8 @@ export function SubscriptionBook({ now }: { now: number }) {
         <b>{p.label}</b>
         {p.source && <span>{sourceLabel(p.source)}</span>}
         <span>{formatCost(p.cents / 100, p.currency)} · {p.annual ? t.annual : t.monthly}</span>
-        <span>{p.renewal} {days < 0 ? t.overdue : days <= 3 ? t.due : ""} {p.remind && " · " + t.reminder}</span>
+        <span data-due={days < 0 ? "past" : days <= 3 ? "soon" : undefined}>{p.renewal} {days < 0 ? t.overdue :
+          days === 0 ? (locale === "zh" ? "今天续费" : "Due today") : days <= 3 ? t.due : ""} {p.remind && " · " + t.reminder}</span>
         {!edit && <div>
           <button type="button" className="db-linkbtn" disabled={busy} onClick={() => remove === p.id ? setRemove("") : start(p)}>
             {remove === p.id ? t.cancel : t.edit}</button>
