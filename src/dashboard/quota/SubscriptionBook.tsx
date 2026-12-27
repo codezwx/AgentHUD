@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n";
 import type { Currency, RequestLogSource } from "../../types";
 import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
+import { sourceLabelOf, type CockpitSeries } from "./model";
 import "./subscriptionBook.css";
 
 const labels = {
@@ -73,7 +74,25 @@ export function parseCents(text: string) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 }
 
-export function SubscriptionBook({ now }: { now: number }) {
+type Reading = Pick<CockpitSeries, "source" | "plan">;
+export function suggestedPlans(series: Reading[], plans: Plan[]) {
+  const known = new Set(plans.map(p => p.label.trim().toLowerCase()));
+  const options: Pick<Plan, "source" | "label">[] = [];
+  for (const reading of series) {
+    const name = reading.plan?.trim().replace(/\s+/g," ");
+    if (!name || /^(unknown|n\/a|none|未知|—|-)$/i.test(name)) continue;
+    const brand = sourceLabelOf(reading.source);
+    const label = (name.toLowerCase().startsWith(brand.toLowerCase()) ? name : brand + " " + name).slice(0,48);
+    if (known.has(label.toLowerCase())) continue;
+    known.add(label.toLowerCase());
+    const source = LOG_SOURCES.find(id => id === reading.source || (reading.source === "minimax" && id === "minimaxcode") ||
+      (reading.source === "opencodego" && id === "opencode")) ?? "";
+    options.push({ label, source });
+  }
+  return options;
+}
+
+export function SubscriptionBook({ now, series = [] }: { now: number; series?: Reading[] }) {
   const { locale } = useI18n();
   const t = labels[locale];
   const [plans, setPlans] = useState<Plan[]>();
@@ -91,9 +110,9 @@ export function SubscriptionBook({ now }: { now: number }) {
     }, () => { if (live) setError(true); });
     return () => { live = false; };
   }, [reload]);
-  const start = (p?: Plan) => {
+  const start = (p?: Plan, suggestion?: Pick<Plan,"source"|"label">) => {
     setEdit(p ?? { id: "", label: "", currency: locale === "zh" ? "cny" : "usd", annual: false,
-      cents: 0, source: "", renewal: "", remind: false });
+      cents: 0, source: "", renewal: "", remind: false, ...suggestion });
     setPending(undefined);
     setAmount(p ? (p.cents / 100).toFixed(2) : "");
     setRemove("");
@@ -114,10 +133,12 @@ export function SubscriptionBook({ now }: { now: number }) {
   const sorted = [...plans ?? []].sort((a, b) => Number(activePlan(b))-Number(activePlan(a)) || a.renewal.localeCompare(b.renewal));
   const active = sorted.filter(activePlan);
   const summary = renewalSummary(active, now);
+  const suggestions = plans && plans.length < 128 ? suggestedPlans(series, plans) : [];
   const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before };
   return <details className="db-plans">
     <summary>{t.title} · {sorted.length}
       {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
+      {suggestions.length > 0 && <span> · {locale === "zh" ? "可添加套餐" : "Detected plans"} {suggestions.length}</span>}
       {summary.overdue > 0 && <strong data-due="past">{locale === "zh" ? "待核对" : "Past due"} · {summary.overdue}</strong>}
       {summary.due > 0 && <strong data-due="soon">{t.due} · {summary.due}</strong>}
     </summary>
@@ -126,6 +147,11 @@ export function SubscriptionBook({ now }: { now: number }) {
       {summary.upcoming.map(([currency, cents]) => <b key={currency}> · {formatCost(cents / 100, currency)}</b>)}
     </p>}
     <p className="db-set-note">{t.help}</p>
+    {!edit && suggestions.length > 0 && <div className="db-plans__suggest">
+      <span>{locale === "zh" ? "从本机额度记录添加" : "From local quota history"}</span>
+      {suggestions.map(p => <button key={p.label} type="button" disabled={busy} className="db-btn"
+        onClick={() => start(undefined,p)}>+ {p.label}</button>)}
+    </div>}
     {error && <p role="alert">{t.error} {!plans && <button type="button" className="db-btn" onClick={() => setReload(r => r+1)}>{t.retry}</button>}</p>}
     {planTotals(active).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
     {sorted.map(p => {
@@ -163,6 +189,9 @@ export function SubscriptionBook({ now }: { now: number }) {
       e.preventDefault();
       if (!busy && cents != null && edit.label.trim()) void save({ ...edit, cents },null);
     }}>
+      <p className="db-set-note">{!edit.source ?
+        (locale === "zh" ? "关联本机用量来源后才能对照 API 参考价。" : "Link a local source to compare API estimates.") :
+        (locale === "zh" ? "对照将汇总此来源下所有本机账号。请核对实付金额、币种、周期和续费日。" : "All local accounts for this source are combined. Check price, currency, cycle and renewal.")}</p>
       <fieldset disabled={busy} className="db-ranking__filters">
         <label>{t.label}<input className="db-search" required maxLength={48} value={edit.label}
           onChange={e => setEdit({ ...edit, label: e.target.value })} /></label>

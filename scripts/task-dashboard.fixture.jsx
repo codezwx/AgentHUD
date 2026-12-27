@@ -52,7 +52,7 @@ async function run() {
   const root = createRoot(find("#root"));
   const view = { current: null };
   const render = show => root.render(<I18nProvider>
-    <SubscriptionBook now={Date.now()} />
+    <SubscriptionBook now={Date.now()} series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
     <RemoteTaskBoard />
     <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
   </I18nProvider>);
@@ -100,6 +100,15 @@ async function run() {
   check(button("详细视图") && find('[aria-label="全部效率线索"]').value === "growth" && find(".db-main").scrollTop === 55 &&
     document.querySelectorAll(".db-center__member").length === 2, "restore task selection and scroll");
   find(".db-plans summary").click();
+  button("+ Codex Plus").click(); await pause();
+  check(find(".db-plans form input").value==="Codex Plus" &&
+    find(".db-plans option[value=codex]").parentElement.value === "codex" &&
+    !find(".db-plans form input[inputmode=decimal]").value && !find(".db-plans input[type=date]").value &&
+    !saved.length, "detected draft only");
+  button("取消").click(); await pause();
+  button("+ Cursor Pro").click(); await pause();
+  check(!find(".db-plans option[value=codex]").parentElement.value, "unsupported usage stays unlinked");
+  button("取消").click(); await pause();
   button("添加订阅").click();
   await pause();
   const inputs = find(".db-plans form").querySelectorAll("input");
