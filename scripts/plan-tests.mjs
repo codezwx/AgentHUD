@@ -55,7 +55,7 @@ await withDesktopModule("/src/dashboard/quota/QuotaPace.tsx", ({ quotaPace }) =>
   assert.equal(quotaPace(slow, now).reachesReset, false);
   assert.equal(quotaPace(slow, now).runOut, null);
 });
-await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans, receiptFields, validDay }) => {
+await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans, suggestedLinks, receiptFields, validDay }) => {
   const now = new Date(2027,1,1).getTime();
   const next = new Date(2027,2,5,12).getTime();
   const read = (source, plan, key, resetAt=next) => ({source, plan, windows:[{key,samples:[{ts:now,resetAt}]}]});
@@ -82,6 +82,14 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.equal(old.previousExpiry,"2027-03-05");
   assert.equal(old.renewal,"");
   const current = [{...hint[0], marker:"local"}];
+  const existing = {source:"codex",label:"Codex prolite",id:"one"};
+  const lite = {...current[0],plan:"prolite"};
+  assert.equal(suggestedLinks([existing],[lite])[0].plan.id,"one");
+  for (const changed of [{status:"paused"},{label:"Custom"},{tracking:{marker:"local"}},{source:"claude"}]) {
+    assert.deepEqual(suggestedLinks([{...existing,...changed}],[lite]),[]);
+  }
+  assert.deepEqual(suggestedLinks([existing],[lite,{...lite,marker:"other"}]),[]);
+  assert.deepEqual(suggestedLinks([existing],[{...lite,marker:undefined}]),[]);
   const saved = [{label:"Personal",source:"codex",tracking:{marker:"local",tier:"Plus",provider:"codex"}}];
   assert.deepEqual(detectPlans([],[],current,now)[0].tracking,{marker:"local",tier:"Pro",provider:"codex"});
   assert.deepEqual(detectPlans([series[0]],saved,current,now),[]);

@@ -12,6 +12,20 @@ export function matchesSource(p:Plan, provider:Reading["source"]) {
   return p.source ? p.source===source : p.label.toLowerCase().startsWith(sourceLabelOf(provider).toLowerCase()+" ");
 }
 
+// A source alone is not a match. Keep ambiguous accounts and custom names manual.
+export function suggestedLinks(plans:Plan[], hints:LocalHint[]) {
+  const norm = (s:string)=>s.trim().replace(/\s+/g," ").toLowerCase();
+  return hints.flatMap(h=>{
+    if (!h.marker || h.cached_status || hints.filter(other=>other.source===h.source).length!==1 ||
+      plans.some(p=>p.tracking?.marker===h.marker)) return [];
+    const brand = sourceLabelOf(h.source);
+    const target = norm(h.plan).startsWith(norm(brand)+" ") ? norm(h.plan) : norm(brand+" "+h.plan);
+    const exact = plans.filter(p=>!p.tracking && (!p.status || p.status==="active") &&
+      matchesSource(p,h.source) && norm(p.label)===target);
+    return exact.length===1 ? [{plan:exact[0],hint:h}] : [];
+  });
+}
+
 export function trackingOf(h?:LocalHint) {
   return h?.marker ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
 }

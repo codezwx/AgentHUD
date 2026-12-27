@@ -47,10 +47,9 @@ fn default_tier(provider: &str, label: &str) -> Option<String> {
         .split(" · ")
         .next()?;
     match rest.to_ascii_lowercase().as_str() {
-        "plus" | "pro" | "free" | "go" | "team" | "business" | "enterprise" | "pro_100"
-        | "pro_200" | "pro_500" | "max" | "max 5x" | "max 20x" | "pro+" | "ultra" => {
-            Some(rest.to_owned())
-        }
+        "plus" | "pro" | "prolite" | "promax" | "free" | "go" | "team" | "business"
+        | "enterprise" | "pro_100" | "pro_200" | "pro_500" | "max" | "max 5x" | "max 20x"
+        | "pro+" | "ultra" => Some(rest.to_owned()),
         _ => None,
     }
 }
@@ -362,6 +361,21 @@ mod tests {
         assert_eq!(b.plans[0].label, "Work");
         assert!(b.plans[0].review_price && b.plans[0].cents == 100);
         assert_eq!(b.public_plans()[0].tracking.as_ref().unwrap().tier, "Plus");
+    }
+
+    #[test]
+    fn codex_pro_variants_detect_changes_when_linking_saved_plans() {
+        for tier in ["prolite", "promax"] {
+            let mut p = plan();
+            p.label = format!("Codex {tier}");
+            let mut b = Book::default();
+            b.upsert(p).unwrap();
+            let id = b.plans[0].id.clone();
+            let live = hint("local", "pro", 3, 30);
+            b.bind(&id, &request(&live), &[live], false).unwrap();
+            assert!(b.plans[0].review_price);
+            assert_eq!(b.plans[0].label, "Codex Pro");
+        }
     }
 
     #[test]

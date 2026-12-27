@@ -8,7 +8,7 @@ import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
 import { DetectedPlans } from "./DetectedPlans";
 import { sourceLabelOf } from "./model";
-import { detectPlans, listPrice, localDate, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
+import { detectPlans, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
 export { parseCents } from "./planDetection";
 import "./subscriptionBook.css";
 
@@ -188,6 +188,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
   const cents = parseCents(amount);
   const sorted = [...plans ?? []].sort((a, b) => Number(activePlan(b))-Number(activePlan(a)) || a.renewal.localeCompare(b.renewal));
   const active = sorted.filter(activePlan);
+  const links = suggestedLinks(sorted,liveHints);
   const priced = active.filter(p=>!p.review_price);
   const summary = renewalSummary(active, now);
   const suggestions = plans && plans.length < 128 ? detectPlans(series, plans,
@@ -196,6 +197,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
   return <details className="db-plans db-analysis-fold" onToggle={e=>{ if (e.target===e.currentTarget) setExpanded(e.currentTarget.open); }}>
     <summary>{t.title} · {sorted.length}
       {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
+      {links.length>0 && <span> · {zh ? "可关联" : "Ready to link"} {links.length}</span>}
       {suggestions.length > 0 && <span> · {locale === "zh" ? "可添加套餐" : "Detected plans"} {suggestions.length}</span>}
       {summary.overdue > 0 && <strong data-due="past">{locale === "zh" ? "待核对" : "Past due"} · {summary.overdue}</strong>}
       {summary.due > 0 && <strong data-due="soon">{t.due} · {summary.due}</strong>}
@@ -214,6 +216,19 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
         onClick={()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);}}>
         {refreshing ? (zh ? "同步中…" : "Syncing…") : (zh ? "立即同步" : "Sync now")}</button>
     </div>}
+    {!edit && links.map(({plan:p,hint:h})=><div key={p.id} className="db-plans__sync db-plans__link">
+      <span>{zh ? "已有订阅可关联" : "Link an existing plan"} · {p.label}
+        <small>{zh ? "保留实付金额" : "Keep paid amount"} · {h.until && h.until>now
+          ? (zh ? "同步套餐和到期日 " : "Sync tier and expiry ")+localDate(h.until)
+          : (zh ? "仅同步套餐，保留续费日 " : "Tier only. Keep renewal ")+p.renewal}</small>
+        {h.previous_until && h.previous_until>now && !h.until && <small>
+          {zh ? "上次识别到期日 " : "Last known expiry "}{localDate(h.previous_until)}
+          {zh ? "，仅供核对" : " · verify"}
+        </small>}
+      </span>
+      <button type="button" className="db-btn" disabled={busy || refreshing}
+        onClick={()=>void toggleSync(p,h)}>{(zh ? "关联当前 " : "Link current ")+sourceLabelOf(h.source)+" · "+h.plan}</button>
+    </div>)}
     {liveHints.filter(h=>h.cached_status).map(h=><p className="db-set-note" key={h.source}>
       Cursor · {h.plan} · {h.cached_status} · {zh ? "仅本机缓存，尚未验证在线登录，不参与同步" : "Local cache only. Online login unverified. Sync off."}
     </p>)}
@@ -261,7 +276,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
           {remove !== p.id && (p.tracking ?
             <button type="button" className="db-linkbtn" disabled={busy || refreshing}
               onClick={()=>void toggleSync(p)}>{zh ? "停止同步" : "Stop sync"}</button>
-            : activePlan(p) && choices.length>0 && (matches.length===1 ?
+            : activePlan(p) && !links.some(l=>l.plan.id===p.id) && choices.length>0 && (matches.length===1 ?
               <button type="button" className="db-linkbtn" disabled={busy || refreshing}
                 onClick={()=>void toggleSync(p,matches[0])}>{(zh ? "关联当前 " : "Link current ")+linkLabel(matches[0])}</button>
               : <AnalysisSelect name={p.label+(zh ? " 关联账号" : " Link account")} value="" disabled={busy || refreshing}
@@ -297,7 +312,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
           onClick={()=>{
             if (original) { setEdit({...edit,currency:original.currency}); setAmount((original.cents/100).toFixed(2)); }
           }}>{zh ? "沿用原金额" : "Previous amount"} {formatCost(edit.cents/100,original?.currency ?? edit.currency)}</button>
-        {edit.tracking && !edit.annual && listPrice(edit.tracking.provider,edit.tracking.tier).monthly.map(n=>
+        {edit.tracking && !edit.annual && listPrice(edit.tracking.provider,liveHints.find(h=>h.marker===edit.tracking?.marker)?.plan ?? edit.tracking.tier).monthly.map(n=>
           <button key={n} type="button" disabled={busy} className="db-linkbtn"
             onClick={()=>{setEdit({...edit,currency:"usd"});setAmount(n.toFixed(2));}}>{zh ? "参考价" : "List price"} ${n}</button>)}
       </div>}

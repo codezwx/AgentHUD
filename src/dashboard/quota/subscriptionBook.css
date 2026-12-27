@@ -11,6 +11,8 @@
   display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; padding:10px 14px;
   border-radius:10px; background:var(--db-hover); font-size:13px;
 }
+.db-plans__link { border:1px solid var(--db-row-border); border-inline-start:3px solid var(--db-accent); }
+.db-plans__link .db-btn { color:var(--db-accent); }
 .db-plans__sync span { margin-inline-end:auto; font-weight:600; }
 .db-plans__sync small { display:block; color:var(--db-text-dim); font-size:12px; font-weight:400; }
 .db-plans__sync span small { margin-top:4px; }

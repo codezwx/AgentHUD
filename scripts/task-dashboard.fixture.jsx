@@ -172,7 +172,8 @@ async function run() {
   check(find(".db-plan-fields input[inputmode=decimal]").value==="100.00","upgrade price shortcut");
   find(".db-plan-actions .db-linkbtn").click(); await pause();
   button("停止同步").click(); await pause();
-  check(!saved[0].tracking,"unlink");
+  check(!saved[0].tracking && find(".db-plans__link").innerText.includes("已有订阅可关联"),"offer explicit relink");
+  check(saved.length===2 && !find(".db-detected"),"no duplicate subscription before linking");
   button("关联当前 Codex · Pro").click(); await pause();
   check(saved[0].tracking?.marker==="first","link existing plan");
   for (let i=0; i<2; i++) {
