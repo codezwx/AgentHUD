@@ -1,8 +1,13 @@
 //! Cindy Pi JSONL. Only persist usage metadata, never messages or tool results.
-use crate::{projects, session_usage::SessionSource};
+use crate::{
+    log_import::{DirectoryCache, Discovery},
+    projects,
+    session_usage::SessionSource,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     fs,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -55,7 +60,10 @@ pub(crate) fn import_incremental() -> Result<(), String> {
     let mut conn = Connection::open(dest).map_err(|e| e.to_string())?;
     conn.busy_timeout(Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
-    import(&mut conn, &roots)?;
+    static CACHE: DirectoryCache = Mutex::new(None);
+    let mut scan = Discovery::take(&CACHE);
+    import(&mut conn, &roots, &mut scan)?;
+    scan.save(&CACHE);
     *last = Some(Instant::now());
     Ok(())
 }
@@ -97,18 +105,38 @@ struct Usage {
     cache_write: i64,
 }
 
-fn import(conn: &mut Connection, roots: &[PathBuf]) -> Result<(), String> {
+fn progress(conn: &Connection) -> rusqlite::Result<HashMap<String, (u64, i64)>> {
+    let mut stmt = conn.prepare("SELECT file,offset,modified FROM files")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?;
+    rows.collect()
+}
+
+fn import(conn: &mut Connection, roots: &[PathBuf], scan: &mut Discovery) -> Result<usize, String> {
     conn.execute_batch(SCHEMA).map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    for root in roots {
-        crate::log_import::collect(root, 4, "", &mut files);
-    }
-    for file in files {
-        if let Err(err) = import_file(conn, &file) {
-            return Err(err.to_string());
+    // Pi files are independent even when names coincide across profiles.
+    // Deduplication is by event key in usage_total, never by filename.
+    scan.refresh_roots(roots, 4, "", false, |p| p.to_string_lossy().into_owned());
+    let known = progress(conn).map_err(|e| e.to_string())?;
+    let mut count = 0;
+    for (file, _) in scan.jobs(|path| {
+        if let Some(&(offset, modified)) = known.get(path.to_string_lossy().as_ref()) {
+            // Directory timestamps cannot detect appends to a cold session.
+            // Also revisit incomplete tails and same-length replacements.
+            let meta = path.symlink_metadata().ok()?;
+            let stamp = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+            if meta.len() == offset && stamp.map(|t| t.as_nanos() as i64) == Some(modified) {
+                return None;
+            }
         }
+        Some((path, None))
+    }) {
+        import_file(conn, file).map_err(|e| e.to_string())?;
+        count += 1;
     }
-    Ok(())
+    Ok(count)
 }
 
 fn import_file(conn: &mut Connection, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -239,14 +267,15 @@ mod tests {
         let other = data.replace("one", "two");
         fs::write(&b, &other[..other.len() - 6]).unwrap();
         let mut db = Connection::open_in_memory().unwrap();
-        import(&mut db, &roots).unwrap();
+        let mut scan = Discovery::default();
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 3);
         let totals = |db: &Connection| {
             db.query_row("SELECT count(*),sum(input_tokens),sum(computed_total_tokens) FROM model_usage WHERE project_key IS NOT NULL",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))).unwrap()
         };
         assert_eq!(totals(&db), (1, 65, 67));
         fs::write(&b, other).unwrap();
-        import(&mut db, &roots).unwrap();
-        import(&mut db, &roots).unwrap();
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 1);
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 0);
         assert_eq!(totals(&db), (2, 130, 134));
         crate::session_usage::stats_at(&db, 0, i64::MAX).unwrap();
         projects::project_snapshot_at(&db, projects::ProjectLayout::Inline, 0, i64::MAX).unwrap();
@@ -257,7 +286,58 @@ mod tests {
         let window = crate::opencode::query_window_sessions_at(&db, 0, 10).unwrap();
         assert_eq!(window.sessions.len(), 2);
         fs::write(&b, header).unwrap();
-        import(&mut db, &roots).unwrap();
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 1);
         assert_eq!(totals(&db), (1, 65, 67));
+    }
+
+    #[test]
+    fn cached_discovery_visits_only_changed_sessions_across_profiles() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().join("Cindy"), dir.path().join("CindyGlobal")];
+        let mut db = Connection::open_in_memory().unwrap();
+        let mut scan = Discovery::default();
+        let row = r#"{"type":"message","timestamp":"2026-01-01T00:00:00Z","id":"a","message":{"role":"assistant","model":"m","usage":{"input":1}}}"#;
+        for (i, root) in roots.iter().enumerate() {
+            fs::create_dir_all(root.join("nested")).unwrap();
+            for n in 0..500 {
+                let header = format!(r#"{{"type":"session","id":"{i}-{n}"}}"#);
+                fs::write(
+                    root.join(format!("nested/{n}.jsonl")),
+                    format!("{header}\n{row}\n"),
+                )
+                .unwrap();
+            }
+        }
+        let total = |db: &Connection| {
+            db.query_row("SELECT SUM(input_tokens) FROM model_usage", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 1000);
+        assert_eq!(total(&db), 1000);
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 0);
+        let cold = roots[0].join("nested/2.jsonl");
+        let mut f = fs::OpenOptions::new().append(true).open(&cold).unwrap();
+        writeln!(f, "{}", row.replace("\"a\"", "\"b\"")).unwrap();
+        drop(f);
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 1);
+        assert_eq!(total(&db), 1001);
+        let other = roots[1].join("nested/3.jsonl");
+        let body = fs::read_to_string(&other).unwrap();
+        fs::write(&other, body.replace("input\":1", "input\":8")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 1);
+        assert_eq!(total(&db), 1008);
+        let nested = roots[1].join("nested");
+        fs::write(nested.join("new.jsonl"), body.replace("1-3\"", "new\"")).unwrap();
+        assert_eq!(import(&mut db, &roots, &mut scan).unwrap(), 1);
+        assert_eq!(total(&db), 1009);
     }
 }
