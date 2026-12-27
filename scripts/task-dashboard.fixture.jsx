@@ -122,6 +122,12 @@ async function run() {
   button("对照已结束月份").click();
   await pause();
   check(find(".db-plans").innerText.includes("2.00×"), "plan comparison");
+  for (const n of [3,6,12]) {
+    await setInput(find('[aria-label="趋势范围"]'), String(n));
+    check(!find(".db-compare__row"), "clear stale months");
+    button("对照已结束月份").click(); await pause();
+    check(document.querySelectorAll(".db-compare__track").length === n, "trend range " + n);
+  }
   button("编辑").click();
   await pause();
   find(".db-plans input[type=checkbox]").click();
