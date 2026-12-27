@@ -13,6 +13,7 @@ export interface SpeedHudConfig {
   hideFullscreen: boolean;
   liveSync?: boolean;
   liveTasks?: boolean;
+  liveTaskAlerts?: "zh" | "en" | null;
   speedScope?: "local" | "all" | "selected";
   speedDevices?: string[];
   mode: SpeedHudMode;

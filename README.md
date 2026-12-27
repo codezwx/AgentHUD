@@ -24,6 +24,10 @@ Enable the transparent, always-on-top overlay in **Settings → Desktop speed ov
 
 Choose local, all or selected devices for speed statistics. Enable live sharing on each participating device to share model names, speed, active sessions, concurrency, time to first token, output cost and request information used for deduplication. Conversation content is not uploaded and live data is not saved to history. Today's usage follows the existing sync settings. `≈` marks estimated speed. See [speed and usage accounting](doc/token-speed-accounting.md) (Chinese) for measurement details.
 
+To see remote tasks, upgrade and restart the [self-hosted server](server/README.en.md), then enable **Share task status** under live speed on each participating computer. **Sessions → Task Center** and **Office → Room** show recent waiting, error, finished and interrupted counts from up to 32 Codex and Claude sessions per device over five minutes. The added fields contain counts only. Device selection controls what you see. Sharing continues with the overlay closed.
+
+**Remote task notifications** are optional. The first reading sets a baseline. If waiting or error counts rise, AgentHUD sends a local notification at most once per minute. An unchanged count can hide a task replacement. Turn on notifications only on the computer where you want to receive them.
+
 The character library downloads packs on demand and supports checking and updating installed official packs while protecting custom and locally edited packs. Installed characters work offline.
 
 ![Speed overlay demo cycling through Gauge, Character, Office and Race](doc/img/speed-hud-demo.gif)

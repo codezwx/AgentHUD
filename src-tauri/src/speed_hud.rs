@@ -110,6 +110,7 @@ pub struct SpeedHudConfig {
     /// Explicit opt-in. Publishing also works without a visible HUD.
     pub live_sync: bool,
     pub live_tasks: bool,
+    pub live_task_alerts: Option<String>,
     pub speed_scope: String,
     pub speed_devices: Vec<String>,
     /// `dashboard`（速度仪表盘）| `character`（角色模式）。
@@ -139,6 +140,7 @@ impl Default for SpeedHudConfig {
             hide_fullscreen: true,
             live_sync: false,
             live_tasks: false,
+            live_task_alerts: None,
             speed_scope: "all".into(),
             speed_devices: Vec::new(),
             wallpaper: false,
@@ -159,6 +161,9 @@ impl SpeedHudConfig {
     /// 归一非法/越界值：模式白名单、pin 仅接受 `[a-z0-9-]`、目录去重去空、坐标必须有限。
     pub fn clamped(mut self) -> Self {
         self.live_tasks &= self.live_sync;
+        if !self.live_tasks || !matches!(self.live_task_alerts.as_deref(), Some("zh" | "en")) {
+            self.live_task_alerts = None;
+        }
         if !matches!(self.mode.as_str(), "character" | "office" | "crew" | "race" | "monitor" | "city") {
             self.mode = "dashboard".to_string();
         }

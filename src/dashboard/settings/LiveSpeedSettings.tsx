@@ -68,7 +68,7 @@ export function LiveSpeedSettings({config, disabled, update}:{
         <p className="db-set-row__desc">{t("speedHud.liveHint")}</p>
       </div>
       <ToggleSwitch checked={enabled} disabled={disabled} title={t("speedHud.live")}
-        onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false})}/>
+        onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false,liveTaskAlerts:null})}/>
     </section>
     {enabled && <section className="db-set-row">
       <div className="db-set-row__text">
@@ -78,7 +78,15 @@ export function LiveSpeedSettings({config, disabled, update}:{
         {config.liveTasks && !counts.length && <p className="db-set-row__desc">{t("speedHud.liveTasksNone")}</p>}
       </div>
       <ToggleSwitch checked={!!config.liveTasks} disabled={disabled} title={t("speedHud.liveTasks")}
-        onChange={liveTasks=>void update({liveTasks})}/>
+        onChange={liveTasks=>void update(liveTasks ? {liveTasks} : {liveTasks,liveTaskAlerts:null})}/>
+    </section>}
+    {enabled && config.liveTasks && <section className="db-set-row">
+      <div className="db-set-row__text">
+        <h2 className="db-set-row__title">{t("speedHud.liveTaskAlerts")}</h2>
+        <p className="db-set-row__desc">{t("speedHud.liveTaskAlertsHint")}</p>
+      </div>
+      <ToggleSwitch checked={!!config.liveTaskAlerts} disabled={disabled} title={t("speedHud.liveTaskAlerts")}
+        onChange={on=>void update({liveTaskAlerts:on ? locale : null})}/>
     </section>}
     {enabled && <section className="db-set-row db-set-row--block">
       <div className="db-set-row__text">

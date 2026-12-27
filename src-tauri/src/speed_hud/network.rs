@@ -1,5 +1,6 @@
 //! In-memory live speed exchange. Only local_snapshot() may feed the wire.
 mod task_counts;
+mod task_alerts;
 use task_counts::Counts;
 use super::{SpeedHudConfig, SpeedHudModel, SpeedHudPerformance, SpeedHudSnapshot};
 use serde::{Deserialize, Serialize};
@@ -759,6 +760,7 @@ fn worker() {
     let mut last_idle = false;
     let mut probe = task_counts::Probe::default();
     let mut previous_counts = None;
+    let mut alerts = task_alerts::Alerts::default();
     loop {
         let start = Instant::now();
         let cfg = super::load_speed_hud_config();
@@ -766,6 +768,7 @@ fn worker() {
         if owner != previous {
             probe = task_counts::Probe::default();
             previous_counts = None;
+            alerts = task_alerts::Alerts::default();
             socket = None;
             *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Some(old) = previous
@@ -788,6 +791,7 @@ fn worker() {
             }
             continue;
         };
+        alerts.check(&cfg, &owner, start);
         if socket.is_none() && start < next_http && !last_idle {
             std::thread::park_timeout(Duration::from_millis(500));
             continue;
