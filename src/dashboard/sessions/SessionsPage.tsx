@@ -1,5 +1,6 @@
 /** 实时会话、任务时间线与上下文趋势使用相同的窗口统计口径。 */
 import { SessionPager, PICK_SIZE } from "./SessionPager";
+import { Metric } from "./SessionMetric";
 import { estimatedCost, projectName, reminderWindow, targetName } from "./taskTimeline";
 import { lazy, memo, Suspense, useCallback, useDeferredValue, useMemo, useState } from "react";
 import type { TFn } from "../../i18n";
@@ -74,28 +75,6 @@ function sessionHint(session: LiveSession) {
   return [session.title, session.project, session.session_id].filter(Boolean).join("\n");
 }
 
-/** 指标卡（复用总览页 db-metric 形态，本页只用最简版本） */
-function Metric({
-  label,
-  value,
-  sub,
-  title,
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-  title?: string;
-}) {
-  return (
-    <div className="db-card db-metric" title={title}>
-      <div className="db-metric__label">{label}</div>
-      <div className="db-metric__value num">
-        <span>{value}</span>
-      </div>
-      {sub && <div className="db-metric__sub">{sub}</div>}
-    </div>
-  );
-}
 
 /** 状态点：运行中带呼吸圈，空闲为灰点 */
 function StateDot({ state }: { state: LiveSession["state"] }) {
@@ -802,7 +781,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         </div>
       )}
 
-      {!daily && <div className="db-metrics db-sessions__metrics">
+      {!daily && tab !== "center" && <div className="db-metrics db-sessions__metrics">
         <Metric
           label={t("dashboard.sessions.metricRunning")}
           value={String(running)}
@@ -859,7 +838,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         />
       ) : tab === "center" ? (
         <Suspense fallback={<Skeleton className="h-24 w-full" />}>
-          <TaskCenter sessions={sessions} currency={currency} now={now} open={session => {
+          <TaskCenter sessions={sessions} currency={currency} now={now} windowHours={windowHours} open={session => {
             if (session.task_key && (session.source === "codex" || session.source === "claude")) {
               setLanding({ source: session.source, task_key: session.task_key, time: session.last_at });
               setTab("tasks");

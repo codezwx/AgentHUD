@@ -7,6 +7,7 @@ import { sourceLabel } from "../logs/model";
 import { Card } from "../primitives";
 import { estimatedCost, groupTasks, projectName, stamp, targetName, type TaskGroup } from "./taskTimeline";
 import { SessionPager } from "./SessionPager";
+import { Metric } from "./SessionMetric";
 import { clueKinds, taskClues } from "./taskEfficiency";
 import "./taskCenter.css";
 
@@ -48,7 +49,7 @@ export function matchesTask(group: TaskGroup, query: string) {
 }
 
 const size = 12;
-type Props = { sessions: LiveSession[]; currency: Currency; now: number; open: (s: LiveSession) => void };
+type Props = { sessions: LiveSession[]; currency: Currency; now: number; windowHours?: number; open: (s: LiveSession) => void };
 const states = ["waiting", "error", "interrupted", "done"] as const;
 type Signal = typeof states[number];
 type Signals = Record<string, [Signal, number]>;
@@ -83,7 +84,7 @@ function MemberList({ group, open }: { group: TaskGroup; open: Props["open"] }) 
   </div>;
 }
 
-export function TaskCenter({ sessions, currency, open, now }: Props) {
+export function TaskCenter({ sessions, currency, open, now, windowHours }: Props) {
   const { t, locale } = useI18n();
   const text = copy[locale];
   const [page,setPage] = useState(0);
@@ -112,13 +113,38 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
   const labeled = useMemo(() => centerSignals(items, signals, now), [items, signals, now]);
   const sources = useMemo(() => [...new Set(items.map(x => x.group.root.source))].sort(), [items]);
   const projects = useMemo(() => [...new Set(items.map(x => x.group.root.project).filter((v): v is string => !!v))].sort(), [items]);
-  const visible = labeled.filter(({ group, status, clues }) =>
-    (!clue || clues.some(c => c.kind === clue)) &&
-    (!project || group.root.project === project) && (!source || group.root.source === source) &&
-    (!state || state === status) && matchesTask(group, query));
+  // Apply each facet to all the other facets, never just the current page.
+  const scoped = labeled.filter(({ group }) =>
+    (!project || group.root.project === project) && (!source || group.root.source === source) && matchesTask(group, query));
+  const byClue = scoped.filter(v => !clue || v.clues.some(c => c.kind === clue));
+  const byState = scoped.filter(v => !state || v.status === state);
+  const visible = byClue.filter(v => !state || v.status === state);
+  const totals = { tokens: 0, requests: 0, sessions: 0, cost: 0, missing: 0, active: 0 };
+  for (const { group, missing, status } of visible) {
+    totals.tokens += group.tokens;
+    totals.requests += group.requests;
+    totals.sessions += group.members.length;
+    totals.cost += group[currency];
+    totals.missing += missing;
+    if (status === "active") totals.active++;
+  }
+  const filtered = !!(source || project || state || clue || query.trim());
   const pages = Math.max(1, Math.ceil(visible.length / size));
   const current = Math.min(page, pages - 1);
-  return <Card title={t("dashboard.sessions.tabCenter")} sub={text.scope}>
+  return <>
+    <div className="db-metrics db-sessions__metrics db-center__metrics">
+      <Metric label={t("dashboard.sessions.metricRunning")} value={String(totals.active)}
+        sub={visible.length + " " + text.tasks} />
+      <Metric label={t("dashboard.sessions.metricTokens")} value={formatTokensLocale(totals.tokens, locale)}
+        title={totals.tokens.toLocaleString()} sub={windowHours ? t("dashboard.sessions.windowOption", { hours: windowHours }) : undefined} />
+      <Metric label={t("dashboard.sessions.metricRequests")} value={String(totals.requests)}
+        sub={t("dashboard.sessions.metricSessions") + " " + totals.sessions} />
+      <Metric label={t("dashboard.sessions.metricCost")} value={estimatedCost(totals.cost, currency, totals.missing)}
+        title={totals.missing ? t("dashboard.sessions.cost.partial", { n: totals.missing }) : undefined}
+        sub={totals.missing ? t("dashboard.sessions.cost.missing", { n: totals.missing }) :
+          filtered ? (locale === "zh" ? "筛选结果" : "Filtered tasks") : text.projects} />
+    </div>
+    <Card title={t("dashboard.sessions.tabCenter")} sub={text.scope}>
     <p className="db-set-note">{text.signals}</p>
     <details className="db-set-note"><summary>{text.clues}</summary>{text.criteria}</details>
     <div className="db-ranking__filters db-center__filters" onChange={() => setPage(0)}>
@@ -132,17 +158,20 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
       </select>
       <select aria-label={t("dashboard.sessions.stateAll")} value={state} onChange={e => setState(e.target.value)}>
         <option value="">{t("dashboard.sessions.stateAll")}</option>
-        {states.map(s => <option key={s} value={s}>{text[s]} · {labeled.filter(v => v.status === s).length}</option>)}
-        <option value="active">{t("dashboard.sessions.metricRunning")}</option>
-        <option value="idle">{t("dashboard.sessions.stateIdle")}</option>
+        {[...states, "active", "idle"].map(s => <option key={s} value={s}>
+          {s === "active" ? t("dashboard.sessions.metricRunning") : s === "idle" ? t("dashboard.sessions.stateIdle") : text[s as Signal]} · {byClue.filter(v => v.status === s).length}
+        </option>)}
       </select>
       <select aria-label={text.clues} value={clue} onChange={e => setClue(e.target.value)}>
         <option value="">{text.clues}</option>
-        {clueKinds.map(k => <option key={k} value={k}>{text[k]} · {labeled.filter(v => v.clues.some(c => c.kind === k)).length}</option>)}
+        {clueKinds.map(k => <option key={k} value={k}>{text[k]} · {byState.filter(v => v.clues.some(c => c.kind === k)).length}</option>)}
       </select>
       <input className="db-search" type="search" aria-label={t("dashboard.sessions.search")}
         placeholder={t("dashboard.sessions.search")} value={query} onChange={e => setQuery(e.target.value)} />
       <span>{visible.length} {text.tasks}</span>
+      {filtered && <button type="button" className="db-linkbtn" onClick={() => {
+        setSource(""); setProject(""); setState(""); setClue(""); setQuery(""); setPage(0);
+      }}>{locale === "zh" ? "清除筛选" : "Clear filters"}</button>}
     </div>
     {!visible.length && <p>{text.empty}</p>}
     {visible.slice(current*size, (current+1)*size).map(({ group, status, minutes, missing, clues }) => {
@@ -179,5 +208,5 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
       </article>;
     })}
     <SessionPager page={current} pages={pages} onChange={setPage} />
-  </Card>;
+  </Card></>;
 }

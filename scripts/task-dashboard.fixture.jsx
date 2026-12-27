@@ -22,7 +22,7 @@ const base = { source: "codex", session_id:"main", task_key:"key", project:"/pro
   state:"idle", cost_usd:1, cost_cny:7, unpriced_requests:0 };
 const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:"child", parent_session_id:"main",
   insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
-  { ...base, source:"pi", title:"Other", session_id:"pi", task_key:undefined }];
+  { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
 let saved = [], opened;
 mockWindows("main-window");
 mockIPC((cmd, args) => {
@@ -54,6 +54,19 @@ async function run() {
   button("只看等待和出错").click();
   await pause();
   check(!find("#root").innerText.includes("Desktop A") && find("#root").innerText.includes("Desktop B"), "remote attention filter");
+  const metrics = () => [...document.querySelectorAll(".db-center__metrics .db-metric__value")].map(n => n.innerText.trim());
+  check(metrics()[2] === "6", "all requests");
+  const project = find('[aria-label="全部项目"]');
+  await setInput(project, "/other");
+  check(metrics()[2] === "2" && metrics()[3].includes("1.00") && find('[aria-label="全部效率线索"]').innerText.includes("上下文增长 · 0"), "project facets");
+  await setInput(project, "");
+  await setInput(find('[aria-label="全部效率线索"]'), "growth");
+  check(metrics()[2] === "4" && metrics()[3].includes("2.00"), "filtered requests and group cost");
+  await setInput(find(".db-center__filters input"), "no-match");
+  check(metrics()[2] === "0", "empty KPIs");
+  button("清除筛选").click();
+  await pause();
+  check(metrics()[2] === "6", "clear filters");
   await setInput(find('[aria-label="全部效率线索"]'), "growth");
   check(document.querySelectorAll(".db-center__name").length === 1, "efficiency filter");
   find(".db-center__clues button").click();
