@@ -124,7 +124,7 @@ export function Scene({
           </div>
         )}
       </header>
-      {divided ? <SplitOffice rooms={rooms} snapshot={s} vendors={vendors} zh={zh} reduced={reduced}
+      {divided ? <SplitOffice rooms={rooms} snapshot={s} vendors={vendors} zh={zh} reduced={reduced} packs={packs} favorite={favorite}
         select={id => { setSplit(false); switchDevice(id); }} /> : mode === "office" && (
         <Office
           key={previewing ? "sample-" + sample : "live-" + (room?.id ?? "")}

@@ -83,7 +83,13 @@ await withDesktopModule("/src/speed/SplitOffice.tsx", ({splitPage,SplitOffice}) 
   const html=renderToStaticMarkup(createElement(SplitOffice,{rooms,zh:true,select(){},snapshot:null,vendors:[]}));
   assert.match(html,/退出分屏/);
   assert.equal(html.match(/class="split-room"/g).length,4);
-  assert.match(html,/pose-work/);
+  assert.doesNotMatch(html,/chibi/);
+  const view = reduced => renderToStaticMarkup(createElement(SplitOffice,{
+    rooms:rooms.slice(0,2),zh:true,select(){},snapshot:null,vendors:[],favorite:{packId:"gpt"},reduced,
+  }));
+  assert.match(view(false),/data-team="gpt"/);
+  assert.match(view(true),/gpt-seated.webp/);
+  assert.doesNotMatch(view(true),/<canvas|chibi/);
   assert.equal(html.match(/class="task-signal"/g).length,3);
   assert.match(html,/等待 1/);
   assert.doesNotMatch(html,/Room5/);

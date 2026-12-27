@@ -1,10 +1,14 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { TaskSignal } from "./TaskSignal";
-import { Chibi } from "./OfficeCharacter";
-import { roster, appearance, isWorking } from "./roster";
+import { Portrait } from "./OfficeActor";
+import { SeatedPortrait } from "./SeatedPortrait";
+import { characterId } from "./officeModel";
+import { typingAsset } from "./rig/typingPose";
+import type { RigPlayer } from "./rig/RigPlayer";
+import { roster, appearance, isWorking, dressSolo, officePack, type Member } from "./roster";
 import { roomActive, remoteTasks, taskText } from "./network";
 import { formatTpsCompact } from "./format";
-import type { SpeedDevice, SpeedHudSnapshot } from "./types";
+import type { SpeedCharacterPack, SpeedDevice, SpeedHudSnapshot } from "./types";
 import type { VendorDef } from "./vendors";
 import "./splitOffice.css";
 
@@ -16,7 +20,33 @@ export function splitPage(rooms: SpeedDevice[], page: number) {
   return { current, pages, visible: ordered.slice(current*4, current*4+4) };
 }
 
-export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced }: {
+function SplitDesk({ member, seat, pack, reduced, zh }: {
+  member: Member; seat: number; pack?: SpeedCharacterPack; reduced?: boolean; zh: boolean;
+}) {
+  const team = characterId(pack?.id ?? appearance(member)?.packId);
+  const working = isWorking(member);
+  const [ready, setReady] = useState(false);
+  const stage = useRef<HTMLDivElement>(null);
+  const player = useRef<RigPlayer>(null);
+  const [, setPose] = useState<string | null>(null);
+  const animated = working && !reduced;
+  return <span className="split-desk">
+    <span className="split-actor">
+      {team && pack?.origin !== "extra" ? <>
+        {/* The first cel of the same atlas is also the still image for idle and reduced motion. */}
+        {(!ready || !animated) && <span className="split-still" style={{ backgroundImage:`url("${typingAsset(team)}")` }} />}
+        {animated && <SeatedPortrait team={team} seat={seat} stage={stage} active visible={ready}
+          ready={setReady} working tps={member.tps} closeUp={false} />}
+      </> : pack ? <Portrait id={pack.id} pack={pack} ready={setPose} player={player} direction={1}
+        reduced={!!reduced} tps={member.tps} action={working ? "work" : "pause"} zh={zh} /> :
+        <span className="split-unknown">{member.name.slice(0,1)}</span>}
+    </span>
+    <b>{member.vendor?.en || member.name}</b>
+  </span>;
+}
+
+export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced, packs = [], favorite }: {
+  packs?: SpeedCharacterPack[]; favorite?: VendorDef;
   rooms: SpeedDevice[]; snapshot: SpeedHudSnapshot | null; vendors: VendorDef[];
   zh: boolean; select: (id:string) => void; reduced: boolean;
 }) {
@@ -29,7 +59,7 @@ export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced }: {
     </div>
     <div className="split-office" data-size={visible.length} data-reduced={reduced}>
       {visible.map(d => {
-        const rows = roster(snapshot,vendors,d);
+        const rows = dressSolo(roster(snapshot,vendors,d), favorite);
         const active = roomActive(d) || rows.some(m => m.taskActive);
         const counts = summaries.get(d.id);
         return <button type="button" className="split-room" key={d.id} onClick={() => select(d.id)}
@@ -41,10 +71,8 @@ export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced }: {
           </span>
           <span className="split-scene">
             {!rows.length && <em>{zh ? "空闲" : "Idle"}</em>}
-            {rows.slice(0,3).map(m => <span key={m.id} className="split-desk">
-              <Chibi packId={appearance(m)?.packId} color={m.color} motion={isWorking(m) ? "work" : "pause"} />
-              <b>{m.vendor?.en || m.name}</b>
-            </span>)}
+            {rows.slice(0,3).map((m, i) => <SplitDesk key={m.id} member={m} seat={i}
+              pack={officePack(m,packs)} reduced={reduced} zh={zh} />)}
           </span>
           <span className="split-summary">
             <span>{rows.length} {zh ? "个工位" : rows.length === 1 ? "desk" : "desks"}</span>

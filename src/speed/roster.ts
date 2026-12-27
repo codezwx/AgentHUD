@@ -1,5 +1,5 @@
-import type { SpeedDevice, SpeedHudSnapshot, WorkKind } from "./types";
-import { resolveVendor, type VendorDef } from "./vendors";
+import type { SpeedCharacterPack, SpeedDevice, SpeedHudSnapshot, WorkKind } from "./types";
+import { packMatchesVendor, resolveVendor, type VendorDef } from "./vendors";
 import { modelDisplayName } from "./format";
 
 const verbs: Record<WorkKind, [string, string]> = {
@@ -51,6 +51,13 @@ export function snapshotActive(s: SpeedHudSnapshot | null) {
 
 export function appearance(m: Pick<Member, "vendor" | "artwork">) {
   return m.artwork ?? m.vendor;
+}
+
+export function officePack(m: Member, packs: SpeedCharacterPack[]) {
+  const vendor = appearance(m);
+  return vendor
+    ? (packs.find(p => p.id === vendor.packId) ?? packs.find(p => packMatchesVendor(p, vendor)))
+    : undefined;
 }
 
 // A single performer can wear the user's chosen skin. In a group the distinct

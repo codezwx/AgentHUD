@@ -34,7 +34,7 @@ export function officePose(pack: SpeedCharacterPack, motion: Motion) {
   return order[motion].find((p) => pack.states.includes(p) || pack.poses.includes(p)) ?? "idle";
 }
 
-function Portrait({
+export function Portrait({
   id,
   ready,
   pack,

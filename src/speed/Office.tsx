@@ -1,5 +1,5 @@
 import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
-import { appearance, isWorking, slots, actionLabel, type Member } from "./roster";
+import { officePack, appearance, isWorking, slots, actionLabel, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
 import { TaskSignal } from "./TaskSignal";
 import { roomAttention } from "./network";
@@ -35,7 +35,6 @@ import { hasOfficeSheets } from "./officeFrames";
 import { IS_TAURI } from "./api";
 import { OfficeActor, OfficeInstall } from "./OfficeActor";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "./types";
-import { packMatchesVendor } from "./vendors";
 
 interface OfficeFrame {
   now: number;
@@ -157,12 +156,7 @@ export function Office({
       localStorage.setItem("office-desks", String(n));
     } catch {}
   };
-  const packFor = (m: Member) => {
-    const vendor = appearance(m);
-    return vendor
-      ? (packs.find((p) => p.id === vendor.packId) ?? packs.find((p) => packMatchesVendor(p, vendor)))
-      : undefined;
-  };
+  const packFor = (m: Member) => officePack(m, packs);
   const hasActor = (m: Member) => !!packFor(m) || hasOfficeSheets(appearance(m)?.packId);
   const [page, setPage] = useState(0);
   const [focus, select] = useState("");
