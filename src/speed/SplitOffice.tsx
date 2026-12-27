@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { TaskSignal } from "./TaskSignal";
 import { Chibi } from "./OfficeCharacter";
 import { roster, appearance, isWorking } from "./roster";
 import { roomActive, remoteTasks, taskText } from "./network";
@@ -46,8 +47,12 @@ export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced }: {
             </span>)}
           </span>
           <span className="split-summary">
-            <span>{rows.length} {zh ? "个工位" : "desks"}</span>
-            {counts && <><b>{zh ? "等待 " : "Waiting "}{counts.waiting}</b><b>{zh ? "出错 " : "Errors "}{counts.errors}</b></>}
+            <span>{rows.length} {zh ? "个工位" : rows.length === 1 ? "desk" : "desks"}</span>
+            {counts && <>
+              <TaskSignal waiting={counts.waiting} errors={counts.errors} reduced={reduced} />
+              <b data-active={counts.waiting > 0}>{zh ? "等待 " : "Waiting "}{counts.waiting}</b>
+              <b data-active={counts.errors > 0}>{zh ? "出错 " : "Errors "}{counts.errors}</b>
+            </>}
           </span>
         </button>;
       })}

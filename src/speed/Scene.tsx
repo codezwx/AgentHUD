@@ -159,7 +159,7 @@ export function Scene({
               <>
                 {room ? (
                   <span className="room-id">
-                    {room.name} · {roomRows.length} {zh ? "个工位" : "desks"}
+                    {room.name} · {roomRows.length} {zh ? "个工位" : roomRows.length === 1 ? "desk" : "desks"}
                   </span>
                 ) : (
                   stats

@@ -1,6 +1,7 @@
 import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { appearance, isWorking, slots, actionLabel, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
+import { TaskSignal } from "./TaskSignal";
 import { roomAttention } from "./network";
 import {
   deskCount,
@@ -356,6 +357,7 @@ export function Office({
         <button type="button" className="office-attention"
           title={zh ? "远端任务 · 近 5 分钟 · 查看设备" : "Remote tasks · last 5 min · View devices"}
           onClick={() => attention.target && attention.target !== roomId ? switchDevice(attention.target) : setMenu("devices")}>
+          <TaskSignal waiting={attention.waiting} errors={attention.errors} reduced={reduced} />
           {attention.waiting > 0 && <span>{zh ? "等待 " : "Waiting "}{attention.waiting}</span>}
           {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
         </button>}

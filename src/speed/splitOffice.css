@@ -27,6 +27,7 @@
 .split-desk b { margin-top:-5px; position:relative; padding:4px 6px; border-radius:6px 6px 0 0; font-size:13px; text-align:center;
   width:100%; background:#18203a; border:1px solid #8397ad75; }
 .split-summary { color:#b9c7dc; font-size:13px; }
-.split-summary b:first-of-type { margin-left:auto; color:#ffd48a; }
-.split-summary b:last-child { color:#ffaaaa; }
+.split-summary span { margin-right:auto; }
+.split-summary b[data-active=true]:first-of-type { color:#ffd48a; }
+.split-summary b[data-active=true]:last-child { color:#ffaaaa; }
 .split-office[data-reduced=true] * { animation:none!important; }

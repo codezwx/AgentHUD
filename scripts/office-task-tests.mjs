@@ -58,6 +58,21 @@ await withDesktopModule("/src/speed/Office.tsx", ({ Office }) => {
   }));
   assert.doesNotMatch(html,/上班中|data-motion="moving"/);
   assert.match(html,/data-motion="work"/);
+  assert.doesNotMatch(html,/task-signal/);
+  const active = renderToStaticMarkup(createElement(Office, {
+    rooms:devices, roomId:"b", switchDevice(){}, rows:[worker], packs:[], ts:10000, zh:true, reduced:true,
+  }));
+  assert.match(active,/class="task-signal"[^>]+data-reduced="true" data-error="true"/);
+  assert.match(active,/class="signal-hand"/);
+  assert.match(active,/data-motion="work"/);
+});
+await withDesktopModule("/src/speed/TaskSignal.tsx", ({ TaskSignal }) => {
+  const icon = (waiting, errors) => renderToStaticMarkup(createElement(TaskSignal, {waiting, errors}));
+  assert.equal(icon(0,0),"");
+  assert.match(icon(1,0),/data-error="false"/);
+  assert.match(icon(1,0),/signal-hand/);
+  assert.doesNotMatch(icon(0,1),/signal-hand/);
+  assert.match(icon(0,1),/data-error="true"/);
 });
 await withDesktopModule("/src/speed/SplitOffice.tsx", ({splitPage,SplitOffice}) => {
   const rooms = Array.from({length:6},(_,i)=>({...peer,id:"room"+i,local:i===4,name:"Room"+i,tps:0,models:[]}));
@@ -69,6 +84,7 @@ await withDesktopModule("/src/speed/SplitOffice.tsx", ({splitPage,SplitOffice}) 
   assert.match(html,/退出分屏/);
   assert.equal(html.match(/class="split-room"/g).length,4);
   assert.match(html,/pose-work/);
+  assert.equal(html.match(/class="task-signal"/g).length,3);
   assert.match(html,/等待 1/);
   assert.doesNotMatch(html,/Room5/);
 });

@@ -1,0 +1,21 @@
+.task-signal {
+  width:28px; height:21px; flex:none; overflow:visible; color:#ffda8a; pointer-events:none;
+}
+.task-signal[data-error=true] { color:#ffa39e; }
+@media (prefers-reduced-motion:no-preference) {
+  .task-signal[data-reduced=false] .signal-hand {
+    transform-origin:23px 19px;
+    animation:office-raise-hand .48s ease-in-out 3;
+  }
+  .task-signal[data-reduced=false][data-error=true] .signal-face {
+    animation:office-error-nod .34s ease-in-out 2;
+  }
+}
+@keyframes office-raise-hand {
+  30% { transform:rotate(19deg); }
+  75% { transform:rotate(-8deg); }
+}
+@keyframes office-error-nod {
+  35% { transform:translateY(2px); }
+  70% { transform:translateY(-1px); }
+}
