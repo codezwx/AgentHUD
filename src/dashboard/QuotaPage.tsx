@@ -42,6 +42,7 @@ import { CodexQuotaCard } from "./quota/CodexQuotaCard";
 import { InstrumentCard } from "./quota/InstrumentCard";
 import { ResetRail } from "./quota/ResetRail";
 import { SubscriptionBook } from "./quota/SubscriptionBook";
+import { QuotaPace } from "./quota/QuotaPace";
 import { useQuotaData, QUOTA_COCKPIT_DAYS } from "./quota/useQuotaData";
 import {
   quotaScope,
@@ -454,6 +455,8 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
                       </span>
                     </div>
 
+                    <QuotaPace series={selected} windowKey={effWindowKey} now={nowMs}
+                      codex={state.codexAnalysisStatus === "loaded" ? state.codexAnalysis : null} />
                     {stats && (
                       <div className="db-qc-trend-stats">
                         <div className="db-qc-trend-stat">

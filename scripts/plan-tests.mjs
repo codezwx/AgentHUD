@@ -26,4 +26,20 @@ await withDesktopModule("/src/dashboard/quota/PlanComparison.tsx", ({ closedMont
   assert.equal(comparePlans([{ ...plan, cents: 0 }], "codex", usage).ratio, null);
   assert.equal(comparePlans([...plans, { ...plan, currency: "cny" }], "codex", usage), "mixed");
 });
-console.log("Local subscriptions, month comparisons, prices and calendar tests passed.");
+await withDesktopModule("/src/dashboard/quota/QuotaPace.tsx", ({ quotaPace }) => {
+  const h = 3600000;
+  const samples = [60,70,80].map((usedPct, i) => ({ ts: (i+1)*h/2, usedPct, resetAt: 4*h }));
+  const now = 1.5*h;
+  assert.deepEqual(quotaPace(samples, now), { rate: 20, minutes: 60, count: 3, runOut: 2.5*h, reset: 4*h, reachesReset: true });
+  assert.equal(quotaPace(samples.map(s => ({ ...s, resetAt: 2*h })), now).runOut, null);
+  assert.equal(quotaPace(samples, now + h/4), null);
+  assert.equal(quotaPace(samples, now - 1), null);
+  assert.equal(quotaPace(samples.slice(1), now), null);
+  for (const change of [{ resetAt: 3*h }, { resetAt: null }, { usedPct: 55 }, { ts: h/2 }, { usedPct: 80 }, { usedPct: NaN }]) {
+    assert.equal(quotaPace([samples[0], { ...samples[1], ...change }, samples[2]], now), null);
+  }
+  const slow = samples.map((s,i) => ({ ...s, resetAt: h*100, usedPct: i }));
+  assert.equal(quotaPace(slow, now).reachesReset, false);
+  assert.equal(quotaPace(slow, now).runOut, null);
+});
+console.log("Local subscriptions, month comparisons, prices, quota pace and calendar tests passed.");
