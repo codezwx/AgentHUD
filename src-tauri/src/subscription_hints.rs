@@ -3,11 +3,71 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SubscriptionHint {
-    source: &'static str,
-    plan: String,
-    until: Option<i64>,
+    pub source: &'static str,
+    pub plan: String,
+    pub until: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker: Option<String>,
+    #[serde(skip)]
+    pub scope: Option<String>,
+    #[serde(skip)]
+    pub observed: i64,
+}
+
+// Bind a preview to one login without disclosing a durable account identifier to the webview.
+pub fn marker(scope: &str) -> String {
+    static SESSION: std::sync::OnceLock<uuid::Uuid> = std::sync::OnceLock::new();
+    let salt = SESSION.get_or_init(uuid::Uuid::new_v4).to_string();
+    let key = crate::login_cache::digest(&[&salt, scope]);
+    URL_SAFE_NO_PAD.encode(&key[..16])
+}
+
+pub fn current_codex() -> Option<SubscriptionHint> {
+    if !crate::agent_visibility::is_visible("codex") {
+        return None;
+    }
+    crate::codex::local_subscription_hint(chrono::Utc::now().timestamp_millis())
+}
+
+fn codex(account: &str, plan: String, until: Option<i64>, observed: i64) -> SubscriptionHint {
+    let scope = crate::codex_quota_analysis::account_scope(account);
+    SubscriptionHint {
+        source: "codex",
+        plan,
+        until,
+        observed,
+        marker: Some(marker(&scope)),
+        scope: Some(scope),
+    }
+}
+
+// Older tokens can still describe the prior tier after an upgrade. Never carry its expiry over.
+pub fn codex_hint(
+    account: &str,
+    tokens: [Option<SubscriptionHint>; 2],
+    live: Option<(String, i64)>,
+) -> Option<SubscriptionHint> {
+    if account.trim().is_empty() {
+        return None;
+    }
+    let mut best = tokens
+        .into_iter()
+        .flatten()
+        .max_by_key(|h| (h.observed, h.until.is_some()));
+    if let Some((plan, observed)) = live {
+        if let Some(plan) = plan_label(&plan) {
+            if best.as_ref().is_none_or(|h| observed >= h.observed) {
+                let until = best
+                    .as_ref()
+                    .filter(|h| h.plan.eq_ignore_ascii_case(&plan))
+                    .and_then(|h| h.until);
+                best = Some(codex(account, plan, until, observed));
+            }
+        }
+    }
+    best
 }
 
 // Explicit local diagnostic. Print field availability only, never identifiers or credentials.
@@ -15,13 +75,18 @@ pub struct SubscriptionHint {
 #[ignore = "reads this machine's local subscription metadata"]
 fn local_subscription_availability() {
     for hint in subscription_hints(true, true) {
-        println!("{}: local plan available, expiry available={}", hint.source, hint.until.is_some());
+        println!(
+            "{}: local plan available, expiry available={}",
+            hint.source,
+            hint.until.is_some()
+        );
     }
 }
 
 fn plan_label(s: &str) -> Option<String> {
     let s = s.trim();
     (!s.is_empty()
+        && !matches!(s.to_ascii_lowercase().as_str(), "unknown" | "none" | "-")
         && s.len() <= 40
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || " _-+".contains(c)))
@@ -49,19 +114,22 @@ pub(crate) fn codex_claims(token: &str, account: &str, now: i64) -> Option<Subsc
         .get("chatgpt_subscription_active_until")
         .and_then(crate::cookie_util::parse_time_flexible)
         .filter(|t| *t > now && *t < 7_289_654_400_000);
-    Some(SubscriptionHint {
-        source: "codex",
-        plan,
-        until,
-    })
+    let issued = body
+        .get("iat")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .checked_mul(1000)?;
+    if issued < 0 || issued > now + 60_000 {
+        return None;
+    }
+    Some(codex(account, plan, until, issued))
 }
 
 #[tauri::command]
 pub fn subscription_hints(codex: bool, claude: bool) -> Vec<SubscriptionHint> {
     let mut hints = Vec::new();
     if codex {
-        let now = chrono::Utc::now().timestamp_millis();
-        if let Some(hint) = crate::codex::local_subscription_hint(now) {
+        if let Some(hint) = current_codex() {
             hints.push(hint);
         }
     }
@@ -71,10 +139,27 @@ pub fn subscription_hints(codex: bool, claude: bool) -> Vec<SubscriptionHint> {
                 source: "claude",
                 plan,
                 until: None,
+                marker: None,
+                scope: None,
+                observed: 0,
             });
         }
     }
     hints
+}
+
+#[test]
+fn newer_claims_win_and_live_tier_cannot_inherit_another_expiry() {
+    let stale = codex("demo", "plus".into(), Some(25), 1);
+    let recent = codex("demo", "pro".into(), Some(35), 3);
+    let both = [Some(stale), Some(recent)];
+    let h = codex_hint("demo", both.clone(), Some(("plus".into(), 2))).unwrap();
+    assert_eq!((h.plan.as_str(), h.until), ("pro", Some(35)));
+    let h = codex_hint("demo", both.clone(), Some(("pro".into(), 4))).unwrap();
+    assert_eq!(h.until, Some(35));
+    let h = codex_hint("demo", both, Some(("plus".into(), 4))).unwrap();
+    assert_eq!(h.until, None);
+    assert!(codex_hint("demo", [None, None], Some(("unknown".into(), 4))).is_none());
 }
 
 #[test]
@@ -92,12 +177,18 @@ fn subscription_claims_require_current_account_and_ignore_login_expiry() {
     let jwt = token(serde_json::json!("2028-01-01T00:00:00Z"));
     let now = 1_700_000_000_000;
     let hint = codex_claims(&jwt, "demo", now).unwrap();
+    let marker = hint.marker.clone().unwrap();
+    assert_ne!(marker, crate::codex_quota_analysis::account_scope("demo"));
     assert_eq!(
-        serde_json::to_value(hint).unwrap(),
+        serde_json::to_value(&hint).unwrap(),
         serde_json::json!({
-            "source":"codex", "plan":"plus", "until":1_830_297_600_000_i64
+            "source":"codex", "plan":"plus", "until":1_830_297_600_000_i64, "marker":marker
         })
     );
+    let upgraded = codex_hint("demo", [Some(hint), None], Some(("pro".into(), now))).unwrap();
+    assert_eq!(upgraded.marker.unwrap(), marker);
+    assert_eq!(upgraded.plan, "pro");
+    assert!(upgraded.until.is_none());
     assert!(codex_claims(&jwt, "wrong", now).is_none());
     assert!(codex_claims(&jwt, "demo", 2_000_000_000_000).is_none());
     assert_eq!(

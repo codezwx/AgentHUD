@@ -4357,6 +4357,7 @@ pub fn run() {
             subscriptions::local_subscriptions,
             subscription_hints::subscription_hints,
             subscriptions::import_subscriptions,
+            subscriptions::set_subscription_sync,
             subscriptions::edit_subscription,
             subscriptions::subscription_action,
             session_inspect::trends::subscription_month,

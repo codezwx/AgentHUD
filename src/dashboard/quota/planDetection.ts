@@ -5,8 +5,8 @@ import type { Plan } from "./SubscriptionBook";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
   Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName">>;
-export type LocalHint = { source:"codex" | "claude"; plan:string; until:number | null };
-export type Detected = Pick<Plan, "label" | "source"> & {
+export type LocalHint = { source:"codex" | "claude"; plan:string; until:number | null; marker?:string };
+export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
   key:string; account?:string; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
   monthly:number[]; yearly?:number;
@@ -15,7 +15,7 @@ export type Detected = Pick<Plan, "label" | "source"> & {
 // USD list prices only. A quoted amount must be confirmed before writing to the book.
 // https://help.openai.com/en/articles/6950777 and https://help.openai.com/en/articles/9793128
 // https://claude.com/pricing and https://prod.cursor.com/help/account-and-billing/pricing
-function listPrice(source:Reading["source"], raw:string): Pick<Detected,"monthly"|"yearly"> {
+export function listPrice(source:Reading["source"], raw:string): Pick<Detected,"monthly"|"yearly"> {
   const name = raw.toLowerCase().replace(/^(?:codex|chatgpt|claude|cursor)\s+/,"").replace(/[\s_-]+/g,"");
   if (source === "codex") {
     if (name === "plus") return { monthly:[20] };
@@ -66,6 +66,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
   const result:Detected[] = [];
   for (const r of rows) {
     const h = hints.find(h=>h.source === r.source);
+    if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.source === r.source))) continue;
     const name = (h?.plan ?? r.plan)?.trim().replace(/\s+/g," ");
     if (!name || /^(unknown|n\/a|none|未知|—|-|free|free tier|免费版?|hobby)$/i.test(name)) continue;
     const brand = sourceLabelOf(r.source);
@@ -81,7 +82,8 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
       (r.source === "opencodego" && id === "opencode")) ?? "";
     const date = readDate(r,h,now);
     result.push({
-      key: JSON.stringify([r.id ?? r.source,label,date.renewal]), label, source, account,
+      key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
+      tracking: h?.marker && source === "codex" ? {marker:h.marker,tier:h.plan} : undefined,
       origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),
     });
   }

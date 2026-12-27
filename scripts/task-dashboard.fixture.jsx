@@ -33,7 +33,7 @@ const base = { source: "codex", session_id:"main", task_key:"key", project:"/pro
 const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:"child", parent_session_id:"main",
   insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
   { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
-let saved = [], opened;
+let saved = [], opened, tier = "Plus", marker = "first";
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
@@ -44,11 +44,14 @@ mockIPC((cmd, args) => {
       { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
       { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
     ] };
-    case "subscription_hints": return args.codex ? [{source:"codex",plan:"Plus",until:new Date(2029,3,12,12).getTime()}] : [];
+    case "subscription_hints": return args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : [];
     case "import_subscriptions":
       saved = [...saved,...args.plans.map((p,i)=>({...p,id:"bulk"+i}))];
       return saved;
     case "local_subscriptions": return saved;
+    case "set_subscription_sync":
+      saved = saved.map(p=>p.id === args.id ? {...p, tracking:args.tracking} : p);
+      return saved;
     case "subscription_action":
       saved = saved.map(p=>p.id !== args.id ? p : {...p,
         status:({pause:"paused",resume:"active",cancel:"cancelled"})[args.action] || "active",
@@ -146,6 +149,26 @@ async function run() {
   button("确认添加 (2)").click(); await pause();
   check(saved.length===2 && saved[0].source==="codex" && saved[1].source==="" &&
     saved[1].cents===19950 && saved[1].annual && !saved[1].remind && !find(".db-detected"),"selective import");
+  check(saved[0].tracking?.marker==="first" && !saved[1].tracking && button("停止同步"),"bind only identified accounts");
+  marker = "other";
+  button("立即同步").click(); await pause();
+  check(find(".db-plans__state").innerText.includes("等待原账号"),"switched login");
+  marker = "first"; tier = "Pro";
+  saved = [{...saved[0],label:"Codex Pro",tracking:{marker,tier},review_price:true,review_date:true},saved[1]];
+  button("立即同步").click(); await pause();
+  check(find(".db-plans").innerText.includes("新到期日待确认") && !find(".db-plans").innerText.includes("2029-04-12"), "old expiry hidden after tier change");
+  saved = [{...saved[0],review_date:false,renewal:"2029-05-12"},saved[1]];
+  button("立即同步").click(); await pause();
+  check(!find(".db-detected") && button("价格待核对") && find(".db-plans").innerText.includes("2029-05-12"),"same account upgrade");
+  button("价格待核对").click(); await pause();
+  check(find(".db-plans button[type=submit]").disabled,"do not silently confirm prior amount");
+  button("参考价 $100").click(); await pause();
+  check(find(".db-plan-fields input[inputmode=decimal]").value==="100.00","upgrade price shortcut");
+  find(".db-plan-actions .db-linkbtn").click(); await pause();
+  button("停止同步").click(); await pause();
+  check(!saved[0].tracking,"unlink");
+  button("关联当前 Codex · Pro").click(); await pause();
+  check(saved[0].tracking?.marker==="first","link existing plan");
   for (let i=0; i<2; i++) {
     button("删除").click(); await pause();
     button("确认删除").click(); await pause();

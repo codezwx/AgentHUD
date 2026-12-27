@@ -58,6 +58,11 @@ impl Login for CodexAuth {
 
 static CACHE: OnceLock<LiveCache<CodexAuth>> = OnceLock::new();
 
+pub(super) fn subscription_plan(auth: &CodexAuth) -> Option<(String, i64)> {
+    let reading = CACHE.get()?.recent_for(auth.key())?;
+    Some((reading.limits.plan_type?, reading.observed_at))
+}
+
 pub(crate) fn current_key() -> Option<Key> {
     load_codex_auth().ok().map(|a| a.key())
 }
@@ -365,7 +370,9 @@ mod tests {
         let query = |_: &CodexAuth| Ok(Some(sample(Some(&period))));
         assert!(cache.get(load, query).unwrap().1);
         assert!(!cache.get(load, query).unwrap().1);
+        assert!(cache.recent_for(load().unwrap().key()).is_some());
         token.set("new");
+        assert!(cache.recent_for(load().unwrap().key()).is_none());
         assert!(cache.period_for(load().unwrap().key()).is_none());
         assert!(cache.get(load, query).unwrap().1);
         assert_eq!(cache.period().as_ref(), Some(&period));

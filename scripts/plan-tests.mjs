@@ -10,6 +10,11 @@ await withDesktopModule("/src/dashboard/quota/SubscriptionBook.tsx", ({ parseCen
   const renewals = dates.map((renewal,i)=>({renewal, currency:i===2?"usd":"cny", cents:199, annual:i===3}));
   assert.deepEqual(renewalSummary(renewals, new Date(2026,0,1).getTime()),
     {overdue:1,due:2,upcoming:[["cny",398],["usd",199]]});
+  const pending = [{...renewals[1], review_price:true}];
+  assert.deepEqual(planTotals(pending),[]);
+  assert.deepEqual(renewalSummary([{...renewals[1],review_date:true}], new Date(2026,0,1).getTime()),
+    {overdue:0,due:0,upcoming:[]});
+  assert.deepEqual(renewalSummary(pending, new Date(2026,0,1).getTime()),{overdue:0,due:1,upcoming:[]});
   assert.equal(parseCents("1.01"), 101);
   assert.equal(parseCents("0.1"), 10);
   assert.equal(parseCents("19.99"), 1999);
@@ -67,6 +72,12 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   const hint = [{source:"codex",plan:"Pro",until:next}];
   assert.equal(detectPlans([],[],hint,now)[0].renewal,"2027-03-05");
   assert.deepEqual(detectPlans([series[0]],[],hint,now)[0].monthly,[100,200,500]);
+  const current = [{...hint[0], marker:"local"}];
+  const saved = [{label:"Personal",source:"codex",tracking:{marker:"local",tier:"Plus"}}];
+  assert.deepEqual(detectPlans([],[],current,now)[0].tracking,{marker:"local",tier:"Pro"});
+  assert.deepEqual(detectPlans([series[0]],saved,current,now),[]);
+  assert.deepEqual(detectPlans([series[0]],saved,[],now),[]);
+  assert.equal(detectPlans([],saved,[{...current[0],marker:"switched"}],now).length,1);
   assert.equal(validDay("2027-02-29"),false);
   assert.deepEqual(receiptFields("Amount paid USD 17.99\nRenews on 2028-02-29\nBilled annually"),
     {amount:"17.99",currency:"usd",renewal:"2028-02-29",annual:true});

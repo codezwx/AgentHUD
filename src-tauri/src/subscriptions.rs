@@ -1,7 +1,10 @@
-//! User-confirmed local plans. Renewal dates never advance on their own.
+//! User-confirmed local plans. Only explicitly linked records follow observed changes.
+mod sync;
+use crate::subscription_hints::{current_codex, SubscriptionHint};
 use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
+use sync::{Link, Tracking};
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +23,7 @@ pub enum Action {
     Cancel,
     Resume,
     Edit,
+    Sync,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -31,6 +35,10 @@ struct Change {
     currency: String,
     cents: u64,
     annual: bool,
+    #[serde(default)]
+    review_price: bool,
+    #[serde(default)]
+    review_date: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,10 +57,20 @@ pub struct Plan {
     history: Vec<Change>,
     #[serde(default)]
     anchor: Option<u32>,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    review_price: bool,
+    #[serde(default)]
+    review_date: bool,
+    // Set only on IPC previews/requests. Persistent bindings live outside the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tracking: Option<Tracking>,
 }
 
 impl Plan {
     fn record(&mut self, action: Action) {
+        self.revision += 1;
         self.history.push(Change {
             action,
             date: Local::now().date_naive(),
@@ -61,6 +79,8 @@ impl Plan {
             currency: self.currency.clone(),
             cents: self.cents,
             annual: self.annual,
+            review_price: self.review_price,
+            review_date: self.review_date,
         });
     }
 
@@ -79,6 +99,8 @@ impl Plan {
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Book {
     plans: Vec<Plan>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    links: std::collections::HashMap<String, Link>,
     sent: std::collections::HashMap<String, NaiveDate>,
     english: bool,
 }
@@ -86,6 +108,9 @@ struct Book {
 impl Book {
     fn upsert(&mut self, mut plan: Plan) -> Result<(), String> {
         plan.label = plan.label.trim().to_owned();
+        plan.tracking = None;
+        plan.review_price = false;
+        plan.review_date = false;
         if !plan.valid() {
             return Err("invalid plan".into());
         }
@@ -95,6 +120,7 @@ impl Book {
             }
             plan.id = uuid::Uuid::new_v4().to_string();
             plan.status = Status::Active;
+            plan.revision = 0;
             plan.history.clear();
             plan.anchor = None;
             self.plans.push(plan);
@@ -104,13 +130,23 @@ impl Book {
                 .iter_mut()
                 .find(|p| p.id == plan.id)
                 .ok_or("unknown plan")?;
+            if plan.revision != previous.revision {
+                return Err("stale plan".into());
+            }
+            if previous.source != plan.source {
+                self.links.remove(&plan.id);
+            }
             plan.status = previous.status;
+            plan.review_date = previous.review_date
+                && previous.renewal == plan.renewal
+                && plan.source == previous.source;
             if plan.renewal != previous.renewal || plan.annual != previous.annual {
                 plan.anchor = None;
             } else {
                 plan.anchor = previous.anchor;
             }
             previous.record(Action::Edit);
+            plan.revision = previous.revision;
             plan.history = std::mem::take(&mut previous.history);
             *previous = plan;
         }
@@ -118,7 +154,11 @@ impl Book {
     }
 
     // Check the entire selection against the latest book before a single atomic write.
-    fn with_imports(&self, plans: Vec<Plan>) -> Result<Self, String> {
+    fn with_imports(
+        &self,
+        plans: Vec<Plan>,
+        hint: Option<&SubscriptionHint>,
+    ) -> Result<Self, String> {
         if plans.is_empty() || plans.len() > 128 {
             return Err("invalid import".into());
         }
@@ -134,7 +174,12 @@ impl Book {
                 return Err("duplicate plan".into());
             }
             plan.remind = false;
+            let tracking = plan.tracking.take();
             next.upsert(plan)?;
+            if let Some(request) = tracking {
+                let id = next.plans.last().unwrap().id.clone();
+                next.bind(&id, &request, hint, true)?;
+            }
         }
         Ok(next)
     }
@@ -157,6 +202,7 @@ impl Book {
                     .filter(|d| d.year() <= 2200)
                     .ok_or("date out of range")?;
                 p.record(action);
+                p.review_date = false;
                 p.anchor = Some(anchor);
                 // Restore the original billing day after a shorter month.
                 p.renewal = next.with_day(anchor).unwrap_or(next);
@@ -176,6 +222,7 @@ impl Book {
         let mut dates = Vec::new();
         for plan in &self.plans {
             if plan.status == Status::Active
+                && !plan.review_date
                 && plan.remind
                 && (0..=3).contains(&(plan.renewal - today).num_days())
                 && self.sent.get(&plan.id) != Some(&plan.renewal)
@@ -225,17 +272,25 @@ fn access<T>(f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String
 
 #[tauri::command]
 pub fn local_subscriptions() -> Result<Vec<Plan>, String> {
-    access(|book| Ok(book.plans.clone()))
+    access(|book| {
+        book.refresh()?;
+        Ok(book.public_plans())
+    })
 }
 
 #[tauri::command]
 pub fn import_subscriptions(plans: Vec<Plan>, english: bool) -> Result<Vec<Plan>, String> {
     access(|book| {
-        let mut next = book.with_imports(plans)?;
+        let hint = if plans.iter().any(|p| p.tracking.is_some()) {
+            current_codex()
+        } else {
+            None
+        };
+        let mut next = book.with_imports(plans, hint.as_ref())?;
         next.english = english;
         next.save()?;
         *book = next;
-        Ok(book.plans.clone())
+        Ok(book.public_plans())
     })
 }
 
@@ -252,13 +307,14 @@ pub fn edit_subscription(
             (None, Some(id)) => {
                 next.plans.retain(|p| p.id != id);
                 next.sent.remove(&id);
+                next.links.remove(&id);
             }
             _ => return Err("invalid edit".into()),
         }
         next.english = english;
         next.save()?;
         *book = next;
-        Ok(book.plans.clone())
+        Ok(book.public_plans())
     })
 }
 
@@ -275,12 +331,40 @@ pub fn subscription_action(
         next.english = english;
         next.save()?;
         *book = next;
-        Ok(book.plans.clone())
+        Ok(book.public_plans())
+    })
+}
+
+#[tauri::command]
+pub fn set_subscription_sync(
+    id: String,
+    revision: u64,
+    tracking: Option<Tracking>,
+) -> Result<Vec<Plan>, String> {
+    access(|book| {
+        let mut next = book.clone();
+        if !next
+            .plans
+            .iter()
+            .any(|p| p.id == id && p.revision == revision)
+        {
+            return Err("stale plan".into());
+        }
+        if let Some(request) = tracking {
+            next.bind(&id, &request, current_codex().as_ref(), false)?;
+        } else {
+            next.links.remove(&id).ok_or("not linked")?;
+        }
+        next.plans.iter_mut().find(|p| p.id == id).unwrap().revision += 1;
+        next.save()?;
+        *book = next;
+        Ok(book.public_plans())
     })
 }
 
 pub fn tick() {
     let result = access(|book| {
+        book.refresh()?;
         let today = Local::now().date_naive();
         if !book.plans.iter().any(|p| p.remind) {
             return Ok(None);
@@ -323,6 +407,10 @@ mod tests {
             status: Status::Active,
             history: Vec::new(),
             anchor: None,
+            revision: 0,
+            review_price: false,
+            review_date: false,
+            tracking: None,
         }
     }
     #[test]
@@ -330,17 +418,23 @@ mod tests {
         let book = Book::default();
         let mut other = plan();
         other.label = "example".into();
-        assert!(book.with_imports(vec![plan(), other.clone()]).is_err());
+        assert!(book
+            .with_imports(vec![plan(), other.clone()], None)
+            .is_err());
         other.label = "Second".into();
         other.currency = "bad".into();
-        assert!(book.with_imports(vec![plan(), other.clone()]).is_err());
+        assert!(book
+            .with_imports(vec![plan(), other.clone()], None)
+            .is_err());
         assert!(book.plans.is_empty());
         other.currency = "cny".into();
-        let saved = book.with_imports(vec![plan(), other]).unwrap();
+        let saved = book.with_imports(vec![plan(), other], None).unwrap();
         assert_eq!(saved.plans.len(), 2);
         assert!(saved.plans.iter().all(|p| !p.remind && !p.id.is_empty()));
-        assert!(saved.with_imports(vec![plan()]).is_err());
-        assert!(saved.with_imports(vec![saved.plans[1].clone()]).is_err());
+        assert!(saved.with_imports(vec![plan()], None).is_err());
+        assert!(saved
+            .with_imports(vec![saved.plans[1].clone()], None)
+            .is_err());
     }
 
     #[test]
@@ -392,6 +486,7 @@ mod tests {
         p.cents = 0;
         book.upsert(p.clone()).unwrap();
         assert!(book.due(p.renewal).is_empty());
+        p.revision = book.plans[0].revision;
         p.renewal = "2028-03-01".parse().unwrap();
         book.upsert(p.clone()).unwrap();
         assert_eq!(book.due(p.renewal), vec![p.renewal]);

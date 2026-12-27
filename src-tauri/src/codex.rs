@@ -2803,7 +2803,11 @@ pub(crate) fn local_subscription_hint(now: i64) -> Option<crate::subscription_hi
     let account = auth.account_id.as_deref()?;
     let id = auth_fields(&v).get("id_token").and_then(|t| t.as_str());
     let parse = |token: &str| crate::subscription_hints::codex_claims(token, account, now);
-    id.and_then(parse).or_else(|| parse(&auth.access_token))
+    crate::subscription_hints::codex_hint(
+        account,
+        [id.and_then(parse), parse(&auth.access_token)],
+        login::subscription_plan(&auth),
+    )
 }
 
 fn parse_auth(v: &serde_json::Value) -> Result<CodexAuth, String> {

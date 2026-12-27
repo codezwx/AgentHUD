@@ -94,6 +94,16 @@ impl<L: Login> LiveCache<L> {
         Some((period.id.clone(), verified))
     }
 
+    /// Reuse only a recent successful response for the exact current login.
+    pub(crate) fn recent_for(&self, key: Key) -> Option<L::Limits> {
+        let state = self.state.lock().ok()?;
+        let entry = state.cached.as_ref()?;
+        if entry.key != key || entry.at.elapsed() >= Duration::from_secs(300) {
+            return None;
+        }
+        entry.value.as_ref().ok()?.clone()
+    }
+
     pub(crate) fn successful_period_for(&self, key: Key) -> Option<String> {
         self.period_state_for(key)
             .and_then(|(id, verified)| verified.then_some(id))

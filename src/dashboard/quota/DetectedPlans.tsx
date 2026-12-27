@@ -22,7 +22,7 @@ function asPlan(row:Detected, draft:Draft):Plan | null {
   const cents = parseCents(draft.amount);
   if (cents == null || !validDay(draft.renewal)) return null;
   return { id:"", label:row.label, source:row.source, currency:draft.currency, cents, annual:draft.annual,
-    renewal:draft.renewal, remind:false };
+    renewal:draft.renewal, remind:false, tracking:row.tracking };
 }
 
 export function DetectedPlans({ rows, busy, limit, onSave }: {
@@ -64,7 +64,8 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         <label className="db-detected__label">
           <input type="checkbox" checked={d.checked} disabled={!plan || busy}
             onChange={e=>patch({checked:e.target.checked})} />
-          <span><b>{row.label}</b><small>{row.origin === "login" ? (zh ? "本机登录" : "Local login")
+          <span><b>{row.label}</b><small>{row.tracking ? (zh ? "添加后自动同步" : "Auto-sync on add")
+            : row.origin === "login" ? (zh ? "本机登录" : "Local login")
             : (zh ? "本机额度记录" : "Quota history")}</small></span>
         </label>
         <div className="db-detected__amount">
