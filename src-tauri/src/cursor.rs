@@ -11,6 +11,8 @@
 
 mod events;
 mod login;
+mod membership;
+pub(crate) use membership::cached_membership;
 mod monthly;
 mod weekly;
 use events::{fetch_events_cached, EventBatch};
@@ -525,16 +527,8 @@ fn read_cursor_access_token() -> Result<String, String> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| "Cursor 数据库中未找到 accessToken，请确认已在 Cursor 应用中登录".to_string())?;
 
-    // 兼容：部分版本 value 可能是 JSON 包裹 {"accessToken":"..."}
-    if token.starts_with('{') {
-        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&token) {
-            if let Some(inner) = json.get("accessToken").and_then(|v| v.as_str()) {
-                return Ok(inner.trim().to_string());
-            }
-        }
-    }
-
-    Ok(token)
+    membership::normalize_login(&token)
+        .ok_or_else(|| "Cursor 当前登录格式不支持在线查询，仅可查看本机会员缓存".to_owned())
 }
 
 /// base64url 解码（JWT payload 用）

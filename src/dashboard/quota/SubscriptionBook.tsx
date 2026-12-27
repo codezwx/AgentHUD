@@ -214,6 +214,9 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
         onClick={()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);}}>
         {refreshing ? (zh ? "同步中…" : "Syncing…") : (zh ? "立即同步" : "Sync now")}</button>
     </div>}
+    {liveHints.filter(h=>h.cached_status).map(h=><p className="db-set-note" key={h.source}>
+      Cursor · {h.plan} · {h.cached_status} · {zh ? "仅本机缓存，尚未验证在线登录，不参与同步" : "Local cache only. Online login unverified. Sync off."}
+    </p>)}
     {plans && <div hidden={!!edit}>
       <DetectedPlans rows={suggestions} busy={busy || !!refreshing} limit={128-plans.length} onSave={importPlans} />
     </div>}

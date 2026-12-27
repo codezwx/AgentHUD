@@ -5,7 +5,7 @@ import type { Plan } from "./SubscriptionBook";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
   Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName">>;
-export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; marker?:string; row?:number; id?:string };
+export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; cached_status?:string; marker?:string; row?:number; id?:string };
 
 export function matchesSource(p:Plan, provider:Reading["source"]) {
   const source = provider==="minimax" ? "minimaxcode" : provider==="opencodego" ? "opencode" : provider;
@@ -82,6 +82,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
   const result:Detected[] = [];
   for (const r of rows) {
     const h = hints.find(h=>h.source === r.source && (!h.id || h.id===r.id));
+    if (h?.cached_status) continue;
     if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.tracking.provider === r.source))) continue;
     const name = (h?.plan ?? r.plan)?.trim().replace(/\s+/g," ");
     if (!name || /^(unknown|n\/a|none|未知|—|-|free|free tier|免费版?|hobby)$/i.test(name)) continue;

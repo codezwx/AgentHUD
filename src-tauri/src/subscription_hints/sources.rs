@@ -77,6 +77,7 @@ pub fn scoped(
         plan: plan.into(),
         row: None,
         previous_until: None,
+        cached_status: None,
         until: until.filter(|t| *t > now && *t < 7_289_654_400_000),
         marker: Some(marker(&scope)),
         scope: Some(scope),
@@ -133,6 +134,7 @@ fn claude_from(data: &str, profile: &Value, observed: i64) -> Option<Subscriptio
         scope: None,
         row: None,
         previous_until: None,
+        cached_status: None,
         observed,
     })
 }
@@ -238,7 +240,9 @@ pub(super) fn collect(requested: &[String], series: Option<&[String]>) -> Vec<Su
         result.extend(claude());
     }
     if wants("cursor") {
-        result.extend(crate::cursor::subscription_plan());
+        let live = crate::cursor::subscription_plan();
+        // The local app's cache is preview-only and never enters background sync.
+        result.extend(live.or_else(|| series.and_then(|_| crate::cursor::cached_membership())));
     }
     if wants("gemini") {
         result.extend(crate::gemini::subscription_plan());

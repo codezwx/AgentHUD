@@ -92,6 +92,7 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   const multi=detectPlans(accounts,[],[...scoped].reverse(),now);
   assert.deepEqual(multi.map(r=>[r.tracking.marker,r.renewal]),[["session0","2027-03-05"],["session1","2027-03-06"]]);
   assert.equal(detectPlans(accounts,[{label:"personal",tracking:multi[1].tracking}],scoped,now)[0].tracking.marker,"session0");
+  assert.deepEqual(detectPlans([series[2]],[],[{source:"cursor",plan:"Pro",cached_status:"active",until:null}],now),[]);
   const cursor=detectPlans([series[2]],[],[{source:"cursor",marker:"u",plan:"Ultra",until:null}],now)[0];
   assert.equal(cursor.renewal,"");
   assert.equal(cursor.tracking.provider,"cursor");

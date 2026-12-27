@@ -223,6 +223,7 @@ mod tests {
             source: "codex".into(),
             row: None,
             previous_until: None,
+            cached_status: None,
             plan: plan.into(),
             until: Some(when.timestamp_millis()),
             marker: Some(marker(account)),

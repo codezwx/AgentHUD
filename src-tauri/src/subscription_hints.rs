@@ -16,6 +16,8 @@ pub struct SubscriptionHint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_status: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
     #[serde(skip)]
     pub scope: Option<String>,
@@ -39,6 +41,7 @@ fn codex(account: &str, plan: String, until: Option<i64>, observed: i64) -> Subs
         plan,
         until,
         previous_until: None,
+        cached_status: None,
         observed,
         marker: Some(marker(&scope)),
         scope: Some(scope),
