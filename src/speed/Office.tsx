@@ -26,7 +26,7 @@ import {
   type Leisure,
   type Trip,
 } from "./officeTrips";
-import { RoomMenu, RoomLife, DeskLife, useDecor } from "./RoomLife";
+import { DeviceMenu, RoomMenu, RoomLife, DeskLife, useDecor } from "./RoomLife";
 import { characterPaint } from "./teams";
 import type { SpeedDevice } from "./types";
 import { hasOfficeSheets } from "./officeFrames";
@@ -114,7 +114,7 @@ export function Office({
   const now = ts ?? 0;
   const rows = members.map((m) => ({ ...m, color: characterPaint(appearance(m)?.packId, m.color) }));
   const [decor, changeDecor] = useDecor(roomId);
-  const [menu, setMenu] = useState(false);
+  const [menu, setMenu] = useState<"decor" | "devices" | null>(null);
   const [layout, setLayout] = useState<OfficeLayout>(() => {
     try {
       const n = Number(localStorage.getItem("office-desks"));
@@ -324,7 +324,12 @@ export function Office({
   const hour = new Date(now || Date.now()).getHours();
   return (
     <>
-      <div className="office-navigation">
+      <div className="office-navigation" data-network={rooms.length > 0}>
+        {rooms.length > 0 && <button type="button" className="room-menu-button device-toggle"
+          aria-expanded={menu === "devices"} onClick={() => {
+            showDirectory(false);
+            setMenu(menu === "devices" ? null : "devices");
+          }}>{zh ? "设备" : "Devices"} {rooms.length} ▾</button>}
         <button
           className="switch-desks"
           title={zh ? "切换布局" : "Layout"}
@@ -336,7 +341,7 @@ export function Office({
           className="open-directory"
           aria-expanded={directory}
           onClick={() => {
-            setMenu(false);
+            setMenu(null);
             showDirectory(!directory);
           }}
         >
@@ -344,18 +349,17 @@ export function Office({
         </button>
         <button
           className="room-menu-button"
-          aria-expanded={menu}
+          aria-expanded={menu === "decor"}
           onClick={() => {
             showDirectory(false);
-            setMenu(!menu);
+            setMenu(menu === "decor" ? null : "decor");
           }}
         >
           {zh ? "布置" : "Room"}
         </button>
       </div>
-      {menu && (
-        <RoomMenu {...{ rooms, roomId, switchDevice, decor, changeDecor, zh }} close={() => setMenu(false)} />
-      )}
+      {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh }} close={() => setMenu(null)} />}
+      {menu === "decor" && <RoomMenu {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
         <div
           className="office-directory"

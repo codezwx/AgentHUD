@@ -13,13 +13,17 @@ await withDesktopModule("/src/speed/network.ts", ({ remoteTasks, taskText }) => 
   assert.equal(taskText(rows[1].counts,true),"等待 1 · 出错 2 · 结束 3 · 中断 0");
   assert.deepEqual(remoteTasks([]), []);
 });
-await withDesktopModule("/src/speed/RoomLife.tsx", ({ RoomMenu }) => {
-  const menu = roomId => renderToStaticMarkup(createElement(RoomMenu, {
-    rooms:[peer, devices.at(-1)], roomId, decor:{}, zh:true, switchDevice(){}, changeDecor(){}, close(){},
+await withDesktopModule("/src/speed/RoomLife.tsx", ({ DeviceMenu, RoomMenu }) => {
+  const menu = roomId => renderToStaticMarkup(createElement(DeviceMenu, {
+    rooms:[peer, devices.at(-1)].map(d=>({...d,tps:42})), roomId, zh:true, switchDevice(){}, close(){},
   }));
   assert.match(menu(""), /等待 3/);
   assert.match(menu("b"), /等待 1/);
-  assert.doesNotMatch(menu("b"), /等待 3/);
+  assert.match(menu("b"), /等待 3/);
+  assert.match(menu("b"), /aria-pressed="true"[^>]*><span title="Laptop"/);
+  assert.match(menu("b"), /全部设备/);
+  const decor = renderToStaticMarkup(createElement(RoomMenu,{decor:{}, zh:true, changeDecor(){}, close(){}}));
+  assert.doesNotMatch(decor, /设备房间|远端任务/);
 });
 await withDesktopModule("/src/dashboard/sessions/RemoteTaskBoard.tsx", ({ orderedDevices }) => {
   const board = { status:"ws", devices:[{ ...peer, taskCounts:{ waiting:0, errors:0, done:5, interrupted:1 } }, devices.at(-1)] };

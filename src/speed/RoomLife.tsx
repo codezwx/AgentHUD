@@ -2,6 +2,7 @@ import { appearance, isWorking } from "./roster";
 import { useState, type CSSProperties } from "react";
 import type { SpeedDevice } from "./types";
 import { remoteTasks, taskText } from "./network";
+import { formatTpsCompact } from "./format";
 import { characterId, type Worker } from "./officeModel";
 import { teams } from "./teams";
 import { sprite } from "./furnishings";
@@ -78,25 +79,40 @@ export function useDecor(room: string) {
   }
   return [decor, changeDecor] as const;
 }
-export function RoomMenu({
-  rooms,
-  roomId,
-  switchDevice,
-  decor,
-  changeDecor,
-  zh,
-  close,
-}: {
-  rooms: SpeedDevice[];
-  roomId: string;
-  switchDevice: (s: string) => void;
+export function DeviceMenu({ rooms, roomId, switchDevice, zh, close }: {
+  rooms: SpeedDevice[]; roomId: string; switchDevice: (id:string) => void; zh: boolean; close: () => void;
+}) {
+  const summaries = new Map(remoteTasks(rooms).map(d => [d.id,d.counts]));
+  const select = (id:string) => { switchDevice(id); close(); };
+  const title = zh ? "设备房间" : "Device rooms";
+  return <section className="room-panel device-panel" role="dialog" aria-label={title}
+    onKeyDown={e => { if (e.key === "Escape") close(); }}>
+    <div>
+      <strong>{title} · {rooms.length}</strong>
+      <button type="button" autoFocus onClick={close}>{zh ? "完成" : "Done"}</button>
+    </div>
+    <section className="room-task-summary">
+      <button type="button" aria-pressed={!roomId} onClick={() => select("")}>{zh ? "全部设备" : "All devices"}</button>
+      {rooms.map(d => {
+        const counts = summaries.get(d.id);
+        return <button type="button" key={d.id} aria-pressed={roomId === d.id} onClick={() => select(d.id)}>
+          <span title={d.name}>{d.name || d.id.slice(0,8)}{d.local && (zh ? " · 本机" : " · Local")}</span>
+          <span>{d.estimated && "≈"}{formatTpsCompact(d.tps)} tok/s</span>
+          {counts && <small>{taskText(counts,zh)}</small>}
+        </button>;
+      })}
+    </section>
+    {!!summaries.size && <small>{zh ? "远端任务 · 近 5 分钟" : "Remote tasks · last 5 min"}</small>}
+  </section>;
+}
+
+export function RoomMenu({ decor, changeDecor, zh, close }: {
   decor: Decor;
   changeDecor: (value: Decor) => void;
   zh: boolean;
   close: () => void;
 }) {
   const lang = zh ? 0 : 1;
-  const summaries = remoteTasks(rooms.filter(d => !roomId || d.id === roomId));
   return (
     <section
       className="room-panel"
@@ -108,32 +124,11 @@ export function RoomMenu({
     >
       <div>
         <strong>{zh ? "办公室布置" : "Studio settings"}</strong>
-        {rooms.length > 0 && (
-          <select
-            aria-label={zh ? "设备房间" : "Device room"}
-            value={roomId}
-            onChange={(e) => switchDevice(e.target.value)}
-          >
-            <option value="">{zh ? "全部设备" : "All devices"}</option>
-            {rooms.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-                {d.local ? (zh ? " · 本机" : " · Local") : ""}
-              </option>
-            ))}
-          </select>
-        )}
         <button onClick={() => changeDecor(defaults)}>{zh ? "还原" : "Reset"}</button>
         <button autoFocus onClick={close}>
           {zh ? "完成" : "Done"}
         </button>
       </div>
-      {summaries.length > 0 && <section className="room-task-summary">
-        <strong>{zh ? "远端任务 · 近 5 分钟" : "Remote tasks · last 5 min"}</strong>
-        {summaries.map(d => <button type="button" key={d.id} onClick={() => switchDevice(d.id)}>
-          <span>{d.name}</span><span>{taskText(d.counts,zh)}</span>
-        </button>)}
-      </section>}
       {keys.map((k) => (
         <div key={k} data-option={k}>
           <b>{names[k][lang]}</b>

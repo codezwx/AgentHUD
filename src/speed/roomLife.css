@@ -5,6 +5,10 @@
 .live-office .office-navigation button {
   padding: 6px 9px;
 }
+.live-office .office-navigation[data-network=true] button { font-size:13px; padding:6px 7px; }
+.live-office .office-navigation .device-toggle { background:#1e4d5a; color:#bfffee; }
+.live-office .device-panel .room-task-summary button { display:grid; grid-template-columns:minmax(0,1fr) auto; text-align:left; gap:4px 12px; }
+.live-office .device-panel small { grid-column:1/-1; opacity:.88; font-size:13px; }
 .live-office .office-navigation .room-menu-button[aria-expanded="true"] {
   color: #212632;
   background: #ffddab;
