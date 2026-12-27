@@ -28,6 +28,10 @@ export function listPrice(source:Reading["source"], raw:string): Pick<Detected,"
   const name = raw.toLowerCase().replace(/^(?:codex|chatgpt|claude|cursor)\s+/,"").replace(/[\s_-]+/g,"");
   if (source === "codex") {
     if (name === "plus") return { monthly:[20] };
+    // Lowercase "pro" is a specific Codex API tier. A display label "Pro" alone is ambiguous.
+    if (name === "prolite" || name === "prostandard") return { monthly:[100] };
+    if (raw.trim() === "pro" || ["pro(more)","promore","proextra"].includes(name)) return { monthly:[200] };
+    if (name === "promax" || name === "pro(max)") return { monthly:[500] };
     if (name === "pro") return { monthly:[100,200,500] };
     const tier = /^pro(100|200|500)$/.exec(name);
     if (tier) return { monthly:[Number(tier[1])] };

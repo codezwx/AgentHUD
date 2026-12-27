@@ -72,6 +72,12 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   const hint = [{source:"codex",plan:"Pro",until:next}];
   assert.equal(detectPlans([],[],hint,now)[0].renewal,"2027-03-05");
   assert.deepEqual(detectPlans([series[0]],[],hint,now)[0].monthly,[100,200,500]);
+  for (const [plan,price] of [["prolite",100],["pro_lite",100],["pro",200],["Pro (More)",200],["promax",500],["Pro (Max)",500]]) {
+    const [detected]=detectPlans([],[],[{source:"codex",plan,until:null,marker:"local"}],now);
+    assert.deepEqual(detected.monthly,[price]);
+    assert.equal(detected.tracking.tier,plan);
+  }
+  assert.deepEqual(detectPlans([],[],[{source:"codex",plan:"self_serve_business_prolite"}],now)[0].monthly,[]);
   const current = [{...hint[0], marker:"local"}];
   const saved = [{label:"Personal",source:"codex",tracking:{marker:"local",tier:"Plus",provider:"codex"}}];
   assert.deepEqual(detectPlans([],[],current,now)[0].tracking,{marker:"local",tier:"Pro",provider:"codex"});
