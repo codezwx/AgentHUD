@@ -11,6 +11,15 @@ const report = fields => { find("#report").textContent = JSON.stringify(fields);
 const pause = () => new Promise(resolve => setTimeout(resolve, 80));
 const check = (ok, label) => { if (!ok) throw Error(label); };
 const button = label => [...document.querySelectorAll("button")].find(b => b.innerText.trim() === label);
+const menu = name => find('button[aria-haspopup="listbox"][aria-label="' + name + '"]');
+async function choose(name, label) {
+  menu(name).click(); await pause();
+  const options = [...document.querySelectorAll('[role="option"]')];
+  const choice = options.find(o => o.innerText.trim() === label);
+  check(!!choice, "menu " + name + " option " + label);
+  choice.click(); await pause();
+  check(menu(name).getAttribute("aria-expanded")==="false", "menu closed");
+}
 async function setInput(element, value) {
   const select = element.tagName === "SELECT";
   Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype, "value").set.call(element, value);
@@ -71,18 +80,20 @@ async function run() {
   button("等待回答 · 1").click();
   await pause();
   check(metrics()[2] === "6", "priority reset");
-  const project = find('[aria-label="全部项目"]');
-  await setInput(project, "/other");
-  check(metrics()[2] === "2" && metrics()[3].includes("1.00") && find('[aria-label="全部效率线索"]').innerText.includes("上下文增长 · 0"), "project facets");
-  await setInput(project, "");
-  await setInput(find('[aria-label="全部效率线索"]'), "growth");
+  await choose("全部项目", "/other");
+  menu("全部效率线索").click(); await pause();
+  check(metrics()[2] === "2" && metrics()[3].includes("1.00") && find('[role=listbox]').innerText.includes("上下文增长 · 0"), "project facets");
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})); await pause();
+  check(document.activeElement === menu("全部效率线索"), "Esc restores focus");
+  await choose("全部项目", "全部项目");
+  await choose("全部效率线索", "上下文增长 · 1");
   check(metrics()[2] === "4" && metrics()[3].includes("2.00"), "filtered requests and group cost");
   await setInput(find(".db-center__filters input"), "no-match");
   check(metrics()[2] === "0", "empty KPIs");
   button("清除筛选").click();
   await pause();
   check(metrics()[2] === "6", "clear filters");
-  await setInput(find('[aria-label="全部效率线索"]'), "growth");
+  await choose("全部效率线索", "上下文增长 · 1");
   check(document.querySelectorAll(".db-center__name").length === 1, "efficiency filter");
   find(".db-center__clues button").click();
   check(opened === "child", "click goes to evidence session");
@@ -97,7 +108,7 @@ async function run() {
   find(".db-main").dispatchEvent(new Event("scroll"));
   render(false); await pause();
   render(true); await pause();
-  check(button("详细视图") && find('[aria-label="全部效率线索"]').value === "growth" && find(".db-main").scrollTop === 55 &&
+  check(button("详细视图") && menu("全部效率线索").innerText.includes("上下文增长") && find(".db-main").scrollTop === 55 &&
     document.querySelectorAll(".db-center__member").length === 2, "restore task selection and scroll");
   find(".db-plans summary").click();
   button("+ Codex Plus").click(); await pause();

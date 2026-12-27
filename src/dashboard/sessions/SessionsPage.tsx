@@ -1,6 +1,7 @@
 /** 实时会话、任务时间线与上下文趋势使用相同的窗口统计口径。 */
 import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { Metric } from "./SessionMetric";
+import "./sessionAnalysis.css";
 import { estimatedCost, projectName, reminderWindow, targetName } from "./taskTimeline";
 import { lazy, memo, Suspense, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import type { CenterView } from "./TaskCenter";
@@ -8,7 +9,7 @@ import type { TFn } from "../../i18n";
 import { useI18n } from "../../i18n";
 import { AlertBanner, EmptyState } from "../../layout";
 import { DropdownMenu } from "../../DropdownMenu";
-import { formatTokensLocale } from "../../format";
+import { sessionTokens } from "./sessionTokens";
 import { BudgetPanel } from "./BudgetPanel";
 import { useCurrencyPref } from "../settings/currencyPref";
 import { costOf } from "../overview/derive";
@@ -37,9 +38,6 @@ const WINDOWS = [1, 6, 24, 72];
 /** 状态筛选 */
 type StateFilter = "all" | "running" | "idle";
 
-/** 数字本地化用的语言（formatTokensLocale 的入参口径） */
-type NumLocale = "zh" | "en";
-
 /** 本地时间 HH:mm:ss */
 function timeText(ms: number): string {
   const d = new Date(ms);
@@ -62,13 +60,14 @@ function relativeText(t: TFn, ms: number, now: number): string {
   return t("dashboard.sessions.relDays", { n: Math.floor(diff / 86_400_000) });
 }
 
-function usageBreakdown(t: TFn, session: LiveSession) {
+function usageBreakdown(t: TFn, session: LiveSession, exact = false) {
+  const count = (n: number) => exact ? n.toLocaleString() : sessionTokens(n);
   if (!session.total_tokens) return t("dashboard.sessions.context.empty");
   return t("dashboard.sessions.breakdown", {
-    total: session.total_tokens.toLocaleString(),
-    input: session.input_tokens.toLocaleString(),
-    cached: session.cache_read_tokens.toLocaleString(),
-    output: session.output_tokens.toLocaleString(),
+    total: count(session.total_tokens),
+    input: count(session.input_tokens),
+    cached: count(session.cache_read_tokens),
+    output: count(session.output_tokens),
   });
 }
 
@@ -90,10 +89,8 @@ function StateDot({ state }: { state: LiveSession["state"] }) {
 /** 上下文水位的小型进度条（只有模型窗口已知时才给出比例） */
 function ContextMeter({
   session,
-  locale,
 }: {
   session: LiveSession;
-  locale: NumLocale;
 }) {
   const { t } = useI18n();
   if (!session.context_last) return <span title={t("dashboard.sessions.context.empty")}>—</span>;
@@ -104,11 +101,11 @@ function ContextMeter({
       : null;
   return (
     <div className="db-sessions__context">
-      <span className="num">{formatTokensLocale(session.context_last, locale)}</span>
+      <span className="num">{sessionTokens(session.context_last)}</span>
       {ratio != null && (
         <span
           className="db-sessions__meter"
-          title={`${formatTokensLocale(session.context_last, locale)} / ${formatTokensLocale(limit!, locale)}`}
+          title={`${sessionTokens(session.context_last)} / ${sessionTokens(limit!)}`}
         >
           <span
             className={`db-sessions__meter-fill${
@@ -140,7 +137,7 @@ const LiveTable = memo(function LiveTable({
   currency: Currency;
   onOpen: (session: LiveSession) => void;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   return (
     <div className="db-table-wrap">
       <table className="db-table db-sessions-table">
@@ -228,21 +225,21 @@ const LiveTable = memo(function LiveTable({
                   {session.requests}
                 </td>
                 <td className="db-table__num db-sessions__col-tokens num">
-                  <div title={usageBreakdown(t, session)}>
+                  <div title={usageBreakdown(t, session, true)}>
                     <strong>
-                      {session.total_tokens ? formatTokensLocale(session.total_tokens, locale) : "—"}
+                      {session.total_tokens ? sessionTokens(session.total_tokens) : "—"}
                     </strong>
                     {session.total_tokens > 0 && (
                       <span className="db-sessions__tokens db-sessions__model">
-                        {formatTokensLocale(session.input_tokens, locale)}
+                        {sessionTokens(session.input_tokens)}
                         <span className="db-sessions__slash"> / </span>
-                        {formatTokensLocale(session.output_tokens, locale)}
+                        {sessionTokens(session.output_tokens)}
                       </span>
                     )}
                   </div>
                 </td>
                 <td className="db-table__num db-sessions__col-context">
-                  <ContextMeter session={session} locale={locale} />
+                  <ContextMeter session={session} />
                 </td>
                 <td className="db-table__num db-sessions__col-cost num"
                   title={session.unpriced_requests ? t("dashboard.sessions.cost.partial", { n: session.unpriced_requests }) : undefined}>
@@ -300,10 +297,8 @@ function ChartCursor({ points, xOf, yOf }: {
 /** 上下文水位曲线（纯 SVG 手绘，与项目其它图表同一做法，零图表依赖） */
 function ContextChart({
   context,
-  locale,
 }: {
   context: LiveSession;
-  locale: NumLocale;
 }) {
   const { t } = useI18n();
   const points = context.points;
@@ -423,7 +418,7 @@ function ContextChart({
               textAnchor="end"
               className="db-sessions__limit-label"
             >
-              {t("dashboard.sessions.context.limit")} · {formatTokensLocale(context.context_limit!, locale)}
+              {t("dashboard.sessions.context.limit")} · {sessionTokens(context.context_limit!)}
             </text>
           </>
         )}
@@ -432,7 +427,7 @@ function ContextChart({
         {[0, 0.5, 1].map((fraction) => (
           <text key={fraction} x={padX - 6} y={geometry.yOf(geometry.ymax * fraction) + 4}
             textAnchor="end" className="db-sessions__axis">
-            {formatTokensLocale(Math.round(geometry.ymax * fraction), locale)}
+            {sessionTokens(Math.round(geometry.ymax * fraction))}
           </text>
         ))}
         {points.length === 1 && (
@@ -500,7 +495,7 @@ function ContextPanel({
   onPick: (session: LiveSession) => void;
   now: number;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const { currency } = useCurrencyPref();
 
   const index = useMemo(() => sessions.findIndex(
@@ -539,7 +534,7 @@ function ContextPanel({
                 {name || t("dashboard.sessions.unlabeled")}
               </span>
               <span className="db-sessions__pick-meta num">
-                {session.total_tokens ? formatTokensLocale(session.total_tokens, locale) + " tokens" : "—"} ·{" "}
+                {session.total_tokens ? sessionTokens(session.total_tokens) + " tokens" : "—"} ·{" "}
                 {session.requests} {t("dashboard.sessions.context.requests")}
               </span>
             </button>
@@ -565,7 +560,7 @@ function ContextPanel({
                   {context.requests} {t("dashboard.sessions.context.requests")} · {projectName(context)}
                 </p>
                 <p className="db-sessions__detail-sub num">
-                  {context.total_tokens > 0 && usageBreakdown(t, context)}
+                  {context.total_tokens > 0 && <span title={usageBreakdown(t, context, true)}>{usageBreakdown(t, context)}</span>}
                 </p>
               </div>
               <span className="db-sessions__detail-cost num">
@@ -579,7 +574,7 @@ function ContextPanel({
                   {t("dashboard.sessions.context.current")}
                 </span>
                 <strong className="num">
-                  {context.context_last ? formatTokensLocale(context.context_last, locale) : "—"}
+                  {context.context_last ? sessionTokens(context.context_last) : "—"}
                 </strong>
               </div>
               <div>
@@ -587,7 +582,7 @@ function ContextPanel({
                   {t("dashboard.sessions.context.peak")}
                 </span>
                 <strong className="num">
-                  {context.context_peak ? formatTokensLocale(context.context_peak, locale) : "—"}
+                  {context.context_peak ? sessionTokens(context.context_peak) : "—"}
                 </strong>
               </div>
               <div>
@@ -596,7 +591,7 @@ function ContextPanel({
                 </span>
                 <strong className="num">
                   {context.context_limit != null
-                    ? formatTokensLocale(context.context_limit, locale)
+                    ? sessionTokens(context.context_limit)
                     : t("dashboard.sessions.context.limitUnknown")}
                 </strong>
               </div>
@@ -612,11 +607,11 @@ function ContextPanel({
               <p className="db-sessions__detail-sub">
                 {t("dashboard.sessions.remaining", {
                   percent: (100 * context.context_last / context.context_limit).toFixed(1),
-                  left: Math.max(0, context.context_limit - context.context_last).toLocaleString(),
+                  left: sessionTokens(Math.max(0, context.context_limit - context.context_last)),
                 })}
               </p>
             )}
-            <ContextChart context={context} locale={locale} />
+            <ContextChart context={context} />
             <p className="db-sessions__note">
               {context.context_last > 0 && t("dashboard.sessions.context.note")}
             </p>
@@ -632,7 +627,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   initialTab?: "live" | "tasks";
   reminder?: TaskReminder;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [tab, setTab] = useState<"live" | "center" | "tasks" | "context" | "daily">(initialTab);
   const [windowHours, setWindowHours] = useState(() => reminderWindow(reminder, Date.now()));
   const [landing, setLanding] = useState(reminder);
@@ -702,7 +697,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   const isFilteredEmpty = !isEmpty && filtered.length === 0;
 
   return (
-    <div className="db-page">
+    <div className="db-page db-session-page">
       <header className="db-page__header">
         <PageTitleWithDesc title={t("dashboard.sessions")} desc={t(daily ? "dashboard.daily.scope" : "dashboard.sessions.desc")} />
         <div className="db-page__actions">
@@ -791,13 +786,13 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         />
         <Metric
           label={t("dashboard.sessions.metricTokens")}
-          value={formatTokensLocale(totalTokens, locale)}
+          value={sessionTokens(totalTokens)}
           title={totalTokens.toLocaleString()}
           sub={t("dashboard.sessions.windowOption", { hours: windowHours })}
         />
         <Metric
           label={t("dashboard.sessions.metricRequests")}
-          value={String(totalRequests)}
+          value={totalRequests.toLocaleString()}
           sub={t("dashboard.sessions.metricSessions") + ` ${sessions.length}`}
         />
         <Metric
@@ -896,7 +891,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
           )}
         </Card>
       ) : tab === "tasks" ? (
-        <Card title={t("dashboard.sessions.tabTasks")} sub={t("dashboard.sessions.tasks.desc")}>
+        <Card className="db-timeline-card" title={t("dashboard.sessions.tabTasks")} hint={t("dashboard.sessions.tasks.desc")} sub="Codex · Claude Code">
           <Suspense fallback={<Skeleton className="h-24 w-full" />}>
             <TaskTimeline
               reminder={landing}

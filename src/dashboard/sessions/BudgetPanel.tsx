@@ -1,3 +1,5 @@
+import { AnalysisSelect } from "../AnalysisSelect";
+import { sessionTokens } from "./sessionTokens";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession } from "../../types";
@@ -66,7 +68,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
     setSpike(!!r.spike);
     panel.current?.querySelector("input")?.focus();
   };
-  return <details className="db-project-cost db-budgets" ref={panel}>
+  return <details className="db-project-cost db-budgets db-analysis-fold" ref={panel}>
     <summary>{t("dashboard.sessions.budget.title")} · {rules.length}</summary>
     <p>{t("dashboard.sessions.budget.scope")}</p>
     <form className="db-ranking__filters" onSubmit={event => {
@@ -90,16 +92,13 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
         } catch { setPickerError(true); }
       }}>{t("dashboard.agentAssets.select.chooseDir")}</button>
       {pickerError && <span role="alert">{t("dashboard.agentAssets.select.chooseDirFailed")}</span>}
-      <select value={cycle} aria-label={t("dashboard.sessions.budget.cycle")} onChange={e => setCycle(e.target.value as Cycle)}>
-        <option value="day">{t("dashboard.sessions.budget.day")}</option>
-        <option value="month">{t("dashboard.sessions.budget.month")}</option>
-      </select>
+      <AnalysisSelect name={t("dashboard.sessions.budget.cycle")} value={cycle} onChange={v => setCycle(v as Cycle)}
+        options={[{value:"day", label:t("dashboard.sessions.budget.day")}, {value:"month", label:t("dashboard.sessions.budget.month")}]} />
       <input type="number" min="0.01" max="1000000000000" step="0.01" required value={value}
         aria-label={t("dashboard.sessions.budget.limit")} placeholder={t("dashboard.sessions.budget.limit")}
         onChange={e => setValue(e.target.value)} />
-      <select value={unit} aria-label={t("dashboard.sessions.budget.unit")} onChange={e => setUnit(e.target.value as Currency)}>
-        <option value="usd">USD</option><option value="cny">CNY</option>
-      </select>
+      <AnalysisSelect name={t("dashboard.sessions.budget.unit")} value={unit} onChange={v => setUnit(v as Currency)}
+        options={[{value:"usd",label:"USD"},{value:"cny",label:"CNY"}]} />
       <label>{t("dashboard.sessions.budget.warn")} <input type="number" min="1" max="99" step="1" required
         value={warn} onChange={e => setWarn(e.target.value)} /> %</label>
       <label><input type="checkbox" checked={background} onChange={e => setBackground(e.target.checked)} />
@@ -192,7 +191,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
             <SessionPager page={current} pages={pages} onChange={setPage} />
             {row.tasks.slice(current * PICK_SIZE, (current + 1) * PICK_SIZE).map(({ group, amount, missing }) => <details key={group.key}>
               <summary>{targetName(group.root)} · {sourceLabel(group.root.source)} · {stamp(group.end)} · {missing && missing >= group.requests ? "—" : money(amount) + (missing ? "*" : "")}</summary>
-              <p>{group.requests} {t("dashboard.sessions.colRequests")} · {group.tokens.toLocaleString()} tokens · {t("dashboard.sessions.cost.agents")} {money(group.members.reduce((sum, m) =>
+              <p>{group.requests} {t("dashboard.sessions.colRequests")} · <span title={group.tokens.toLocaleString()}>{sessionTokens(group.tokens)} tokens</span> · {t("dashboard.sessions.cost.agents")} {money(group.members.reduce((sum, m) =>
                 sum + (m.depth ? (rule.currency === "usd" ? m.session.cost_usd : m.session.cost_cny) : 0), 0))}</p>
               {taskCosts(group)?.models.map(m => <p key={m.model_id}>{m.model_id || t("dashboard.sessions.cost.unknown")} · {m.unpriced_requests && m.unpriced_requests >= m.requests ? "—" : money(rule.currency === "usd" ? m.cost_usd : m.cost_cny) + (m.unpriced_requests ? "*" : "")}</p>)}
             </details>)}

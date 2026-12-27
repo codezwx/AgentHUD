@@ -1,3 +1,5 @@
+import { AnalysisSelect } from "../AnalysisSelect";
+import { sessionTokens } from "./sessionTokens";
 import { useMemo, useState } from "react";
 import { SessionPager } from "./SessionPager";
 import { useI18n } from "../../i18n";
@@ -16,7 +18,7 @@ export function TaskInsightsPanel({ members, selected, top, totalUsd, currency, 
   onPick: (session: LiveSession, row: TaskRequest) => void;
   onInspect: (session: LiveSession, tools: boolean) => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const issues = useMemo(() => taskIssues(members), [members]);
   const summary = taskHighlights(members, top, totalUsd);
   if (!summary || !selected.insights) return null;
@@ -25,7 +27,7 @@ export function TaskInsightsPanel({ members, selected, top, totalUsd, currency, 
   const sessionDetails = phases || last_switch || selected.source === "claude";
   if (!failures && share == null && !agent && !sessionDetails && !issues.rows.length) return null;
   const money = (usd: number, cny: number) => formatTaskCost(currency === "usd" ? usd : cny, currency);
-  const count = (n: number) => Math.round(n).toLocaleString(locale);
+  const count = (n: number) => sessionTokens(Math.round(n));
   const before = phases?.[0].cache_ratio;
   const after = phases?.[1].cache_ratio;
   const delta = before != null && after != null ? (after - before) * 100 : null;
@@ -108,18 +110,18 @@ function IssueList({ issues, currency, onPick }: {
       {issues.total == null ? <p>{t("dashboard.sessions.insights.recentOnly")}</p>
         : issues.total > n && <p>{t("dashboard.sessions.insights.limited", { n })}</p>}
       <div className="db-task-issues__filters">
-        <select aria-label={t("dashboard.sessions.insights.kind")} value={kind}
-          onChange={e => { setKind(e.target.value); setPage(0); }}>
-          <option value="all">{t("dashboard.sessions.insights.allKinds")}</option>
-          <option value="failure">{t("dashboard.logs.statusFailed")}</option>
-          <option value="retry">{t("dashboard.sessions.insights.retried")}</option>
-        </select>
-        <select aria-label={t("dashboard.sessions.insights.origin")} value={scope}
-          onChange={e => { setScope(e.target.value); setPage(0); }}>
-          <option value="all">{t("dashboard.sessions.insights.allSessions")}</option>
-          <option value="root">{t("dashboard.sessions.insights.root")}</option>
-          <option value="agents">{t("dashboard.sessions.tasks.agent")}</option>
-        </select>
+        <AnalysisSelect name={t("dashboard.sessions.insights.kind")} value={kind} active={kind !== "all"}
+          onChange={v => { setKind(v); setPage(0); }} options={[
+            {value:"all",label:t("dashboard.sessions.insights.allKinds")},
+            {value:"failure",label:t("dashboard.logs.statusFailed")},
+            {value:"retry",label:t("dashboard.sessions.insights.retried")},
+          ]} />
+        <AnalysisSelect name={t("dashboard.sessions.insights.origin")} value={scope} active={scope !== "all"}
+          onChange={v => { setScope(v); setPage(0); }} options={[
+            {value:"all",label:t("dashboard.sessions.insights.allSessions")},
+            {value:"root",label:t("dashboard.sessions.insights.root")},
+            {value:"agents",label:t("dashboard.sessions.tasks.agent")},
+          ]} />
       </div>
       {items.length ? <>
         <p>{t("dashboard.sessions.insights.subtotal", { n: items.length,

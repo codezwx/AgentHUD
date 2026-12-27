@@ -1,3 +1,4 @@
+import { sessionTokens } from "./sessionTokens";
 import { useMemo, useState } from "react";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession, TaskRequest } from "../../types";
@@ -66,10 +67,11 @@ type Actions = {
 
 function Amount({ row, currency }: { row: Totals; currency: Currency }) {
   const { t } = useI18n();
-  return <>
+  const missing = row.missing > 0 ? t("dashboard.sessions.cost.missing", {n:row.missing}) : undefined;
+  return <span className="db-project-amount" title={missing}>
     {row.missing && row.missing >= row.requests ? "—" : formatTaskCost(row.amount, currency)}
-    {row.missing > 0 && <small>{t("dashboard.sessions.cost.missing", { n: row.missing })}</small>}
-  </>;
+    {missing && <sup aria-label={missing}>*</sup>}
+  </span>;
 }
 
 function ProjectDetail({ project, currency, onView, onPick }: Actions & { project: Project; currency: Currency }) {
@@ -93,7 +95,7 @@ function ProjectDetail({ project, currency, onView, onPick }: Actions & { projec
         <tbody>{models.map(([name, row]) => <tr key={name}>
           <td>{name || t("dashboard.sessions.cost.unknown")}</td>
           <td>{row.requests.toLocaleString(locale)}</td>
-          <td>{row.tokens.toLocaleString(locale)}</td>
+          <td title={row.tokens.toLocaleString(locale)}>{sessionTokens(row.tokens)}</td>
           <td><Amount row={row} currency={currency} /></td>
         </tr>)}</tbody>
       </table>
@@ -135,41 +137,63 @@ export function ProjectCosts({ groups, currency, onView, onPick }: Actions & { g
   const label = (p: Project) => p.path || t("dashboard.sessions.noProject");
   const match = query.trim().toLowerCase();
   const filtered = match ? projects.filter(p => label(p).toLowerCase().includes(match)) : projects;
+  const tokenTotal = filtered.reduce((sum, p) => sum + p.tokens, 0);
+  const missing = filtered.reduce((sum, p) => sum + p.missing, 0);
   const index = filtered.findIndex(p => p.path === selected);
   const pages = Math.ceil(filtered.length / PICK_SIZE);
   const current = index >= 0 ? Math.floor(index / PICK_SIZE) : Math.max(0, Math.min(page, pages - 1));
   const start = current * PICK_SIZE;
-  return <details className="db-project-cost" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="db-project-cost db-project-analysis db-analysis-fold" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("dashboard.sessions.project.title")}</summary>
     {open && <>
-      <p>{t("dashboard.sessions.project.scope")}</p>
-      <input type="search" value={query} aria-label={t("dashboard.sessions.project.search")}
-        placeholder={t("dashboard.sessions.project.search")} onChange={e => {
-          setQuery(e.target.value); setSelected(null); setPage(0);
-        }} />
+      <div className="db-project-toolbar">
+        <div>
+          <strong>{locale === "zh" ? filtered.length + " 个项目" : "Projects · " + filtered.length}</strong>
+          <span title={tokenTotal.toLocaleString(locale)}>{sessionTokens(tokenTotal)} Tokens</span>
+          {missing > 0 && <span className="db-project-missing">* {t("dashboard.sessions.cost.missing", {n:missing})}</span>}
+        </div>
+        <label>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>
+          </svg>
+          <input type="search" value={query} aria-label={t("dashboard.sessions.project.search")}
+            placeholder={t("dashboard.sessions.project.search")} onChange={e => {
+              setQuery(e.target.value); setSelected(null); setPage(0);
+            }} />
+        </label>
+      </div>
       <SessionPager page={current} pages={pages} onChange={next => { setSelected(null); setPage(next); }} />
       {!filtered.length ? <p role="status">{t("dashboard.sessions.project.empty")}</p> :
         <div className="db-ranking__scroll">
-          <table>
+          <table className="db-project-table">
             <thead><tr>
               <th>{t("dashboard.sessions.project.name")}</th>
               <th>{t("dashboard.sessions.rank.task")}</th>
               <th>Tokens</th>
-              <th>{t("dashboard.sessions.cost.knownSubtotal")}</th>
+              <th aria-sort="descending">{t("dashboard.sessions.cost.knownSubtotal")} ↓</th>
               <th>{t("dashboard.sessions.cost.agents")}</th>
             </tr></thead>
-            <tbody>{filtered.slice(start, start + PICK_SIZE).map(p => <tr key={p.path}>
-              <td><button className="db-linkbtn" type="button" aria-expanded={p.path === selected}
-                onClick={() => { setPage(current); setSelected(p.path === selected ? null : p.path); }}>
-                {label(p)}
+            <tbody>{filtered.slice(start, start + PICK_SIZE).map(p => <tr key={p.path} data-selected={p.path === selected}>
+              <td><button className="db-project-link" type="button" aria-expanded={p.path === selected}
+                title={label(p)} onClick={() => { setPage(current); setSelected(p.path === selected ? null : p.path); }}>
+                <svg viewBox="0 0 24 24" strokeWidth="1.65" fill="none" stroke="currentColor" aria-hidden="true">
+                  <path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/>
+                </svg>
+                <span>{label(p)}</span>
               </button></td>
               <td>{p.tasks.length.toLocaleString(locale)}</td>
-              <td>{p.tokens.toLocaleString(locale)}</td>
+              <td title={p.tokens.toLocaleString(locale) + " Tokens" + (tokenTotal ? " · " + (100*p.tokens/tokenTotal).toFixed(1) + "%" : "")}>
+                <div className="db-project-tokens">
+                  <span aria-hidden="true"><i style={{width:(tokenTotal ? 100*p.tokens/tokenTotal : 0) + "%"}} /></span>
+                  {sessionTokens(p.tokens)}
+                </div>
+              </td>
               <td><Amount row={p} currency={currency} /></td>
               <td><Amount row={p.agents} currency={currency} /></td>
             </tr>)}</tbody>
           </table>
         </div>}
+      {filtered.length > 0 && <p className="db-project-note">{t("dashboard.sessions.project.scope")}</p>}
       {index >= 0 && <ProjectDetail key={selected} project={filtered[index]} currency={currency}
         onView={onView} onPick={onPick} />}
     </>}

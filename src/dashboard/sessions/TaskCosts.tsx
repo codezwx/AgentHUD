@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { formatTokensLocale } from "../../format";
+import { sessionTokens } from "./sessionTokens";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession, TaskCostBreakdown, TaskRequest, TaskRetryStats } from "../../types";
 import { costOf } from "../overview/derive";
@@ -58,7 +58,7 @@ export function TaskCosts({ costs, currency, missing, taskMembers, selected, onI
   onInspect?: (session: LiveSession, tools: boolean) => void;
   initiallyOpen?: boolean;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [open, setOpen] = useState(initiallyOpen);
   const { main, agents, total, models } = costs;
   const breakdown = total.cost_breakdown;
@@ -251,7 +251,7 @@ export function TaskCosts({ costs, currency, missing, taskMembers, selected, onI
               <td>{row.model_id || t("dashboard.sessions.cost.unknown")}</td>
               <td className="db-table__num num">{row.requests.toLocaleString()}</td>
               <td className="db-table__num num" title={row.total_tokens.toLocaleString()}>
-                {formatTokensLocale(row.total_tokens, locale)}
+                {sessionTokens(row.total_tokens)}
               </td>
               <td className="db-table__num num">{amount(row)}</td>
             </tr>

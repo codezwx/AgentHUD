@@ -1,7 +1,8 @@
+import { AnalysisSelect } from "../AnalysisSelect";
 import { useEffect, useLayoutEffect, useRef, type RefObject, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Currency, LiveSession } from "../../types";
-import { formatTokensLocale } from "../../format";
+import { sessionTokens } from "./sessionTokens";
 import { useI18n } from "../../i18n";
 import { sourceLabel } from "../logs/model";
 import { Card } from "../primitives";
@@ -88,7 +89,7 @@ function MemberList({ group, currency, missing, open, page, setPage }: {
       return <button type="button" key={session.session_id} className="db-center__member" onClick={() => open(session)}
         title={session.session_id} style={{ paddingInlineStart: 10 + Math.min(depth, 6)*14 }}>
         <span>{depth ? "↳ " : ""}<b>{role} · {session.session_id.slice(-6)}</b> {targetName(session)}</span>
-        <span>{session.model_id} · {formatTokensLocale(session.total_tokens, locale)} tokens
+        <span title={session.total_tokens.toLocaleString() + " tokens"}>{session.model_id} · {sessionTokens(session.total_tokens)} tokens
           {tokenShare != null && " (" + tokenShare.toFixed(1) + "%)"}
           {" · "}{estimatedCost(amount, currency, session.unpriced_requests)}
           {costShare != null && " (" + costShare.toFixed(1) + "%)"}</span>
@@ -107,6 +108,9 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
   const [memberPage,setMemberPage] = useState(restored?.memberPage ?? 0);
   const [compact, setCompact] = useState(restored?.compact ?? false);
   const [page,setPage] = useState(restored?.page ?? 0);
+  function filter(setter: (value:string) => void) {
+    return (value:string) => { setter(value); setPage(0); };
+  }
   const [project,setProject] = useState(restored?.project ?? "");
   const [source,setSource] = useState(restored?.source ?? "");
   const [state,setState] = useState(restored?.state ?? "");
@@ -166,16 +170,16 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
     <div ref={anchor} className="db-metrics db-sessions__metrics db-center__metrics">
       <Metric label={t("dashboard.sessions.metricRunning")} value={String(totals.active)}
         sub={visible.length + " " + text.tasks} />
-      <Metric label={t("dashboard.sessions.metricTokens")} value={formatTokensLocale(totals.tokens, locale)}
+      <Metric label={t("dashboard.sessions.metricTokens")} value={sessionTokens(totals.tokens)}
         title={totals.tokens.toLocaleString()} sub={windowHours ? t("dashboard.sessions.windowOption", { hours: windowHours }) : undefined} />
-      <Metric label={t("dashboard.sessions.metricRequests")} value={String(totals.requests)}
+      <Metric label={t("dashboard.sessions.metricRequests")} value={totals.requests.toLocaleString()}
         sub={t("dashboard.sessions.metricSessions") + " " + totals.sessions} />
       <Metric label={t("dashboard.sessions.metricCost")} value={estimatedCost(totals.cost, currency, totals.missing)}
         title={totals.missing ? t("dashboard.sessions.cost.partial", { n: totals.missing }) : undefined}
         sub={totals.missing ? t("dashboard.sessions.cost.missing", { n: totals.missing }) :
           filtered ? (locale === "zh" ? "筛选结果" : "Filtered tasks") : text.projects} />
     </div>
-    <Card title={t("dashboard.sessions.tabCenter")} sub={text.scope}>
+    <Card title={t("dashboard.sessions.tabCenter")} hint={text.scope} className="db-center-card">
     <div className="db-center__attention" role="group" aria-label={locale === "zh" ? "优先处理" : "Needs attention"}>
       {(["waiting", "error"] as const).map(kind => {
         const count = byClue.filter(v => v.status === kind).length;
@@ -187,30 +191,28 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
       })}
       <span>{locale === "zh" ? "等待最久的任务优先，其次为出错任务" : "Longest waits first, then errors"}</span>
     </div>
-    <p className="db-set-note">{text.signals}</p>
-    <details className="db-set-note"><summary>{locale === "zh" ? "效率线索说明" : "How signals work"}</summary>{text.criteria}</details>
-    <div className="db-ranking__filters db-center__filters" onChange={() => setPage(0)}>
-      <select aria-label={t("dashboard.sessions.sourceAll")} value={source} onChange={e => setSource(e.target.value)}>
-        <option value="">{t("dashboard.sessions.sourceAll")}</option>
-        {sources.map(id => <option key={id} value={id}>{sourceLabel(id)}</option>)}
-      </select>
-      <select aria-label={text.projects} value={project} onChange={e => setProject(e.target.value)}>
-        <option value="">{text.projects}</option>
-        {projects.map(path => <option key={path} value={path}>{path}</option>)}
-      </select>
-      <select aria-label={t("dashboard.sessions.stateAll")} value={state} onChange={e => setState(e.target.value)}>
-        <option value="">{t("dashboard.sessions.stateAll")}</option>
-        {[...states, "active", "idle"].map(s => <option key={s} value={s}>
-          {s === "active" ? t("dashboard.sessions.metricRunning") : s === "idle" ? t("dashboard.sessions.stateIdle") : text[s as Signal]} · {byClue.filter(v => v.status === s).length}
-        </option>)}
-      </select>
-      <select aria-label={text.clues} value={clue} onChange={e => setClue(e.target.value)}>
-        <option value="">{text.clues}</option>
-        {clueKinds.map(k => <option key={k} value={k}>{text[k]} · {byState.filter(v => v.clues.some(c => c.kind === k)).length}</option>)}
-      </select>
+    <div className="db-center__filters">
+      <AnalysisSelect name={text.projects} value={project} active={!!project} onChange={filter(setProject)}
+        options={[{value:"",label:text.projects}, ...projects.map(value => ({value,label:value}))]} />
+      <AnalysisSelect name={t("dashboard.sessions.sourceAll")} value={source} active={!!source} onChange={filter(setSource)}
+        options={[{value:"",label:t("dashboard.sessions.sourceAll")}, ...sources.map(value => ({value,label:sourceLabel(value)}))]} />
+      <AnalysisSelect name={t("dashboard.sessions.stateAll")} value={state} active={!!state} onChange={filter(setState)}
+        options={[{value:"",label:t("dashboard.sessions.stateAll")}, ...([...states, "active", "idle"] as const).map(value => ({
+          value, label:(value === "active" ? t("dashboard.sessions.metricRunning") :
+            value === "idle" ? t("dashboard.sessions.stateIdle") : text[value]) + " · " + byClue.filter(v => v.status === value).length,
+        }))]} />
+      <AnalysisSelect name={text.clues} value={clue} active={!!clue} onChange={filter(setClue)}
+        options={[{value:"",label:text.clues}, ...clueKinds.map(value => ({
+          value, label:text[value] + " · " + byState.filter(v => v.clues.some(c => c.kind === value)).length,
+        }))]} />
       <input className="db-search" type="search" aria-label={t("dashboard.sessions.search")}
-        placeholder={t("dashboard.sessions.search")} value={query} onChange={e => setQuery(e.target.value)} />
-      <span>{visible.length} {text.tasks}</span>
+        placeholder={t("dashboard.sessions.search")} value={query} onChange={e => filter(setQuery)(e.target.value)} />
+    </div>
+    <div className="db-center__tools">
+      <strong>{visible.length} {text.tasks}</strong>
+      <details className="db-center__guide"><summary>{locale === "zh" ? "状态与效率说明" : "About signals"}</summary>
+        <p>{text.signals}</p><p>{text.criteria}</p>
+      </details>
       <button type="button" className="db-linkbtn" aria-pressed={compact} onClick={() => setCompact(!compact)}>
         {compact ? (locale === "zh" ? "详细视图" : "Show details") : (locale === "zh" ? "紧凑视图" : "Compact view")}
       </button>
@@ -236,7 +238,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
           title={root.session_id}>{targetName(root) || root.model_id || "—"}</button>
         <div className="db-center__stats">
           <span>{text.latest} {stamp(group.end)}</span><span>{group.requests} {text.requests}</span>
-          <span>{formatTokensLocale(group.tokens,locale)} tokens</span>
+          <span title={group.tokens.toLocaleString()}>{sessionTokens(group.tokens)} tokens</span>
           {root.speed_tps != null && <span>{text.average} {root.speed_tps.toFixed(1)} tok/s</span>}
           {group.members.length>1 && <button type="button" className="db-linkbtn" aria-expanded={show}
             onClick={() => { setMemberPage(0); setExpanded(show ? "" : group.key); }}>{show ? "▾" : "▸"} {group.members.length-1} {text.children}</button>}
@@ -245,7 +247,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
           {clues.map(c => <button type="button" key={c.kind} className="db-linkbtn"
             title={targetName(c.session)} onClick={() => open(c.session)}>
             {text[c.kind]} {c.kind === "cache" ? c.value.toFixed(1) + " pp" :
-              c.kind === "growth" ? "+" + formatTokensLocale(Math.round(c.value), locale) + " tokens" :
+              c.kind === "growth" ? "+" + sessionTokens(Math.round(c.value)) + " tokens" :
               c.kind === "agents" ? estimatedCost(c.value, currency) + " · " + ((c.share ?? 0) * 100).toFixed(1) + "%" : c.value}
           </button>)}
         </div>}

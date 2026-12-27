@@ -1,3 +1,4 @@
+import { AnalysisSelect } from "../AnalysisSelect";
 import { useMemo, useState } from "react";
 import { useI18n } from "../../i18n";
 import type { Currency } from "../../types";
@@ -77,20 +78,17 @@ export function TaskRanking({ groups, currency, pair, onView, onPair }: {
   };
   const base = groups.find(group => group.key === pair[0]);
   const select = (key: "source" | "model" | "project", label: string, options: string[]) => (
-    <select aria-label={label} value={filters[key]} onChange={e => update({ [key]: e.target.value })}>
-      <option value="">{label}</option>
-      {filters[key] && !options.includes(filters[key]) && <option disabled value={filters[key]}>{filters[key]}</option>}
-      {options.map(value => <option key={value} value={value}>
-        {key === "source" ? sourceLabel(value) : value}
-      </option>)}
-    </select>
+    <AnalysisSelect name={label} value={filters[key]} active={!!filters[key]} onChange={v => update({ [key]: v })}
+      options={[{value:"",label}, ...options.map(value => ({
+        value, label:key === "source" ? sourceLabel(value) : value,
+      }))]} />
   );
   const headers = [
     ["cost", t("dashboard.sessions.cost.estimate")],
     ["retries", t("dashboard.sessions.cost.retryAttempts")],
     ["cache", t("dashboard.sessions.compare.cache")],
   ] as const;
-  return <details className="db-ranking" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details className="db-ranking db-analysis-fold" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>{t("dashboard.sessions.rank.title")}</summary>
     {data && <>
       <div className="db-ranking__filters">

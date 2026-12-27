@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { saveReport } from "../../api";
-import { formatTokensLocale } from "../../format";
+import { sessionTokens } from "./sessionTokens";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession, SessionFeed } from "../../types";
 import { Card } from "../primitives";
@@ -31,7 +31,7 @@ export function DailyReport({ feed, currency, stale, renderContext }: {
   const notes = dailyNotes(d, currency, t);
   const current = selected == null ? undefined : d.tasks[selected - 1];
   const members = current?.group.members.map(m => m.session) ?? [];
-  const tokens = (n: number) => formatTokensLocale(n, locale);
+  const tokens = sessionTokens;
   const money = (u: typeof d.total) => dailyCost(u, currency);
   const open = (index: number) => {
     setContext(undefined);

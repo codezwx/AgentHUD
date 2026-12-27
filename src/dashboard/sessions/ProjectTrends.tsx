@@ -58,7 +58,7 @@ type Props = { groups: TaskGroup[]; currency: Currency; windowHours: number; gen
 export function ProjectTrends(props: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  return <details className="db-project-cost db-trends" onToggle={e => setOpen(e.currentTarget.open)}>
+  return <details className="db-project-cost db-trends db-analysis-fold" onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{t("dashboard.sessions.trend.title")}</summary>
     {open && <TrendSnapshot key={props.windowHours} {...props} />}
   </details>;

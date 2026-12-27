@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { formatTokensLocale } from "../../format";
+import { sessionTokens } from "./sessionTokens";
 import { useI18n } from "../../i18n";
 import { EmptyState } from "../../layout";
 import type { Currency, LiveSession, TaskReminder, TaskRequest } from "../../types";
@@ -50,7 +50,7 @@ export function TaskTimeline({
   currency: Currency;
   onOpen: (session: LiveSession) => void;
 }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const groups = useMemo(() => groupTasks(sessions), [sessions]);
   const [pair, setPair] = useState<string[]>([]);
   const [showTools, setToolsOpen] = useState(false);
@@ -142,9 +142,9 @@ export function TaskTimeline({
           />
         )}
       </td>
-      <td className="db-table__num num">{taskRequestCount(row.input)}</td>
-      <td className="db-table__num num">{taskRequestCount(row.cache_read)}</td>
-      <td className="db-table__num num">{taskRequestCount(row.output)}</td>
+      <td className="db-table__num num" title={row.input == null ? undefined : taskRequestCount(row.input)}>{sessionTokens(row.input)}</td>
+      <td className="db-table__num num" title={row.cache_read == null ? undefined : taskRequestCount(row.cache_read)}>{sessionTokens(row.cache_read)}</td>
+      <td className="db-table__num num" title={row.output == null ? undefined : taskRequestCount(row.output)}>{sessionTokens(row.output)}</td>
       <td className="db-table__num num">{taskRequestCost(row, currency)}</td>
       <td className="db-table__num num">{taskRequestCount(row.retry_count)}</td>
       <td>{row.status === "completed" ? t("dashboard.logs.statusOk") :
@@ -161,6 +161,7 @@ export function TaskTimeline({
     });
   };
   return (<>
+    <div className="db-analysis-panels">
     <ProjectCosts groups={groups} currency={currency} onView={viewRanked}
       onPick={(group, session, request) => pickRequest(group.key, session, request)} />
     {!today && <ProjectTrends groups={groups} currency={currency} windowHours={windowHours}
@@ -170,6 +171,7 @@ export function TaskTimeline({
         setPair(next);
         if (next.length === 2) viewRanked(group);
       }} />
+    </div>
     <div className="db-sessions__split">
       <aside className="db-sessions__picks" aria-label={t("dashboard.sessions.tabTasks")}>
         <SessionPager page={groupPage} pages={Math.ceil(groups.length / PICK_SIZE)}
@@ -191,10 +193,10 @@ export function TaskTimeline({
               <span className="db-sessions__pick-time num">{stamp(group.end)}</span>
             </span>
             <span className="db-sessions__pick-name" title={targetName(group.root)}>{targetName(group.root)}</span>
-            <span className="db-sessions__pick-meta num">
+            <span className="db-sessions__pick-meta num" title={group.tokens.toLocaleString() + " tokens"}>
               {group.missing ? t("dashboard.sessions.tasks.missing") :
                 t("dashboard.sessions.tasks.count", { n: group.members.length })} ·{" "}
-              {formatTokensLocale(group.tokens, locale)} tokens
+              {sessionTokens(group.tokens)} tokens
             </span>
           </button>
         ))}
@@ -209,9 +211,9 @@ export function TaskTimeline({
             >
               {targetName(task.root)}
             </h3>
-            <p className="db-sessions__detail-sub num">
+            <p className="db-sessions__detail-sub num" title={task.tokens.toLocaleString() + " tokens"}>
               {task.requests} {t("dashboard.sessions.context.requests")} ·{" "}
-              {formatTokensLocale(task.tokens, locale)} tokens ·{" "}
+              {sessionTokens(task.tokens)} tokens ·{" "}
               {task.start === task.end ? t("dashboard.sessions.tasks.point") :
                 t("dashboard.sessions.tasks.span", { time: elapsed(task.end - task.start) })}
             </p>
@@ -279,7 +281,7 @@ export function TaskTimeline({
                 <span className="db-task__meter" aria-hidden="true">
                   <i className={pos.width === 0 ? "db-task__point" : undefined} style={{ left: `${pos.left}%`, width: `${pos.width}%` }} />
                 </span>
-                <span className="num">{formatTokensLocale(session.total_tokens, locale)}</span>
+                <span className="num" title={session.total_tokens.toLocaleString()}>{sessionTokens(session.total_tokens)}</span>
               </button>
             );
           })}

@@ -4,6 +4,11 @@ import { createRequire } from "node:module";
 import { build } from "esbuild";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
+async function pick(trigger, label) {
+  await trigger.click();
+  const options = trigger.locator("..").getByRole("option");
+  await (typeof label === "number" ? options.nth(label) : options.filter({hasText:label})).click();
+}
 const { outputFiles } = await build({
   stdin: {
     resolveDir: process.cwd(), loader: "tsx", contents: `
@@ -42,7 +47,7 @@ const { outputFiles } = await build({
     `,
   },
   jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
-  bundle: true, write: false, loader: { ".svg": "dataurl", ".png": "dataurl" },
+  bundle: true, write: false, outdir:"out", loader: { ".svg": "dataurl", ".png": "dataurl" },
 });
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
@@ -57,7 +62,8 @@ try {
     await page.evaluate(() => {
       window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => { window.call = [cmd, args]; return null; } };
     });
-    await page.addScriptTag({ content: outputFiles[0].text });
+    await page.addStyleTag({ content: outputFiles.find(f => f.path.endsWith(".css")).text });
+    await page.addScriptTag({ content: outputFiles.find(f => f.path.endsWith(".js")).text });
     const compare = page.locator(".db-compare");
     const choose = compare.locator(".db-btn");
     await choose.waitFor();
@@ -86,21 +92,21 @@ try {
     await page.evaluate(() => window.showTasks(8));
     const rank = page.locator(".db-ranking");
     await rank.locator("summary").click();
-    const filters = rank.locator("select");
+    const filters = rank.locator('[aria-haspopup="listbox"]');
     const rows = rank.locator("tbody tr");
     await rows.first().waitFor();
     assert.equal(await rows.count(), 6);
     assert.match(await rows.first().innerText(), /task0/);
-    await filters.nth(1).selectOption("child-model");
+    await pick(filters.nth(1), "child-model");
     assert.equal(await rows.count(), 1);
     assert.match(await rows.first().innerText(), /\$3.00/);
     await rows.first().getByText("A", { exact: true }).click();
-    await filters.nth(0).selectOption("/two");
+    await pick(filters.nth(0), "/two");
     assert.equal(await rows.count(), 0);
-    await filters.nth(1).selectOption("");
-    await filters.nth(2).selectOption("claude");
+    await pick(filters.nth(1), 0);
+    await pick(filters.nth(2), /claude/i);
     assert.match(await rows.first().innerText(), /task5/);
-    await rank.locator(".db-ranking__filters button").click();
+    await rank.locator(".db-ranking__filters > button").click();
     const headers = rank.locator("th button");
     await headers.nth(2).click();
     assert.match(await rows.first().innerText(), /20.0%/);
@@ -199,7 +205,7 @@ try {
     });
     const budget = page.locator(".db-budgets");
     await budget.locator("summary").click();
-    const path = budget.locator("input").first(), limit = budget.locator("input[type=number]");
+    const path = budget.locator("input").first(), limit = budget.locator("input[type=number][aria-label]");
     const save = budget.locator("button[type=submit]");
     await path.fill("/one");
     await limit.fill("0");
@@ -225,7 +231,7 @@ try {
     assert.equal(await alert.getAttribute("data-level"), "2");
     await alert.locator("button").last().click();
     await path.fill("/one");
-    await budget.locator("select").first().selectOption("month");
+    await pick(budget.locator('[aria-haspopup="listbox"]').first(),1);
     await limit.fill("20");
     await save.click();
     await budget.locator("progress").nth(1).waitFor();
@@ -241,7 +247,10 @@ try {
     assert.equal(await test.count(), 1);
     await test.locator("summary").click();
     await test.locator("table").waitFor();
-    assert.equal(await test.locator("option").count(), 12);
+    const monthTrigger = test.locator('[aria-haspopup="listbox"]');
+    await monthTrigger.click();
+    assert.equal(await test.getByRole("option").count(), 12);
+    await monthTrigger.press("Escape");
     assert.match(await test.innerText(), /平均绝对误差|Mean absolute error/);
     assert.match(await test.locator("tbody tr").nth(8).innerText(), /突增|Spike/);
     assert.match(await test.locator("tbody tr").nth(8).innerText(), /−\$9.00/);
@@ -266,7 +275,7 @@ try {
     await spend.getByText(/账本与回测金额不一致|Ledger amounts changed/).waitFor();
     assert.equal(await spend.locator(".db-spend-row").count(), 0);
     await page.evaluate(() => { window.emptyMonth = true; });
-    await test.locator("select").selectOption("1");
+    await pick(test.locator('[aria-haspopup="listbox"]'),1);
     assert.equal(await spend.count(), 0);
     await test.getByText(/没有请求记录|No requests/).waitFor();
     assert.equal(await test.locator("table").count(), 0);

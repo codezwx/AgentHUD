@@ -1,3 +1,4 @@
+import { AnalysisSelect } from "../AnalysisSelect";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
@@ -119,13 +120,9 @@ function Report({ rule }: { rule: Rule }) {
   const max = Math.max(0, ...report?.rows.map(r => Math.abs(r.error ?? 0)) ?? []);
   return <>
     <div className="db-ranking__filters">
-      <select aria-label={t("dashboard.sessions.backtest.month")} value={index} onChange={e => {
-        setFocus(undefined); setData(null); setFailed(false); setIndex(Number(e.target.value));
-      }}>
-        {options.map(({ year, month }, i) => <option key={i} value={i}>
-          {year}-{String(month).padStart(2, "0")}
-        </option>)}
-      </select>
+      <AnalysisSelect name={t("dashboard.sessions.backtest.month")} value={String(index)}
+        onChange={v => { setFocus(undefined); setData(null); setFailed(false); setIndex(Number(v)); }}
+        options={options.map(({year,month},i) => ({value:String(i), label:year + "-" + String(month).padStart(2,"0")}))} />
       <button type="button" className="db-linkbtn" disabled={!data && !failed}
         onClick={() => { setFocus(undefined); setData(null); setFailed(false); setAttempt(n => n + 1); }}>
         {t("dashboard.sessions.backtest.retry")}
