@@ -113,12 +113,12 @@ async function run() {
   find(".db-plans summary").click();
   button("+ Codex Plus").click(); await pause();
   check(find(".db-plans form input").value==="Codex Plus" &&
-    find(".db-plans option[value=codex]").parentElement.value === "codex" &&
+    menu("本机用量来源").innerText.includes("Codex") &&
     !find(".db-plans form input[inputmode=decimal]").value && !find(".db-plans input[type=date]").value &&
     !saved.length, "detected draft only");
   button("取消").click(); await pause();
   button("+ Cursor Pro").click(); await pause();
-  check(!find(".db-plans option[value=codex]").parentElement.value, "unsupported usage stays unlinked");
+  check(menu("本机用量来源").innerText.includes("不关联"), "unsupported usage stays unlinked");
   button("取消").click(); await pause();
   button("添加订阅").click();
   await pause();
@@ -126,7 +126,12 @@ async function run() {
   await setInput(inputs[0], "Test plan");
   await setInput(inputs[1], "70.00");
   await setInput(inputs[2], "2028-02-29");
-  await setInput(find(".db-plans option[value=codex]").parentElement, "codex");
+  await choose("币种", "USD");
+  await choose("周期", "年付");
+  check(menu("币种").innerText.includes("USD") && menu("周期").innerText.includes("年付"), "billing options");
+  await choose("币种", "CNY");
+  await choose("周期", "月付");
+  await choose("本机用量来源", "Codex");
   find(".db-plans button[type=submit]").click();
   await pause();
   check(saved[0]?.cents === 7000 && !saved[0].remind && saved[0].source === "codex", "opt-in and exact cents");
@@ -134,10 +139,10 @@ async function run() {
   await pause();
   check(find(".db-plans").innerText.includes("2.00×"), "plan comparison");
   for (const n of [3,6,12]) {
-    await setInput(find('[aria-label="趋势范围"]'), String(n));
-    check(!find(".db-compare__row"), "clear stale months");
+    await choose("趋势范围", "近 " + n + " 个完整月");
+    check(!find(".db-plan-compare__row"), "clear stale months");
     button("对照已结束月份").click(); await pause();
-    check(document.querySelectorAll(".db-compare__track").length === n, "trend range " + n);
+    check(document.querySelectorAll(".db-plan-compare__track").length === n, "trend range " + n);
   }
   button("编辑").click();
   await pause();

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AnalysisSelect } from "../AnalysisSelect";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import { formatCost } from "../../format";
@@ -67,21 +68,19 @@ export function PlanComparison({ plans, now }: { plans: Plan[]; now: number }) {
   const zh = locale === "zh";
   const results = rows.map(row => ({...row, value:row.usage && comparePlans(plans,source,row.usage)} as const));
   const peak = Math.max(0.01,...results.map(({value}) => value && typeof value !== "string" ? value.estimated : 0));
-  return <section className="db-compare">
+  return <section className="db-plan-compare">
     <div className="db-ranking__filters">
-      <select disabled={busy} aria-label={t.source} value={source}
-        onChange={e => { setSource(e.target.value as Plan["source"]); setRows([]); }}>
-        {sources.map(s => <option key={s} value={s}>{sourceLabel(s)}</option>)}
-      </select>
-      <select disabled={busy} aria-label={zh ? "趋势范围" : "Trend range"} value={count}
-        onChange={e => { setCount(Number(e.target.value)); setRows([]); }}>
-        <option value={1}>{zh ? "单月" : "Single month"}</option>
-        {[3,6,12].map(n => <option key={n} value={n}>{zh ? "近 " + n + " 个完整月" : "Last " + n + " closed months"}</option>)}
-      </select>
-      {count === 1 && <select disabled={busy} aria-label={t.month} value={period}
-        onChange={e => { setPeriod(e.target.value); setRows([]); }}>
-        {months.map(m => <option key={m}>{m}</option>)}
-      </select>}
+      <AnalysisSelect disabled={busy} name={t.source} value={source}
+        options={sources.map(value => ({value, label:sourceLabel(value)}))}
+        onChange={value => { setSource(value as Plan["source"]); setRows([]); }} />
+      <AnalysisSelect disabled={busy} name={zh ? "趋势范围" : "Trend range"} value={String(count)}
+        options={[{value:"1", label:zh ? "单月" : "Single month"}, ...[3,6,12].map(n => ({
+          value:String(n), label:zh ? "近 " + n + " 个完整月" : "Last " + n + " closed months",
+        }))]}
+        onChange={value => { setCount(Number(value)); setRows([]); }} />
+      {count === 1 && <AnalysisSelect disabled={busy} name={t.month} value={period}
+        options={months.map(value => ({value, label:value}))}
+        onChange={value => { setPeriod(value); setRows([]); }} />}
       <button className="db-btn" type="button" disabled={busy} onClick={() => void check()}>
         {busy ? t.busy + " " + rows.length + "/" + count : t.compare}
       </button>
@@ -91,14 +90,14 @@ export function PlanComparison({ plans, now }: { plans: Plan[]; now: number }) {
     </div>
     <p className="db-set-note">{t.note}</p>
     <div role="status">
-      {results.map(({month,usage,value}) => <div className="db-compare__row" key={month}>
+      {results.map(({month,usage,value}) => <div className="db-plan-compare__row" key={month}>
         <strong>{month}</strong>
         {usage && <span>{usage.active_days} {t.days} · {usage.requests} {t.requests}</span>}
         {!value ? <span>{t.error}</span> : typeof value === "string" ? <span>{t[value]}</span> : <>
           <span>{t.price} <b>{formatCost(value.monthly,value.currency)}</b></span>
           <span>{t.estimate} <b>{formatCost(value.estimated,value.currency)}</b></span>
           {value.ratio != null && <span>{t.factor} <b>{value.ratio.toFixed(2)}×</b></span>}
-          {count > 1 ? <div className="db-compare__track" title={t.estimate}>
+          {count > 1 ? <div className="db-plan-compare__track" title={t.estimate}>
             <i style={{ width:(100*value.estimated/peak)+"%" }} />
           </div> : value.ratio != null && <p>{value.ratio < 1 ? t.low : t.high}</p>}
         </>}

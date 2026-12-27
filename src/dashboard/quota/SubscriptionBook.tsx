@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AnalysisSelect } from "../AnalysisSelect";
 import { invoke } from "@tauri-apps/api/core";
 import { formatCost } from "../../format";
 import { useI18n } from "../../i18n";
@@ -135,7 +136,7 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
   const summary = renewalSummary(active, now);
   const suggestions = plans && plans.length < 128 ? suggestedPlans(series, plans) : [];
   const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before };
-  return <details className="db-plans">
+  return <details className="db-plans db-analysis-fold">
     <summary>{t.title} · {sorted.length}
       {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
       {suggestions.length > 0 && <span> · {locale === "zh" ? "可添加套餐" : "Detected plans"} {suggestions.length}</span>}
@@ -178,7 +179,7 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
           <button type="button" className="db-linkbtn" disabled={busy} onClick={() => remove === p.id ? void save(null,p.id) : setRemove(p.id)}>
             {remove === p.id ? t.confirm : t.remove}</button>
         </div>)}
-        {!!p.history?.length && <details className="db-plans__history">
+        {!!p.history?.length && <details className="db-plans__history db-analysis-fold">
           <summary>{t.history} · {p.history.length}</summary>
           {[...p.history].reverse().map((h,i) => <p key={i}>{h.date} · {actions[h.action]} · {h.label} · {formatCost(h.cents/100,h.currency)}
             {" · "}{h.annual ? t.annual : t.monthly} · {t.renewal} {h.renewal}</p>)}
@@ -192,22 +193,33 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
       <p className="db-set-note">{!edit.source ?
         (locale === "zh" ? "关联本机用量来源后才能对照 API 参考价。" : "Link a local source to compare API estimates.") :
         (locale === "zh" ? "对照将汇总此来源下所有本机账号。请核对实付金额、币种、周期和续费日。" : "All local accounts for this source are combined. Check price, currency, cycle and renewal.")}</p>
-      <fieldset disabled={busy} className="db-ranking__filters">
+      <fieldset disabled={busy} className="db-plan-fields">
         <label>{t.label}<input className="db-search" required maxLength={48} value={edit.label}
           onChange={e => setEdit({ ...edit, label: e.target.value })} /></label>
         <label>{t.amount}<input className="db-search" required inputMode="decimal" placeholder="0.00"
           aria-invalid={!!amount && cents == null} value={amount} onChange={e => setAmount(e.target.value)} /></label>
-        <label>{t.unit}<select value={edit.currency} onChange={e => setEdit({ ...edit, currency: e.target.value as Currency })}>
-          <option value="cny">CNY</option><option value="usd">USD</option></select></label>
-        <label>{t.cycle}<select value={edit.annual ? "year" : "month"} onChange={e => setEdit({ ...edit, annual: e.target.value === "year" })}>
-          <option value="month">{t.monthly}</option><option value="year">{t.annual}</option></select></label>
-        <label>{t.source}<select value={edit.source} onChange={e => setEdit({ ...edit, source: e.target.value as Plan["source"] })}>
-          <option value="">{t.other}</option>{LOG_SOURCES.map(s => <option key={s} value={s}>{sourceLabel(s)}</option>)}</select></label>
+        <div><span>{t.unit}</span>
+          <AnalysisSelect name={t.unit} value={edit.currency} disabled={busy}
+            options={[{value:"cny", label:"CNY"}, {value:"usd", label:"USD"}]}
+            onChange={value => setEdit({ ...edit, currency: value as Currency })} />
+        </div>
+        <div><span>{t.cycle}</span>
+          <AnalysisSelect name={t.cycle} value={edit.annual ? "year" : "month"} disabled={busy}
+            options={[{value:"month", label:t.monthly}, {value:"year", label:t.annual}]}
+            onChange={value => setEdit({ ...edit, annual: value === "year" })} />
+        </div>
+        <div><span>{t.source}</span>
+          <AnalysisSelect name={t.source} value={edit.source} disabled={busy}
+            options={[{value:"", label:t.other}, ...LOG_SOURCES.map(value => ({ value, label:sourceLabel(value) }))]}
+            onChange={value => setEdit({ ...edit, source: value as Plan["source"] })} />
+        </div>
         <label>{t.renewal}<input className="db-search" type="date" min="2000-01-01" max="2200-12-31"
           required value={edit.renewal} onChange={e => setEdit({ ...edit, renewal: e.target.value })} /></label>
-        <label><input type="checkbox" checked={edit.remind} onChange={e => setEdit({ ...edit, remind: e.target.checked })} /> {t.reminder}</label>
-        <button type="submit" className="db-btn" disabled={cents == null || !edit.label.trim()}>{t.save}</button>
-        <button type="button" className="db-linkbtn" onClick={() => setEdit(null)}>{t.cancel}</button>
+        <div className="db-plan-actions">
+          <label><input type="checkbox" checked={edit.remind} onChange={e => setEdit({ ...edit, remind: e.target.checked })} /> {t.reminder}</label>
+          <button type="submit" className="db-btn" disabled={cents == null || !edit.label.trim()}>{t.save}</button>
+          <button type="button" className="db-linkbtn" onClick={() => setEdit(null)}>{t.cancel}</button>
+        </div>
       </fieldset>
     </form> : <button type="button" className="db-btn" disabled={!plans || busy || plans.length >= 128} onClick={() => start()}>{t.add}</button>}
     {!edit && plans && <PlanComparison plans={active} now={now}

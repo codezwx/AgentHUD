@@ -15,7 +15,7 @@ function Backtest({ prediction }: { prediction: ModelWindow }) {
   const modes = ["standard", "fast"] as const;
   if (!modes.some(mode => prediction[mode].backtest || prediction[mode].estimate)) return null;
   return (
-    <details className="db-codex-quota__basis db-codex-quota__backtest">
+    <details className="db-analysis-fold db-codex-quota__basis db-codex-quota__backtest">
       <summary>
         {t("dashboard.backtest.title")}
         {modes.map(mode => {
@@ -84,7 +84,7 @@ function Scenario({
         <>
           <span>{t(estimate.rollout_samples ? "dashboard.codexQuota.rolloutEstimate"
             : estimate.official_reference ? "dashboard.codexQuota.referenceEstimate" : confidence)}</span>
-          <details className="db-codex-quota__basis">
+          <details className="db-analysis-fold db-codex-quota__basis">
             <summary>{t("dashboard.codexQuota.showBasis")}</summary>
             <div className="num">
               {t("dashboard.codexQuota.rangeLow", { value: tokens.format(estimate.low) })}
