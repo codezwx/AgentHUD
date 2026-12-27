@@ -15,3 +15,5 @@
 .db-center__member { width: 100%; padding: 6px; text-align: start; justify-content: space-between; cursor: pointer; }
 .db-center__member:hover { background: var(--db-hover); }
 .db-center__member span:first-child { color: var(--db-text); }
+.db-center__clues { margin-top: 6px; }
+.db-center__clues .db-linkbtn { font-size: inherit; white-space: normal; text-align: start; }

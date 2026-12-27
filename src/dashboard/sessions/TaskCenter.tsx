@@ -7,15 +7,20 @@ import { sourceLabel } from "../logs/model";
 import { Card } from "../primitives";
 import { estimatedCost, groupTasks, projectName, stamp, targetName, type TaskGroup } from "./taskTimeline";
 import { SessionPager } from "./SessionPager";
+import { clueKinds, taskClues } from "./taskEfficiency";
 import "./taskCenter.css";
 
 const copy = {
   zh: { scope: "本机 · Codex 和 Claude 按主任务合并子代理，其余来源按会话展示。速度为会话平均值，* 仅含已计价部分。",
+    clues: "全部效率线索", cache: "缓存命中下降", growth: "上下文增长", retry: "重试次数", agents: "子代理费用",
+    criteria: "对比同一会话前后两段，每段至少 2 个样本。标出命中率下降 ≥20 个百分点、平均输入增长 ≥50% 且增加 ≥4096 tokens 的最大变化。重试和子代理费用按任务汇总，点选查看贡献最大的会话。缺价时隐藏子代理费用和占比。",
     signals: "最近 32 个可定位的 Codex / Claude 主任务按日志事件标记。其余按近期请求显示，空闲不代表已完成。",
     waiting: "等待回答", error: "请求出错", interrupted: "已中断", done: "本轮已结束", minutes: "分钟",
     projects: "全部项目", unknown: "未标注项目", children: "子代理", requests: "次请求", tasks: "项任务",
     empty: "没有符合筛选条件的任务", missing: "缺少父会话", latest: "最近请求", average: "平均速度" },
   en: { scope: "Local · Codex and Claude include known subagents. Other sources show individual sessions. Speed is the session average. * Partial estimate.",
+    clues: "All efficiency signals", cache: "Cache hit drop", growth: "Context growth", retry: "Retries", agents: "Agent cost",
+    criteria: "Largest within-session changes across halves with ≥2 samples each. Hit rate down ≥20 pp or mean input up ≥50% and ≥4096 tokens. Retry and agent cost totals link to the largest contributor. Agent totals require complete prices.",
     signals: "Events cover the latest 32 identifiable Codex / Claude tasks. Others show recent activity. Idle does not imply completion.",
     waiting: "Awaiting input", error: "Request error", interrupted: "Interrupted", done: "Turn ended", minutes: "min",
     projects: "All projects", unknown: "No project", children: "subagents", requests: "requests", tasks: "tasks",
@@ -48,7 +53,7 @@ const states = ["waiting", "error", "interrupted", "done"] as const;
 type Signal = typeof states[number];
 type Signals = Record<string, [Signal, number]>;
 
-export function centerSignals(items: ReturnType<typeof centerGroups>, signals: Signals, now: number) {
+export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>(items: T[], signals: Signals, now: number) {
   return items.map(item => {
     const { root } = item.group;
     const event = root.task_key && signals[root.task_key];
@@ -85,9 +90,12 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
   const [project,setProject] = useState("");
   const [source,setSource] = useState("");
   const [state,setState] = useState("");
+  const [clue,setClue] = useState("");
   const [query,setQuery] = useState("");
   const [expanded,setExpanded] = useState("");
-  const items = useMemo(() => centerGroups(sessions), [sessions]);
+  const items = useMemo(() => centerGroups(sessions).map(item => ({
+    ...item, clues: taskClues(item.group, currency),
+  })), [sessions, currency]);
   const [signals,setSignals] = useState<Signals>({});
   useEffect(() => {
     let current = true;
@@ -104,13 +112,15 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
   const labeled = useMemo(() => centerSignals(items, signals, now), [items, signals, now]);
   const sources = useMemo(() => [...new Set(items.map(x => x.group.root.source))].sort(), [items]);
   const projects = useMemo(() => [...new Set(items.map(x => x.group.root.project).filter((v): v is string => !!v))].sort(), [items]);
-  const visible = labeled.filter(({ group, status }) =>
+  const visible = labeled.filter(({ group, status, clues }) =>
+    (!clue || clues.some(c => c.kind === clue)) &&
     (!project || group.root.project === project) && (!source || group.root.source === source) &&
     (!state || state === status) && matchesTask(group, query));
   const pages = Math.max(1, Math.ceil(visible.length / size));
   const current = Math.min(page, pages - 1);
   return <Card title={t("dashboard.sessions.tabCenter")} sub={text.scope}>
     <p className="db-set-note">{text.signals}</p>
+    <details className="db-set-note"><summary>{text.clues}</summary>{text.criteria}</details>
     <div className="db-ranking__filters db-center__filters" onChange={() => setPage(0)}>
       <select aria-label={t("dashboard.sessions.sourceAll")} value={source} onChange={e => setSource(e.target.value)}>
         <option value="">{t("dashboard.sessions.sourceAll")}</option>
@@ -126,12 +136,16 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
         <option value="active">{t("dashboard.sessions.metricRunning")}</option>
         <option value="idle">{t("dashboard.sessions.stateIdle")}</option>
       </select>
+      <select aria-label={text.clues} value={clue} onChange={e => setClue(e.target.value)}>
+        <option value="">{text.clues}</option>
+        {clueKinds.map(k => <option key={k} value={k}>{text[k]} · {labeled.filter(v => v.clues.some(c => c.kind === k)).length}</option>)}
+      </select>
       <input className="db-search" type="search" aria-label={t("dashboard.sessions.search")}
         placeholder={t("dashboard.sessions.search")} value={query} onChange={e => setQuery(e.target.value)} />
       <span>{visible.length} {text.tasks}</span>
     </div>
     {!visible.length && <p>{text.empty}</p>}
-    {visible.slice(current*size, (current+1)*size).map(({ group, status, minutes, missing }) => {
+    {visible.slice(current*size, (current+1)*size).map(({ group, status, minutes, missing, clues }) => {
       const root = group.root;
       const show = expanded === group.key;
       return <article className="db-center__row" key={group.key}>
@@ -153,6 +167,14 @@ export function TaskCenter({ sessions, currency, open, now }: Props) {
           {group.members.length>1 && <button type="button" className="db-linkbtn" aria-expanded={show}
             onClick={() => setExpanded(show ? "" : group.key)}>{show ? "▾" : "▸"} {group.members.length-1} {text.children}</button>}
         </div>
+        {clues.length > 0 && <div className="db-center__stats db-center__clues">
+          {clues.map(c => <button type="button" key={c.kind} className="db-linkbtn"
+            title={targetName(c.session)} onClick={() => open(c.session)}>
+            {text[c.kind]} {c.kind === "cache" ? c.value.toFixed(1) + " pp" :
+              c.kind === "growth" ? "+" + formatTokensLocale(Math.round(c.value), locale) + " tokens" :
+              c.kind === "agents" ? estimatedCost(c.value, currency) + " · " + ((c.share ?? 0) * 100).toFixed(1) + "%" : c.value}
+          </button>)}
+        </div>}
         {show && <MemberList group={group} open={open} />}
       </article>;
     })}

@@ -26,6 +26,25 @@ try {
   const claudeAgent = row("agent-abc", "a", 100, 140, "claude");
   const sample = [nested, parallel, sameId, first, claudeAgent, root];
   {
+    const { taskClues } = await server.ssrLoadModule("/src/dashboard/sessions/taskEfficiency.ts");
+    const stats = retries => ({ retries, requests: 1, unpriced_requests: 0, cost_usd: 1, cost_cny: 7 });
+    const main = { ...root, retry_stats: stats(1) };
+    const phases = [{ mean_prompt: 8192, cache_ratio: .7, samples: 2 },
+      { mean_prompt: 12288, cache_ratio: .5, samples: 2 }];
+    const worker = { ...first, insights: { phases }, retry_stats: stats(2), cost_cny: 14 };
+    const clues = () => taskClues(groupTasks([main, worker, { ...nested, retry_stats: stats(0) }])[0], "cny");
+    assert.deepEqual(clues().map(c => [c.kind, Math.round(c.value), c.session === worker]),
+      [["cache",20,true], ["growth",4096,true], ["retry",3,true], ["agents",21,true]]);
+    assert.equal(clues()[3].share, .75);
+    worker.unpriced_requests = 1;
+    phases[1].samples = 1;
+    assert.deepEqual(clues().map(c => c.kind), ["retry"]);
+    phases[1] = { samples: 2, mean_prompt: 12287, cache_ratio: null };
+    delete main.retry_stats;
+    assert.deepEqual(clues(), []);
+    assert.deepEqual(taskClues(groupTasks([root])[0], "usd"), []);
+  }
+  {
     const { centerGroups, matchesTask, centerSignals } = await server.ssrLoadModule("/src/dashboard/sessions/TaskCenter.tsx");
     const groups = centerGroups([root, { ...first, state: "running", model_id: "Worker-1" },
       nested, sameId, { ...root, source: "pi", last_at: 999, unpriced_requests: 2 }]);
