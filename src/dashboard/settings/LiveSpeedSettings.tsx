@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { getSyncConfig, listRemoteDevices } from "../../api";
 import { getSpeedHudSnapshot } from "../../speed/api";
 import { formatTpsCompact } from "../../speed/format";
-import { networkLabel, remoteTasks, taskText } from "../../speed/network";
+import { networkLabel, remoteTasks, sharingDiagnosis, taskText } from "../../speed/network";
 import type { SpeedHudConfig, SpeedHudSnapshot } from "../../speed/types";
 import { useI18n } from "../../i18n";
 import { ToggleSwitch } from "./controls";
@@ -21,7 +21,7 @@ export function LiveSpeedSettings({config, disabled, update}:{
   const selected=config.speedDevices ?? [];
 
   useEffect(()=>{
-    if(!enabled) return;
+    if(!enabled) { setNetwork(undefined); return; }
     let stopped=false;
     let timer=0;
     async function poll() {
@@ -58,7 +58,9 @@ export function LiveSpeedSettings({config, disabled, update}:{
 
   const online=network?.devices ?? [];
   const zh = locale === "zh";
-  const counts = enabled && config.liveTasks ? remoteTasks(online) : [];
+  const connected = network?.status === "ws" || network?.status === "http";
+  const counts = enabled && connected && config.liveTasks ? remoteTasks(online) : [];
+  const diagnosis = sharingDiagnosis(config, network, zh);
   const devices=[...online,...registered.filter(r=>!online.some(o=>o.id===r.id))];
   const local=online.find(d=>d.local);
   return <>
@@ -66,6 +68,7 @@ export function LiveSpeedSettings({config, disabled, update}:{
       <div className="db-set-row__text">
         <h2 className="db-set-row__title">{t("speedHud.live")}</h2>
         <p className="db-set-row__desc">{t("speedHud.liveHint")}</p>
+        {!enabled && <p className="db-set-row__desc">{diagnosis}</p>}
       </div>
       <ToggleSwitch checked={enabled} disabled={disabled} title={t("speedHud.live")}
         onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false,liveTaskAlerts:null})}/>
@@ -74,8 +77,7 @@ export function LiveSpeedSettings({config, disabled, update}:{
       <div className="db-set-row__text">
         <h2 className="db-set-row__title">{t("speedHud.liveTasks")}</h2>
         <p className="db-set-row__desc">{t("speedHud.liveTasksHint")}</p>
-        {counts.map(d => <p key={d.id} className="db-set-row__desc">{d.name} · {taskText(d.counts,zh)}</p>)}
-        {config.liveTasks && !counts.length && <p className="db-set-row__desc">{t("speedHud.liveTasksNone")}</p>}
+        <p className="db-set-row__desc" role="status"><strong>{zh ? "连接与共享诊断" : "Connection and sharing"}</strong> · {diagnosis}</p>
       </div>
       <ToggleSwitch checked={!!config.liveTasks} disabled={disabled} title={t("speedHud.liveTasks")}
         onChange={liveTasks=>void update(liveTasks ? {liveTasks} : {liveTasks,liveTaskAlerts:null})}/>
@@ -107,12 +109,20 @@ export function LiveSpeedSettings({config, disabled, update}:{
         {devices.map(d=>{
           const live=online.find(o=>o.id===d.id);
           const checked=scope==="local"?!!live?.local:scope==="all" || selected.includes(d.id);
+          const row = counts.find(item => item.id === d.id);
+          const status = !connected ? networkLabel(network?.status ?? "connecting",zh)
+            : !live ? t("speedHud.offline")
+            : !checked ? (zh ? "已排除" : "Excluded")
+            : !config.liveTasks ? (zh ? "任务共享关闭" : "Task sharing off")
+            : live.local ? (zh ? "已启用本机共享" : "Sharing enabled locally")
+            : row ? taskText(row.counts,zh) : (zh ? "在线，未收到摘要" : "Online, no summary");
           return <label key={d.id} className="speed-device-option">
             <input type="checkbox" checked={checked}
               disabled={disabled || scope!=="selected" || (checked && devices.filter(x=>selected.includes(x.id)).length<=1)}
               onChange={()=>void update({speedDevices:checked?selected.filter(id=>id!==d.id):[...selected,d.id]})}/>
             <span>{d.name || d.id.slice(0,8)} {live?.local && "("+t("speedHud.local")+")"}</span>
-            <strong>{live?(live.estimated?"≈":"")+formatTpsCompact(live.tps)+" tok/s":t("speedHud.offline")}</strong>
+            <strong>{live?(live.estimated?"≈":"")+formatTpsCompact(live.tps)+" tok/s":"—"}</strong>
+            <small>{status}</small>
           </label>;
         })}
       </div>

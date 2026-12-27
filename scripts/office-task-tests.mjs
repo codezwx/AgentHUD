@@ -19,6 +19,18 @@ await withDesktopModule("/src/speed/network.ts", ({ remoteTasks, taskText, roomA
   assert.equal(taskText(rows[1].counts,true),"等待 1 · 出错 2 · 结束 3 · 中断 0");
   assert.deepEqual(remoteTasks([]), []);
 });
+await withDesktopModule("/src/speed/network.ts", ({ sharingDiagnosis }) => {
+  const explain = (opts={},rows=devices,status="ws") => sharingDiagnosis(
+    {liveSync:true,liveTasks:true,...opts}, {status,devices:rows},true);
+  assert.match(explain({liveTasks:false}), /未开启/);
+  assert.match(explain({},[],"unsupported"),/更新同步/);
+  assert.match(explain({},[],"unauthorized"),/授权失效/);
+  assert.match(explain({speedScope:"local"}),/接收范围/);
+  assert.match(explain({},[devices[1]]),/尚无在线/);
+  assert.match(explain({},[devices[3]]),/不在接收范围/);
+  assert.match(explain(),/2\/4.*检查对端/);
+  assert.doesNotMatch(explain({},[peer]), /检查对端/);
+});
 await withDesktopModule("/src/speed/RoomLife.tsx", ({ DeviceMenu, RoomMenu }) => {
   const menu = roomId => renderToStaticMarkup(createElement(DeviceMenu, {
     rooms:[peer, devices.at(-1)].map(d=>({...d,tps:42})), roomId, zh:true, switchDevice(){}, close(){},
