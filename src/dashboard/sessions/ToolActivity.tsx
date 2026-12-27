@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getSessionTools } from "../../api";
 import { useI18n } from "../../i18n";
 import type { LiveSession, SessionReadComparison, SessionToolFeed } from "../../types";
-import { toolTracks } from "./taskTimeline";
+import { toolTiming, toolTracks } from "./taskTimeline";
 
 function time(ms: number | null, withDate: boolean) {
   if (ms == null) return "—";
@@ -75,6 +75,7 @@ export function ToolActivity({ session, generatedAt, windowHours, today = false 
 }) {
   const { t } = useI18n();
   const [feed, setFeed] = useState<SessionToolFeed | null>();
+  const longestRef = useRef<HTMLTableRowElement>(null);
   const { source, session_id } = session;
   useEffect(() => {
     let current = true;
@@ -91,6 +92,8 @@ export function ToolActivity({ session, generatedAt, windowHours, today = false 
     </p>;
   }
   const rows = toolTracks(feed.calls);
+  const timing = toolTiming(rows);
+  const slow = timing && rows[timing.longest.index].call;
   const readComparison = readComparisonOf(session.source, feed);
   const dates = new Set(feed.calls.flatMap(c => [c.started_at, c.ended_at])
     .filter((ms): ms is number => ms != null).map(ms => new Date(ms).toDateString()));
@@ -103,6 +106,15 @@ export function ToolActivity({ session, generatedAt, windowHours, today = false 
         <p className="db-sessions__detail-sub">{t("dashboard.sessions.tools.empty")}</p>
       ) : (
         <>
+          {timing && slow && <div className="db-sessions__note">
+            {t("dashboard.sessions.tools.timing", { n: timing.count, total: rows.length,
+              covered: interval(timing.covered), sum: interval(timing.sum) })}{" "}
+            <button type="button" className="db-linkbtn" onClick={() => {
+              longestRef.current?.focus({ preventScroll: true });
+              longestRef.current?.scrollIntoView({ block: "center" });
+            }}>{t("dashboard.sessions.tools.longest")} · {slow.name === "other" ?
+              t("dashboard.sessions.tools.other") : slow.name ?? "—"} · {interval(timing.longest.duration)}</button>
+          </div>}
           <div className="db-task__requests">
             <table className="db-table db-task__tools">
               <thead><tr>
@@ -116,7 +128,8 @@ export function ToolActivity({ session, generatedAt, windowHours, today = false 
                   const start = call.started_at;
                   const end = call.ended_at;
                   return (
-                    <tr key={index}>
+                    <tr key={index} ref={index === timing?.longest.index ? longestRef : null}
+                      tabIndex={index === timing?.longest.index ? -1 : undefined}>
                       <td>{call.name === "other" ? t("dashboard.sessions.tools.other") : call.name ?? "—"}</td>
                       <td className="num" title={`${time(start, true)} – ${time(end, true)}`}>
                         <span className="db-task__times">

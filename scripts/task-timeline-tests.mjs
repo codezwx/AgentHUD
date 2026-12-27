@@ -8,7 +8,7 @@ import { desktopSsrServerConfig } from "./desktop-ssr-loader.mjs";
 const server = await createServer(desktopSsrServerConfig);
 try {
   const {
-    groupTasks, trackPosition, targetName, toolTracks, locateReminder, reminderWindow,
+    groupTasks, trackPosition, targetName, toolTracks, toolTiming, locateReminder, reminderWindow,
     isTaskReminder, taskCosts, estimatedCost, taskRequestCost, taskRequestCount,
     taskIssues, filterTaskIssues, taskHighlights, taskTopRequests, requestBreakdown, taskRetryStats, resolveTaskSession, locateTaskRequest, stamp,
   } = await server.ssrLoadModule(
@@ -147,6 +147,13 @@ try {
     [[0, 100, 200], [25, 25, 50], [100, 0, null], [20, 0, null]]);
   assert.equal(toolTracks([{ started_at: 0, ended_at: 0 }])[0].duration, 0);
   assert.deepEqual(toolTracks([]), []);
+  assert.equal(toolTiming(toolTracks([{ started_at: 5, ended_at: 1 }])), null);
+  assert.equal(toolTiming(tools).covered, 200);
+  const concurrent = toolTracks([[600,700],[300,400],[100,350],[150,200],[200,200],[null,900]]
+    .map(([started_at, ended_at]) => ({ started_at, ended_at })));
+  assert.deepEqual(toolTiming(concurrent), { count: 5, covered: 400, sum: 500,
+    longest: { index: 2, start: 100, end: 350, duration: 250 } });
+  assert.equal(concurrent[0].call.started_at, 600);
   const notice = { source: "codex", task_key: "c123456789abcdef", time: 1000 };
   assert.ok(isTaskReminder(notice));
   const interval = { ...notice, quota_end: 5000 };

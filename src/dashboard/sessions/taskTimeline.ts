@@ -101,7 +101,7 @@ export function toolTracks(calls: SessionToolCall[]) {
   const start = Math.min(...times);
   const scale = 100 / Math.max(1, Math.max(...times) - start);
   return calls.map(call => {
-    const duration = call.started_at != null && call.ended_at != null
+    const duration = call.started_at != null && call.ended_at != null && call.ended_at >= call.started_at
       ? call.ended_at - call.started_at : null;
     return {
       call,
@@ -110,6 +110,22 @@ export function toolTracks(calls: SessionToolCall[]) {
       duration,
     };
   });
+}
+
+/** Elapsed intervals in the sampled log. Concurrent calls count once. */
+export function toolTiming(rows: ReturnType<typeof toolTracks>) {
+  const paired = rows.flatMap(({ call, duration }, index) => duration == null || !Number.isFinite(duration)
+    ? [] : [{ start: call.started_at!, end: call.ended_at!, duration, index }]);
+  if (!paired.length) return null;
+  paired.sort((a, b) => a.start - b.start);
+  let until = paired[0].start, covered = 0, sum = 0, longest = paired[0];
+  for (const pair of paired) {
+    covered += Math.max(0, pair.end - Math.max(until, pair.start));
+    until = Math.max(until, pair.end);
+    sum += pair.duration;
+    if (pair.duration > longest.duration) longest = pair;
+  }
+  return { count: paired.length, covered, sum, longest };
 }
 
 export function isTaskReminder(value: unknown): value is TaskReminder {
