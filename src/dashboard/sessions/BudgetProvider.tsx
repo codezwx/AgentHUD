@@ -12,7 +12,7 @@ const STORAGE = "agenthud.project-budgets.v1";
 export type Cycle = "day" | "month";
 export type Rule = {
   path: string; cycle: Cycle; currency: Currency; limit: number;
-  warn?: number; background?: boolean;
+  warn?: number; background?: boolean; spike?: boolean;
   acknowledged?: { from: number; level: number };
 };
 type Period = BudgetHistory & { sessions: LiveSession[] };
@@ -24,12 +24,14 @@ export function validRule(r: Rule) {
     (r.cycle === "day" || r.cycle === "month") && (r.currency === "usd" || r.currency === "cny") &&
     Number.isFinite(r.limit) && r.limit >= 0.01 && r.limit <= 1e12 &&
     (r.warn === undefined || (Number.isInteger(r.warn) && r.warn >= 1 && r.warn <= 99)) &&
-    (r.background === undefined || typeof r.background === "boolean");
+    (r.background === undefined || typeof r.background === "boolean") &&
+    (r.spike === undefined || typeof r.spike === "boolean");
 }
 
 export function backgroundRules(rules: Rule[]) {
   return rules.filter(r => validRule(r) && r.background).map(r => ({
     path: budgetPath(r.path), cycle: r.cycle, currency: r.currency, limit: r.limit, warn: r.warn ?? 80,
+    spike: r.cycle === "day" && !!r.spike,
   }));
 }
 

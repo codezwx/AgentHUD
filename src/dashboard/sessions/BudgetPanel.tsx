@@ -8,6 +8,11 @@ import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { sourceLabel } from "../logs/model";
 import { open } from "@tauri-apps/plugin-dialog";
 import { budgetPath } from "./budgetPath";
+import { invoke } from "@tauri-apps/api/core";
+
+type Spike = { start: number; at: number; amount: number; average: number; samples: number;
+  agent_delta: number; top_models: [string, number][] };
+type Spikes = [string, Currency, Spike][];
 
 export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; currency: Currency }) {
   const { t, locale } = useI18n();
@@ -19,6 +24,17 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
   const [value, setValue] = useState("");
   const [warn, setWarn] = useState("80");
   const [background, setBackground] = useState(false);
+  const [spike, setSpike] = useState(false);
+  const [reports, setReports] = useState<Spikes>([]);
+  const hasSpikes = state?.rules.some(r => r.background && r.spike && r.cycle === "day");
+  useEffect(() => {
+    if (!hasSpikes) { setReports([]); return; }
+    let active = true;
+    void invoke<Spikes>("get_budget_spikes").then(data => {
+      if (active) setReports(data);
+    }).catch(() => { if (active) setReports([]); });
+    return () => { active = false; };
+  }, [hasSpikes, state?.usage]);
   const [remove, setRemove] = useState("");
   const [expanded, setExpanded] = useState(state?.focus ?? "");
   const [page, setPage] = useState(0);
@@ -35,7 +51,8 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
   }, [state?.focus]);
   if (!state) return null;
   const { rules, usage, busy, failed, save, reload } = state;
-  const draft = { path: path.trim(), cycle, currency: unit, limit: Number(value), warn: Number(warn), background };
+  const draft = { path: path.trim(), cycle, currency: unit, limit: Number(value), warn: Number(warn), background,
+    spike: background && cycle === "day" && spike };
   const key = ruleKey(draft);
   // Prefer exact legacy keys so users who saved two spellings can still
   // edit or delete either one without silently overwriting the other.
@@ -44,6 +61,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
   const edit = (r: Rule) => {
     setPath(r.path); setCycle(r.cycle); setUnit(r.currency); setValue(String(r.limit));
     setWarn(String(r.warn ?? 80)); setBackground(!!r.background);
+    setSpike(!!r.spike);
     panel.current?.querySelector("input")?.focus();
   };
   return <details className="db-project-cost db-budgets" ref={panel}>
@@ -56,7 +74,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
       const rule = { ...draft, path: existing?.path ?? draft.path, acknowledged: preserve ? existing.acknowledged : undefined };
       if (save(existing ? rules.map(r => r === existing ? rule : r) : [...rules, rule])) {
         setPage(0); setExpanded(ruleKey(rule)); setPath(""); setValue(""); setRemove("");
-        setWarn("80"); setBackground(false);
+        setWarn("80"); setBackground(false); setSpike(false);
       }
     }}>
       <input list="budget-paths" value={path} required onChange={e => setPath(e.target.value)}
@@ -84,6 +102,8 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
         value={warn} onChange={e => setWarn(e.target.value)} /> %</label>
       <label><input type="checkbox" checked={background} onChange={e => setBackground(e.target.checked)} />
         {t("dashboard.sessions.budget.background")}</label>
+      {background && cycle === "day" && <label><input type="checkbox" checked={spike}
+        onChange={e => setSpike(e.target.checked)} />{t("dashboard.sessions.budget.spike")}</label>}
       <button type="submit" disabled={!validRule(draft)} className="db-btn db-btn--sm">
         {t(existing ? "dashboard.sessions.budget.update" : "common.save")}
       </button>
@@ -91,12 +111,15 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
         {t("dashboard.sessions.budget.refresh")}
       </button>}
     </form>
+    {((background && cycle === "day") || hasSpikes) && <p>{t("dashboard.sessions.budget.spikeHint")}</p>}
     {failed && <p role="alert">{t("dashboard.sessions.trend.error")}</p>}
     {busy && <p role="status">{t("common.loading")}</p>}
     {rules.map(rule => {
       const id = ruleKey(rule);
       const row = usage.find(item => item.rule === rule);
       const forecast = row?.forecast;
+      const report = rule.spike && rule.background && rule.cycle === "day" && reports.find(([p, c, s]) =>
+        p === budgetPath(rule.path) && c === rule.currency && s.start === row?.from)?.[2];
       const estimate = forecast?.estimate;
       const pages = Math.ceil((row?.tasks.length ?? 0) / PICK_SIZE);
       const current = Math.max(0, Math.min(page, pages - 1));
@@ -110,12 +133,23 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
           {remove !== id ? <button type="button" className="db-linkbtn" onClick={() => setRemove(id)}>{t("common.delete")}</button>
             : <>
               <button type="button" className="db-linkbtn" onClick={() => {
-                if (save(rules.filter(r => r !== rule))) { setRemove(""); if (existing === rule) { setPath(""); setValue(""); setBackground(false); setWarn("80"); } }
+                if (save(rules.filter(r => r !== rule))) { setRemove(""); if (existing === rule) { setPath(""); setValue(""); setBackground(false); setWarn("80"); setSpike(false); } }
               }}>{t("dashboard.sessions.budget.confirm")}</button>
               <button type="button" className="db-linkbtn" onClick={() => setRemove("")}>{t("common.cancel")}</button>
             </>}
         </div>
         {rule.cycle === "month" && <BudgetBacktest rule={rule} />}
+        {rule.spike && rule.background && <strong>{t("dashboard.sessions.budget.spike")}</strong>}
+        {report && <div className="db-budget-forecast">
+          <strong>{t("dashboard.sessions.budget.spikeSummary", {
+            time: stamp(report.at), amount: money(report.amount), avg: money(report.average),
+            days: report.samples, ratio: (report.amount / report.average).toFixed(1),
+          })}</strong>
+          {report.top_models.map(([model, delta]) => <p key={model}>{model} · +{money(delta)}</p>)}
+          <p>{t("dashboard.sessions.budget.spikeAgents")} {report.agent_delta > 0 ? "+" : ""}{money(report.agent_delta)}</p>
+          <button type="button" className="db-linkbtn" onClick={() => { setExpanded(id); setPage(0); }}>
+            {t("dashboard.sessions.budget.todayTasks")}</button>
+        </div>}
         {row && <>
           <div className="db-compare__links">
             <progress max={1} value={Math.min(row.ratio, 1)} aria-label={rule.path} />

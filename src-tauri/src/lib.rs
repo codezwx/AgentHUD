@@ -4351,6 +4351,7 @@ pub fn run() {
             session_inspect::trends::get_project_trends,
             session_inspect::trends::get_project_budgets,
             session_inspect::trends::alerts::sync_budget_alerts,
+            session_inspect::trends::alerts::get_budget_spikes,
             session_inspect::trends::get_budget_backtest,
             session_inspect::trends::get_budget_spend_evidence,
             session_inspect::tools::get_session_tools,

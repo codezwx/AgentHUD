@@ -14,6 +14,8 @@ pub(crate) struct Rule {
     currency: String,
     limit: f64,
     warn: u8,
+    #[serde(default)]
+    spike: bool,
 }
 
 impl Rule {
@@ -31,6 +33,8 @@ struct Entry {
     rule: Rule,
     start: i64,
     level: u8,
+    #[serde(default)]
+    spike: Option<Spike>,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize, PartialEq)]
@@ -55,6 +59,7 @@ impl Config {
                         rule,
                         start: 0,
                         level: 0,
+                        spike: None,
                     }),
             );
         }
@@ -119,11 +124,13 @@ pub(crate) async fn sync_budget_alerts(rules: Vec<Rule>, english: bool) -> Resul
     .map_err(|_| "worker".to_string())?
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Spend {
     usd: f64,
     cny: f64,
     missing: i64,
+    models: HashMap<String, f64>,
+    agents: f64,
 }
 
 // Same ownership as groupTasks: IDs are source-scoped, orphaned sessions
@@ -172,6 +179,12 @@ fn totals(rows: &[LiveSession]) -> HashMap<String, Spend> {
         value.usd += row.cost_usd;
         value.cny += row.cost_cny;
         value.missing += row.unpriced_requests;
+        if root != i {
+            value.agents += row.cost_usd;
+        }
+        for model in &row.task_models {
+            *value.models.entry(model.model_id.clone()).or_default() += model.cost_usd;
+        }
     }
     result
 }
@@ -198,6 +211,109 @@ fn threshold(entry: &mut Entry, start: i64, spend: &Spend) -> Option<u8> {
     Some(if level == 2 { 100 } else { entry.rule.warn })
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub(crate) struct Spike {
+    start: i64,
+    at: i64,
+    amount: f64,
+    average: f64,
+    samples: usize,
+    agent_delta: f64,
+    top_models: Vec<(String, f64)>,
+}
+
+// Compare the same wall clock time in each local day. Skip missing DST
+// times and never include a later request from a historical afternoon.
+fn prior_windows(now: i64) -> Vec<(i64, i64)> {
+    use crate::local_day::{local_datetime_ms, local_day_start_on_date, local_naive_at};
+    let Some(current) = local_naive_at(now) else {
+        return vec![];
+    };
+    (1..=7)
+        .filter_map(|n| {
+            let date = current.date().checked_sub_days(chrono::Days::new(n))?;
+            let from = local_day_start_on_date(date)?;
+            let to = local_datetime_ms(date.and_time(current.time()))?;
+            (from < to && to < now).then_some((from, to))
+        })
+        .collect()
+}
+
+fn compare(
+    today: &Spend,
+    history: &[&Spend],
+    start: i64,
+    now: i64,
+    cny_rate: Option<f64>,
+) -> Option<Spike> {
+    let fx = cny_rate.unwrap_or(1.);
+    if today.missing > 0
+        || history.len() < 3
+        || history.iter().any(|v| v.missing > 0)
+        || !fx.is_finite()
+        || fx <= 0.0
+    {
+        return None;
+    }
+    let samples = history.len();
+    let mean = |sum: f64| sum * fx / samples as f64;
+    let average = mean(history.iter().map(|v| v.usd).sum());
+    let amount = today.usd * fx;
+    let min_delta = if cny_rate.is_none() { 1.0 } else { 7.0 };
+    if average <= 0.0 || amount < 2.0 * average || amount - average < min_delta {
+        return None;
+    }
+    let mut top_models: Vec<_> = today
+        .models
+        .iter()
+        .filter_map(|(model, cost)| {
+            let prior = mean(history.iter().filter_map(|v| v.models.get(model)).sum());
+            let diff = cost * fx - prior;
+            (diff > 0.0 && !model.is_empty()).then(|| (model.clone(), diff))
+        })
+        .collect();
+    top_models.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    top_models.truncate(3);
+    Some(Spike {
+        start,
+        at: now,
+        amount,
+        average,
+        samples,
+        top_models,
+        agent_delta: today.agents * fx - mean(history.iter().map(|v| v.agents).sum()),
+    })
+}
+
+fn eligible(entry: &Entry, today: &Spend, start: i64) -> bool {
+    entry.rule.spike
+        && entry.rule.cycle == "day"
+        && today.missing == 0
+        && (if entry.rule.currency == "usd" {
+            today.usd >= 1.0
+        } else {
+            today.cny >= 7.0
+        })
+        && entry.spike.as_ref().is_none_or(|s| s.start != start)
+}
+
+#[tauri::command]
+pub(crate) fn get_budget_spikes() -> Vec<(String, String, Spike)> {
+    let Ok(start) = budget_start(now_ms(), false) else {
+        return vec![];
+    };
+    let state = monitor().lock().unwrap_or_else(|e| e.into_inner());
+    state
+        .config
+        .entries
+        .iter()
+        .filter_map(|e| {
+            let spike = e.spike.as_ref().filter(|s| s.start == start)?;
+            Some((e.rule.path.clone(), e.rule.currency.clone(), spike.clone()))
+        })
+        .collect()
+}
+
 fn evaluate(config: &mut Config) -> Result<Vec<(String, String)>, String> {
     if !crate::codex::session_roots().is_empty() {
         crate::codex::import_incremental()?;
@@ -217,14 +333,30 @@ fn evaluate(config: &mut Config) -> Result<Vec<(String, String)>, String> {
         let start = budget_start(now, month)?;
         let ledger = period(start, now, &mut prices, fx, false, false)?;
         let projects = totals(&ledger.sessions);
+        let check_spikes = !month
+            && config.entries.iter().any(|e| {
+                projects
+                    .get(&e.rule.path)
+                    .is_some_and(|today| eligible(e, today, start))
+            });
+        let history = if check_spikes {
+            // Compute at most seven shared ledgers regardless of project count.
+            // A comparison failure must not block ordinary budget alerts.
+            prior_windows(now)
+                .into_iter()
+                .map(|(from, to)| {
+                    period(from, to, &mut prices, fx, false, false).map(|p| totals(&p.sessions))
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
         for entry in config.entries.iter_mut().filter(|e| e.rule.cycle == cycle) {
             let Some(path) = crate::projects::normalize_cwd(&entry.rule.path) else {
                 continue;
             };
             let Some(spend) = projects.get(&path) else {
-                continue;
-            };
-            let Some(percent) = threshold(entry, start, spend) else {
                 continue;
             };
             let label = match (config.english, month) {
@@ -247,6 +379,36 @@ fn evaluate(config: &mut Config) -> Result<Vec<(String, String)>, String> {
                 spend.cny
             };
             let unit = entry.rule.currency.to_uppercase();
+            if eligible(entry, spend, start) {
+                let prior: Vec<_> = history.iter().filter_map(|day| day.get(&path)).collect();
+                if let Some(spike) =
+                    compare(spend, &prior, start, now, (unit == "CNY").then_some(fx))
+                {
+                    let title = if config.english {
+                        "Spending spike"
+                    } else {
+                        "今日估算费用突增"
+                    };
+                    let avg = if config.english {
+                        "same-time average"
+                    } else {
+                        "同时段均值"
+                    };
+                    messages.push((
+                        format!("AgentHUD · {title}"),
+                        format!(
+                            "{name} · {:.2} {unit} · {avg} {:.2} · {:.1}×",
+                            spike.amount,
+                            spike.average,
+                            spike.amount / spike.average
+                        ),
+                    ));
+                    entry.spike = Some(spike);
+                }
+            }
+            let Some(percent) = threshold(entry, start, spend) else {
+                continue;
+            };
             let estimate = match (config.english, spend.missing > 0) {
                 (true, true) => "Partial estimate",
                 (true, false) => "Estimate",
@@ -309,6 +471,7 @@ mod tests {
             currency: "usd".into(),
             limit: 10.0,
             warn: 70,
+            spike: false,
         }
     }
 
@@ -320,6 +483,7 @@ mod tests {
             usd: 6.99,
             cny: 70.,
             missing: 0,
+            ..Default::default()
         };
         assert_eq!(threshold(&mut cfg.entries[0], 100, &spend), None);
         spend.usd = 7.;
@@ -347,6 +511,65 @@ mod tests {
             ..rule()
         }
         .valid());
+    }
+
+    #[test]
+    fn same_time_spikes_skip_missing_prices_and_small_samples() {
+        let now = 1_750_000_000_000;
+        let windows = prior_windows(now);
+        assert_eq!(windows.len(), 7);
+        for (from, to) in windows {
+            assert!(from < to && to < now);
+            assert_eq!(
+                crate::local_day::local_naive_at(to).unwrap().time(),
+                crate::local_day::local_naive_at(now).unwrap().time()
+            );
+        }
+        let prev = Spend {
+            usd: 2.,
+            agents: 0.5,
+            models: HashMap::from([("a".into(), 1.)]),
+            ..Default::default()
+        };
+        let mut today = Spend {
+            usd: 4.,
+            cny: 28.,
+            agents: 1.5,
+            models: HashMap::from([("a".into(), 3.)]),
+            ..Default::default()
+        };
+        let baseline = [&prev, &prev, &prev];
+        assert!(compare(&today, &baseline[..2], 1, now, None).is_none());
+        let spike = compare(&today, &baseline, 1, now, Some(7.)).unwrap();
+        assert_eq!(
+            (spike.amount, spike.average, spike.agent_delta),
+            (28., 14., 7.)
+        );
+        assert_eq!(spike.top_models[0].1, 14.);
+        let mut entry = Entry {
+            rule: Rule {
+                spike: true,
+                ..rule()
+            },
+            start: 0,
+            level: 0,
+            spike: None,
+        };
+        assert!(eligible(&entry, &today, 1));
+        entry.spike = Some(spike);
+        assert!(!eligible(&entry, &today, 1));
+        assert!(eligible(&entry, &today, 2));
+        today.missing = 1;
+        assert!(compare(&today, &baseline, 1, now, None).is_none());
+        today.missing = 0;
+        today.usd = 3.99;
+        assert!(compare(&today, &baseline, 1, now, None).is_none());
+        let small = Spend {
+            usd: 0.2,
+            ..Default::default()
+        };
+        today.usd = 0.8;
+        assert!(compare(&today, &[&small; 3], 1, now, None).is_none());
     }
 
     #[test]

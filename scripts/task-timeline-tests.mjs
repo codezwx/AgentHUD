@@ -258,7 +258,9 @@ try {
     for (const warn of [0, 1.5, 100, Infinity, "70"]) assert.ok(!validRule({ ...budget, warn }));
     assert.deepEqual(backgroundRules([budget]), []);
     assert.deepEqual(backgroundRules([{ ...budget, background: true, acknowledged: { from: 1, level: 1 } }]),
-      [{ ...budget, warn: 80 }]);
+      [{ ...budget, warn: 80, spike: false }]);
+    assert.equal(backgroundRules([{ ...budget, background: true, spike: true }])[0].spike, true);
+    assert.equal(backgroundRules([{ ...budget, background: true, cycle: "month", spike: true }])[0].spike, false);
     assert.equal(budgetUsage([{ ...budget, warn: 81 }], [snapshot, null])[0].level, 0);
     assert.equal(budgetUsage([{ ...budget, warn: 65 }], [snapshot, null])[0].level, 1);
     const ack = { ...budget, acknowledged: { from: 5, level: 1 } };
