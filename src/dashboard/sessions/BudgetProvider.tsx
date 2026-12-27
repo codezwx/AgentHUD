@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { canonicalModelId } from "../../modelName";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession } from "../../types";
 import { monthlyForecast, type BudgetHistory } from "./budgetForecast";
@@ -52,6 +54,16 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
     })).sort((a, b) => b.amount - a.amount);
     const amount = tasks.reduce((n, task) => n + task.amount, 0);
     const missing = tasks.reduce((n, task) => n + task.missing, 0);
+    const unpriced = new Map<string, string>();
+    if (missing) for (const { group } of tasks) {
+      for (const { session } of group.members) {
+        for (const model of session.task_models ?? []) {
+          const id = model.model_id.trim();
+          const key = canonicalModelId(id);
+          if (model.unpriced_requests > 0 && key && !unpriced.has(key)) unpriced.set(key, id);
+        }
+      }
+    }
     const ratio = amount / rule.limit;
     const level = ratio >= 1 - 1e-12 ? 2 : ratio >= 0.8 - 1e-12 ? 1 : 0;
     const acknowledged = rule.acknowledged;
@@ -59,18 +71,21 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
     const forecast = rule.cycle === "month" ? monthlyForecast(period,
       tasks.flatMap(task => task.group.members.map(({ session }) => sessionIndex.get(session)!)),
       rule.currency, amount, rule.limit, missing) : null;
-    return [{ rule, amount, missing, level, ratio, notify, forecast, tasks, from: period.from, to: period.to }];
+    return [{ rule, amount, missing, models: [...unpriced.values()], level, ratio, notify, forecast, tasks, from: period.from, to: period.to }];
   });
 }
 
 type State = {
   rules: Rule[]; usage: ReturnType<typeof budgetUsage>; busy: boolean; failed: boolean;
   save: (next: Rule[]) => boolean; reload: () => void; focus: string;
+  price: (rule: Rule, model: string) => void;
 };
 const Context = createContext<State | null>(null);
 export const useBudgets = () => useContext(Context);
 
-export function BudgetProvider({ children, onOpen }: { children: ReactNode; onOpen: () => void }) {
+export function BudgetProvider({ children, onOpen, onPrice }: {
+  children: ReactNode; onOpen: () => void; onPrice: (model: string) => void;
+}) {
   const { t } = useI18n();
   const [rules, setRules] = useState(readRules);
   const [ledger, setLedger] = useState<Ledger>([null, null]);
@@ -81,6 +96,17 @@ export function BudgetProvider({ children, onOpen }: { children: ReactNode; onOp
   const [refresh, setRefresh] = useState(0);
   const daily = rules.some(r => r.cycle === "day");
   const monthly = rules.some(r => r.cycle === "month");
+  useEffect(() => {
+    if (!daily && !monthly) return;
+    let active = true;
+    const stop = listen("zbar://pricing-updated", () => {
+      if (!active) return;
+      // Invalidate in-flight calculations made with the old price table.
+      setLedger([null, null]);
+      setRefresh(n => n + 1);
+    }).catch(() => undefined);
+    return () => { active = false; void stop.then(fn => fn?.()); };
+  }, [daily, monthly]);
   useEffect(() => {
     if (!daily && !monthly) {
       setLedger([null, null]); setFailed(false); setBusy(false);
@@ -128,7 +154,8 @@ export function BudgetProvider({ children, onOpen }: { children: ReactNode; onOp
     return true;
   };
   const alert = usage.filter(row => row.notify).sort((a, b) => b.ratio - a.ratio)[0];
-  return <Context.Provider value={{ rules, usage, busy, failed, save, focus, reload: () => setRefresh(n => n + 1) }}>
+  return <Context.Provider value={{ rules, usage, busy, failed, save, focus, reload: () => setRefresh(n => n + 1),
+    price: (rule, model) => { setFocus(ruleKey(rule)); onPrice(model); } }}>
     {storageError && <div className="db-hintbar" role="alert">{t("dashboard.sessions.budget.storage")}</div>}
     {alert && <div className="db-budget-alert" role="alert" data-level={alert.level}>
       <strong>{t(alert.level === 2 ? "dashboard.sessions.budget.over" : "dashboard.sessions.budget.near")}</strong>

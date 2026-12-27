@@ -115,7 +115,7 @@ function ModelsdevSyncIcon() {
   );
 }
 
-export function PricingPage() {
+export function PricingPage({ budgetModel = "", onReturn }: { budgetModel?: string; onReturn?: () => void }) {
   const { t } = useI18n();
   // 全局币种（设置页可手动指定；默认跟随语言 = 升级前 currencyOf(locale)）
   const { currency: globalCurrency } = useCurrencyPref();
@@ -163,7 +163,7 @@ export function PricingPage() {
   }, [pricing]);
 
   // 表格工具条状态：搜索过滤、新增模型表单、隐藏名单展开
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(budgetModel);
   const [newId, setNewId] = useState("");
   const [newPrice, setNewPrice] = useState<Record<Exclude<keyof ModelPrice, "cache_write">, string>>({
     input: "",
@@ -505,8 +505,9 @@ export function PricingPage() {
   // 合并：数据库里的模型 + 价格表里手动加的模型（必须位于下方 if (!pricing)
   // 早退之前：条件早退会跳过 hooks，导致前后渲染 hooks 数不一致而崩溃）
   const rows = useMemo<PriceRow[]>(
-    () => (pricing ? buildPriceRows(pricing, models) : []),
-    [pricing, models]
+    () => (pricing ? buildPriceRows(pricing, budgetModel ?
+      [...models, { model_id: budgetModel, provider_id: "" }] : models) : []),
+    [pricing, models, budgetModel]
   );
   const search = useDeferredValue(query);
   const visibleRows = useMemo(() => filterPriceRows(rows, search), [rows, search]);
@@ -790,6 +791,16 @@ export function PricingPage() {
         </span>
       </div>
 
+      {budgetModel && <div className="db-compare__links">
+        <button className="db-linkbtn" type="button" disabled={saving || applying || dirty}
+          onClick={onReturn}>{t("dashboard.sessions.budget.return")}</button>
+        <strong>{budgetModel}</strong>
+        {hiddenList.some(id => canonicalModelId(id) === canonicalModelId(budgetModel)) &&
+          <button className="db-linkbtn" type="button" disabled={dirty || saving || applying}
+            onClick={() => void handleRestore(budgetModel)}>
+            {t("dashboard.pricing.restore")}
+          </button>}
+      </div>}
       {remoteUpdate && (
         <AlertBanner type="warning">
           {t("dashboard.pricing.remoteUpdated")}

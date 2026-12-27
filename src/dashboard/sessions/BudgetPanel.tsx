@@ -117,6 +117,11 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
             <button type="button" className="db-linkbtn" aria-expanded={expanded === id}
               onClick={() => { setPage(0); setExpanded(expanded === id ? "" : id); }}>{t("dashboard.sessions.project.tasks")} · {row.tasks.length}</button>
           </div>
+          {!!row.models.length && <div className="db-compare__links">
+            <span>{t("dashboard.sessions.budget.fixPrices")}</span>
+            {row.models.map(model => <button type="button" className="db-linkbtn" key={model}
+              onClick={() => state.price(rule, model)}>{model}</button>)}
+          </div>}
           {forecast && <div className="db-budget-forecast">
             {forecast.allowance != null && <p>{t("dashboard.sessions.forecast.allowance", {
               left: money(forecast.remaining), days: forecast.dates, amount: money(forecast.allowance),

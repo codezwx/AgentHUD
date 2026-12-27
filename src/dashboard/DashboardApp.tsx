@@ -339,6 +339,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
   const navigationRevision = useRef(0);
   const lastNativeRevision = useRef(0);
   const [taskVisit, setTaskVisit] = useState(0);
+  const [budgetModel, setBudgetModel] = useState("");
   const reminder = typeof route === "object" ? route : undefined;
   const view = typeof route === "object" || route === "tasks" ? "sessions" : route;
   const openRoute = (page: unknown) => {
@@ -353,6 +354,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
       lastNativeRevision.current = revision;
     }
     navigationRevision.current++;
+    setBudgetModel("");
     if (page === "tasks" || typeof page === "object") setTaskVisit(n => n + 1);
     setView(page as View | "tasks" | TaskReminder);
   };
@@ -506,7 +508,10 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
 
         <main className="db-main">
           {navigationReady && (
-            <BudgetProvider onOpen={() => openRoute("tasks")}>
+            <BudgetProvider onOpen={() => openRoute("tasks")} onPrice={model => {
+              openRoute("pricing");
+              setBudgetModel(model);
+            }}>
             <Suspense fallback={<div role="status" className="db-page">{t("common.loading")}</div>}>
               {view === "overview" ? (
                 syncReady ? <OverviewPage agentVisibility={agentVisibility} /> :
@@ -533,7 +538,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
               ) : view === "accounts" ? (
                 <AccountsPage />
               ) : view === "pricing" ? (
-                <PricingPage />
+                <PricingPage budgetModel={budgetModel} onReturn={() => openRoute("tasks")} />
               ) : view === "agents" ? (
                 <AgentAssetsPage />
               ) : view === "skin" ? (

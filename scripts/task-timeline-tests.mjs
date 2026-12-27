@@ -263,6 +263,29 @@ try {
     assert.equal(over.level, 2);
     assert.equal(over.missing, 1);
     assert.equal(over.notify, true);
+    const noPrice = { model_id: "M-1", unpriced_requests: 1 };
+    const incomplete = { ...snapshot, sessions: [
+      { ...root, unpriced_requests: 1, task_models: [noPrice] },
+      { ...first, unpriced_requests: 3, task_models: [
+        { ...noPrice, model_id: "m-1" }, { ...noPrice, model_id: "M-2" },
+        { ...noPrice, model_id: "" }, { model_id: "priced", unpriced_requests: 0 },
+      ] },
+      { ...extra, project: "/other", task_models: [{ ...noPrice, model_id: "other" }] },
+    ] };
+    const [toPrice] = budgetUsage([budget], [incomplete, null]);
+    assert.equal(toPrice.missing, 4);
+    assert.deepEqual(toPrice.models, ["M-1", "M-2"]);
+    assert.deepEqual(near.models, []);
+    const { buildPriceRows, filterPriceRows, mergePriceDrafts } =
+      await server.ssrLoadModule("/src/dashboard/pricing/helpers.ts");
+    const targets = toPrice.models.map(model_id => ({ model_id, provider_id: "" }));
+    const prices = { usd: {}, hidden: [] };
+    assert.equal(filterPriceRows(buildPriceRows(prices, targets), "M-2")[0].configured, false);
+    const saved = mergePriceDrafts(prices, { "M-2|input": "6" });
+    const matched = filterPriceRows(buildPriceRows(saved, targets), "M-2");
+    assert.equal(matched.length, 1);
+    assert.equal(matched[0].price.input, 6);
+    assert.equal(matched[0].configured, true);
     const monthly = { ...budget, cycle: "month", currency: "cny", limit: 14 };
     assert.equal(budgetUsage([monthly], [snapshot, null]).length, 0);
     assert.equal(budgetUsage([monthly], [null, snapshot])[0].level, 2);
