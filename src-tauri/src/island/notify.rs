@@ -108,6 +108,11 @@ struct NotifyInbox {
 impl NotifyInbox {
     fn task_destination(&self, source: &str, item_id: i64) -> crate::main_window::Destination {
         let item = self.items.iter().find(|i| i.id == item_id && i.kind == source);
+        if source == "budget" {
+            return crate::main_window::Destination::Budget {
+                budget_key: item.and_then(|i| i.task_key.clone()),
+            };
+        }
         crate::main_window::Destination::Task {
             source: source.to_owned(),
             task_key: item.and_then(|i| i.task_key.clone()),
@@ -253,6 +258,25 @@ pub fn refresh(previous: &[String], next: &[String]) {
 
 pub(super) fn mail_settings_changed() {
     mail::settings_changed();
+}
+
+/// 预算通知只把进程内定位键留在收件箱，前端通过消息 ID 回到项目。
+pub(crate) fn budget_alert(key: String, title: &str, body: &str) {
+    if STOP.load(Ordering::SeqCst) { return; }
+    let Some(app) = app_slot().lock().ok().and_then(|slot| slot.clone()) else { return };
+    let item = NotifyItem {
+        task_key: Some(key),
+        id: SYNTH_ID.fetch_sub(1, Ordering::Relaxed),
+        kind: "budget".into(),
+        name: "AgentHUD".into(),
+        sender: title.trim_start_matches("AgentHUD · ").into(),
+        body: body.into(),
+        code: String::new(),
+        time: chrono::Utc::now().timestamp_millis(),
+        read: false,
+        exe: String::new(),
+    };
+    if push_item(item, &NotifyPrefs::from_config()) { emit(&app); }
 }
 
 /// 入队一条新通知：未启用的 kind 直接丢弃（不进列表、不计未读）。
@@ -874,6 +898,7 @@ pub async fn island_notify_open(
     if super::task_module(&kind) {
         let destination = match item_id {
             Some(id) => INBOX.lock().map_err(|_| "无法读取任务提醒")?.task_destination(&kind, id),
+            None if kind == "budget" => crate::main_window::Destination::Budget { budget_key: None },
             None => crate::main_window::Destination::Page("tasks".into()),
         };
         crate::main_window::open_destination(app, Some(destination)).await?;
@@ -2169,6 +2194,14 @@ mod tests {
         assert_eq!(destination(&inbox, "codex", -1)["task_key"], "first");
         assert_eq!(destination(&inbox, "codex", -2)["task_key"], "second");
         assert!(destination(&inbox, "claude", -2)["task_key"].is_null());
+        let mut budget = item("budget", false);
+        budget.task_key = Some("private-budget-key".into());
+        assert!(!serde_json::to_string(&budget).unwrap().contains("private-budget-key"));
+        inbox.push(budget);
+        assert_eq!(destination(&inbox, "budget", 1)["budget_key"], "private-budget-key");
+        assert!(destination(&inbox, "budget", -1)["budget_key"].is_null());
+        inbox.clear(Some("budget"));
+        assert!(destination(&inbox, "budget", 1)["budget_key"].is_null());
         inbox.clear(Some("codex"));
         assert!(destination(&inbox, "codex", -1)["task_key"].is_null());
     }

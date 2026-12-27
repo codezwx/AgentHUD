@@ -261,6 +261,12 @@ try {
       [{ ...budget, warn: 80, spike: false }]);
     assert.equal(backgroundRules([{ ...budget, background: true, spike: true }])[0].spike, true);
     assert.equal(backgroundRules([{ ...budget, background: true, cycle: "month", spike: true }])[0].spike, false);
+    const { budgetDestination, ruleKey } = await server.ssrLoadModule("/src/dashboard/sessions/BudgetProvider.tsx");
+    const alerts = [{ ...budget, background: false }, { ...budget, background: true, path: "/second" }];
+    assert.equal(budgetDestination("key", ["key"], alerts), ruleKey(alerts[1]));
+    assert.equal(budgetDestination("key", ["key", "key"], [alerts[1], alerts[1]]), "list");
+    assert.equal(budgetDestination("deleted", ["key"], alerts), "list");
+    assert.equal(budgetDestination("", [], alerts), "list");
     assert.equal(budgetUsage([{ ...budget, warn: 81 }], [snapshot, null])[0].level, 0);
     assert.equal(budgetUsage([{ ...budget, warn: 65 }], [snapshot, null])[0].level, 1);
     const ack = { ...budget, acknowledged: { from: 5, level: 1 } };

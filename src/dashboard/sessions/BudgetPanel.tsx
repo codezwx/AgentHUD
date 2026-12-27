@@ -46,7 +46,9 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
       panel.current.open = true;
       setPage(0);
       setExpanded(state.focus);
-      panel.current.scrollIntoView({ block: "start" });
+      const index = state.rules.findIndex(rule => ruleKey(rule) === state.focus);
+      const row = panel.current.querySelectorAll(".db-budget-row")[index];
+      (row ?? panel.current).scrollIntoView({ block: "start" });
     }
   }, [state?.focus]);
   if (!state) return null;
@@ -111,6 +113,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
         {t("dashboard.sessions.budget.refresh")}
       </button>}
     </form>
+    {(background || rules.some(r => r.background)) && <p>{t("dashboard.sessions.budget.island")}</p>}
     {((background && cycle === "day") || hasSpikes) && <p>{t("dashboard.sessions.budget.spikeHint")}</p>}
     {failed && <p role="alert">{t("dashboard.sessions.trend.error")}</p>}
     {busy && <p role="status">{t("common.loading")}</p>}

@@ -96,6 +96,7 @@ fn normalize_dashboard_page(page: Option<&str>) -> Option<&str> {
 #[serde(untagged)]
 pub(crate) enum Destination {
     Page(String),
+    Budget { budget_key: Option<String> },
     Task {
         source: String,
         task_key: Option<String>,

@@ -97,8 +97,16 @@ type State = {
 const Context = createContext<State | null>(null);
 export const useBudgets = () => useContext(Context);
 
-export function BudgetProvider({ children, onOpen, onPrice }: {
-  children: ReactNode; onOpen: () => void; onPrice: (model: string) => void;
+export function budgetDestination(target: string, keys: string[], rules: Rule[]) {
+  const index = keys.indexOf(target);
+  const enabled = rules.filter(r => validRule(r) && r.background);
+  // Missing, disabled, deleted or ambiguous rules only open the budget list.
+  return index >= 0 && keys.lastIndexOf(target) === index && enabled.length === keys.length
+    ? ruleKey(enabled[index]) : "list";
+}
+
+export function BudgetProvider({ children, onOpen, onPrice, target }: {
+  children: ReactNode; onOpen: () => void; onPrice: (model: string) => void; target?: string;
 }) {
   const { t, locale } = useI18n();
   const [rules, setRules] = useState(readRules);
@@ -107,12 +115,14 @@ export function BudgetProvider({ children, onOpen, onPrice }: {
   const [failed, setFailed] = useState(false);
   const [storageError, setStorageError] = useState(false);
   const [syncError, setSyncError] = useState(false);
+  const [targets, setTargets] = useState<{ rules: Rule[]; keys: string[] }>();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let current = true;
     const data = { rules: backgroundRules(rules), english: locale === "en" };
-    pendingSync = pendingSync.then(() => invoke<void>("sync_budget_alerts", data))
-      .then(() => { if (current) setSyncError(false); }, () => { if (current) setSyncError(true); });
+    pendingSync = pendingSync.then(() => invoke<string[]>("sync_budget_alerts", data))
+      .then(keys => { if (current) { setSyncError(false); setTargets({ rules, keys }); } },
+        () => { if (current) { setTargets(undefined); setSyncError(true); } });
     return () => { current = false; };
   }, [rules, locale, retry]);
   const [focus, setFocus] = useState("");
@@ -177,7 +187,9 @@ export function BudgetProvider({ children, onOpen, onPrice }: {
     return true;
   };
   const alert = usage.filter(row => row.notify).sort((a, b) => b.ratio - a.ratio)[0];
-  return <Context.Provider value={{ rules, usage, busy, failed, save, focus, reload: () => setRefresh(n => n + 1),
+  const destination = target === undefined ? focus :
+    budgetDestination(target, targets?.rules === rules ? targets.keys : [], rules);
+  return <Context.Provider value={{ rules, usage, busy, failed, save, focus: destination, reload: () => setRefresh(n => n + 1),
     price: (rule, model) => { setFocus(ruleKey(rule)); onPrice(model); } }}>
     {storageError && <div className="db-hintbar" role="alert">{t("dashboard.sessions.budget.storage")}</div>}
     {syncError && <div className="db-hintbar" role="alert">{t("dashboard.sessions.budget.syncError")}{" "}

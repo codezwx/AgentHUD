@@ -19,6 +19,12 @@ pub(crate) struct Rule {
 }
 
 impl Rule {
+    fn key(&self) -> String {
+        crate::session_inspect::task_key(
+            &format!("budget-{}-{}", self.cycle, self.currency),
+            std::path::Path::new(&self.path),
+        )
+    }
     fn valid(&self) -> bool {
         !self.path.trim().is_empty()
             && matches!(self.cycle.as_str(), "day" | "month")
@@ -101,24 +107,28 @@ fn monitor() -> &'static Mutex<Monitor> {
 }
 
 #[tauri::command]
-pub(crate) async fn sync_budget_alerts(rules: Vec<Rule>, english: bool) -> Result<(), String> {
+pub(crate) async fn sync_budget_alerts(
+    rules: Vec<Rule>,
+    english: bool,
+) -> Result<Vec<String>, String> {
     if !rules.iter().all(Rule::valid) {
         return Err("invalid rule".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let mut state = monitor().lock().unwrap_or_else(|e| e.into_inner());
+        let keys = rules.iter().map(Rule::key).collect();
         if rules.is_empty() && state.config.entries.is_empty() {
-            return Ok(());
+            return Ok(keys);
         }
         let next = state.config.update(rules, english);
         if state.config == next {
-            return Ok(());
+            return Ok(keys);
         }
         next.save().map_err(|_| "storage".to_string())?;
         state.config = next;
         state.revision += 1;
         state.last = None;
-        Ok(())
+        Ok(keys)
     })
     .await
     .map_err(|_| "worker".to_string())?
@@ -314,7 +324,7 @@ pub(crate) fn get_budget_spikes() -> Vec<(String, String, Spike)> {
         .collect()
 }
 
-fn evaluate(config: &mut Config) -> Result<Vec<(String, String)>, String> {
+fn evaluate(config: &mut Config) -> Result<Vec<(String, String, String)>, String> {
     if !crate::codex::session_roots().is_empty() {
         crate::codex::import_incremental()?;
     }
@@ -395,6 +405,7 @@ fn evaluate(config: &mut Config) -> Result<Vec<(String, String)>, String> {
                         "同时段均值"
                     };
                     messages.push((
+                        entry.rule.key(),
                         format!("AgentHUD · {title}"),
                         format!(
                             "{name} · {:.2} {unit} · {avg} {:.2} · {:.1}×",
@@ -416,6 +427,7 @@ fn evaluate(config: &mut Config) -> Result<Vec<(String, String)>, String> {
                 (false, false) => "估算",
             };
             messages.push((
+                entry.rule.key(),
                 format!("AgentHUD · {label} ≥ {percent}%"),
                 format!(
                     "{name} · {estimate} {amount:.2} / {:.2} {unit}",
@@ -455,7 +467,8 @@ pub(crate) fn tick() {
         }
         state.config = next;
         drop(state);
-        for (title, body) in messages {
+        for (key, title, body) in messages {
+            crate::island::notify::budget_alert(key, &title, &body);
             crate::notify(title, body);
         }
     });
@@ -478,6 +491,16 @@ mod tests {
     #[test]
     fn thresholds_survive_restart_and_rearm_on_period_or_rule_change() {
         let mut cfg = Config::default().update(vec![rule(), rule()], false);
+        assert_eq!(rule().key(), rule().key());
+        assert_ne!(
+            rule().key(),
+            Rule {
+                cycle: "month".into(),
+                ..rule()
+            }
+            .key()
+        );
+        assert_eq!(rule().key().len(), 16);
         assert_eq!(cfg.entries.len(), 1);
         let mut spend = Spend {
             usd: 6.99,

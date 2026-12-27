@@ -340,12 +340,20 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
   const lastNativeRevision = useRef(0);
   const [taskVisit, setTaskVisit] = useState(0);
   const [budgetModel, setBudgetModel] = useState("");
+  const [budgetTarget, setBudgetTarget] = useState<string>();
   const reminder = typeof route === "object" ? route : undefined;
   const view = typeof route === "object" || route === "tasks" ? "sessions" : route;
   const openRoute = (page: unknown) => {
     // A native click can arrive via both the event and the cold-start slot.
     const native = page && typeof page === "object" && "revision" in page && "page" in page ? page : null;
     if (native) page = native.page;
+    let target: string | undefined;
+    if (native && page && typeof page === "object" && "budget_key" in page) {
+      const key = page.budget_key;
+      if (key !== null && (typeof key !== "string" || !/^[0-9a-f]{16}$/.test(key))) return;
+      target = key ?? "";
+      page = "tasks";
+    }
     if (!isTaskReminder(page) && !(typeof page === "string" && NAVIGATABLE_VIEWS.includes(page))) return;
     if (native) {
       const { revision } = native;
@@ -355,6 +363,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
     }
     navigationRevision.current++;
     setBudgetModel("");
+    setBudgetTarget(target);
     if (page === "tasks" || typeof page === "object") setTaskVisit(n => n + 1);
     setView(page as View | "tasks" | TaskReminder);
   };
@@ -508,7 +517,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
 
         <main className="db-main">
           {navigationReady && (
-            <BudgetProvider onOpen={() => openRoute("tasks")} onPrice={model => {
+            <BudgetProvider target={budgetTarget} onOpen={() => openRoute("tasks")} onPrice={model => {
               openRoute("pricing");
               setBudgetModel(model);
             }}>

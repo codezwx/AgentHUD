@@ -12,7 +12,7 @@ import dingtalkIcon from "../assets/notify/dingtalk.png";
 import deepseekIcon from "../assets/notify/deepseek.png";
 
 /** 消息模块显示顺序，与 Rust 的 NOTIFY_KINDS 一致。 */
-export const NOTIFY_MODULE_KEYS = ["qq", "wechat", "mail", "feishu", "dingtalk", "dsh", "codex", "claude"] as const;
+export const NOTIFY_MODULE_KEYS = ["qq", "wechat", "mail", "feishu", "dingtalk", "dsh", "codex", "claude", "budget"] as const;
 
 function agentIcon(kind: "codex" | "claude", color: string) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="${BRAND_PATHS[kind]}" fill="${color}"/></svg>`;
@@ -29,6 +29,7 @@ export const NOTIFY_BRAND_ICONS: Record<string, string> = {
   dsh: deepseekIcon,
   codex: agentIcon("codex", "#111827"),
   claude: agentIcon("claude", "#c96442"),
+  budget: "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#067661" stroke-width="2"><rect x="2" y="5" width="20" height="15" rx="4"/><path d="M22 10h-6a3 3 0 0 0 0 6h6M16 13h1M5 5l12-3v3"/></svg>'),
 };
 
 /** 品牌中文名：未读 chip 的 title / aria-label 用。 */
@@ -41,6 +42,7 @@ export const NOTIFY_BRAND_LABELS: Record<string, string> = {
   dsh: "DeepSeek",
   codex: "Codex",
   claude: "Claude",
+  budget: "项目预算",
 };
 
 export const KIND_COLORS: Record<string, string> = {
@@ -52,6 +54,7 @@ export const KIND_COLORS: Record<string, string> = {
   dsh: "#4d6bfe",
   codex: "#10a37f",
   claude: "#d97757",
+  budget: "#17a887",
   stock: "#ff5a52",
   other: "#8e8e93",
 };
