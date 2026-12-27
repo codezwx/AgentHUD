@@ -10,6 +10,9 @@
   background: #ffddab;
 }
 .live-office .room-panel {
+  max-height: calc(100% - 80px);
+  overflow-y: auto;
+  box-sizing: border-box;
   position: absolute;
   z-index: 611;
   inset: 65px 15px auto;
@@ -26,6 +29,10 @@
   gap: 6px;
   min-height: 48px;
 }
+.room-panel .room-task-summary { padding: 8px 0; font-size: 14px; }
+.room-panel .room-task-summary button { display: flex; width: 100%; justify-content: space-between; margin-top: 5px; gap: 12px; }
+.room-panel .room-task-summary button span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-panel .room-task-summary button span:last-child { flex-shrink: 0; }
 .room-panel > div + div {
   border-top: 1px solid #a4bdff25;
 }

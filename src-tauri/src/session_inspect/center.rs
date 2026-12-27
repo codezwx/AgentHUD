@@ -60,6 +60,67 @@ fn cached_signal(
     result
 }
 
+fn task_status(
+    roots: &[(&PathBuf, PathBuf)],
+    source: &str,
+    path: &PathBuf,
+    key: &str,
+    now: i64,
+) -> Signal {
+    let valid = roots.iter().any(|(root, real)| {
+        let Some(relative) = lineage::checked_relative(root, path) else {
+            return false;
+        };
+        let valid_name = match source {
+            "codex" => relative
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("rollout-")),
+            "claude" => {
+                relative.components().count() == 2
+                    && !relative
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("agent-"))
+            }
+            _ => false,
+        };
+        valid_name && lineage::readable_log(real, relative, path)
+    });
+    if !valid {
+        return None;
+    }
+    cached_signal(key, path, now, || {
+        crate::island::notify::latest_task_status(source, path.clone(), now - HISTORY, now)
+    })
+}
+
+pub(crate) fn recent_states(paths: &[(&str, PathBuf)], now: i64) -> Vec<&'static str> {
+    let mut states = Vec::new();
+    for source in ["codex", "claude"] {
+        if !paths.iter().any(|(s, _)| *s == source) {
+            continue;
+        }
+        let dirs = if source == "codex" {
+            crate::codex::session_roots()
+        } else {
+            crate::claude::project_roots()
+        };
+        let roots: Vec<_> = dirs
+            .iter()
+            .filter_map(|r| Some((r, r.canonicalize().ok()?)))
+            .collect();
+        for (_, path) in paths.iter().take(32).filter(|(s, _)| *s == source) {
+            if let Some((state, at)) =
+                task_status(&roots, source, path, &task_key(source, path), now)
+            {
+                if (0..300_000).contains(&(now - at)) {
+                    states.push(state);
+                }
+            }
+        }
+    }
+    states
+}
+
 fn inspect(
     conn: &rusqlite::Connection,
     source: &str,
@@ -92,25 +153,7 @@ fn inspect(
         {
             continue;
         }
-        let valid = roots.iter().any(|(root, real)| {
-            let Some(relative) = lineage::checked_relative(root, &path) else {
-                return false;
-            };
-            let valid_name = match source {
-                "codex" => relative
-                    .file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("rollout-")),
-                "claude" => relative.components().count() == 2,
-                _ => false,
-            };
-            valid_name && lineage::readable_log(real, relative, &path)
-        });
-        if !valid {
-            continue;
-        }
-        if let Some(signal) = cached_signal(&key, &path, now, || {
-            crate::island::notify::latest_task_status(source, path.clone(), now - HISTORY, now)
-        }) {
+        if let Some(signal) = task_status(&roots, source, &path, &key, now) {
             out.insert(key, signal);
         }
     }

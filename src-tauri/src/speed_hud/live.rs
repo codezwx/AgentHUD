@@ -1002,12 +1002,28 @@ impl Monitor {
     }
 }
 
+static MONITOR: OnceLock<Mutex<Monitor>> = OnceLock::new();
+
+/// Copy the bounded candidate list, then release the monitor before any file IO.
+pub(super) fn task_paths() -> Vec<(&'static str, PathBuf)> {
+    let Some(state) = MONITOR.get() else { return Vec::new() };
+    let Ok(monitor) = state.lock() else { return Vec::new() };
+    let mut paths: Vec<_> = monitor.paths.iter().filter_map(|(path, (source, key))| {
+        if !matches!(*source, "codex" | "claude") { return None; }
+        let at = monitor.streams.get(path)?.last;
+        Some((std::cmp::Reverse(at), *source, key, path))
+    }).collect();
+    paths.sort_unstable();
+    let mut seen = HashSet::new();
+    paths.into_iter().filter(|(_, _, key, _)| seen.insert(*key)).take(32)
+        .map(|(_, source, _, path)| (source, path.clone())).collect()
+}
+
 pub(super) fn merge(
     samples: &mut Vec<LiveSample>,
     now: i64,
     tasks: &mut super::activity::Activity,
 ) {
-    static MONITOR: OnceLock<Mutex<Monitor>> = OnceLock::new();
     if let Ok(mut monitor) = MONITOR.get_or_init(Default::default).lock() {
         monitor.merge(samples, now, tasks);
     }

@@ -1,3 +1,21 @@
+import type { SpeedDevice } from "./types";
+
+export function remoteTasks(devices: SpeedDevice[]) {
+  return devices.flatMap(d => {
+    const c = d.taskCounts;
+    if (d.local || !d.included || !c) return [];
+    const values = [c.waiting, c.errors, c.done, c.interrupted];
+    if (values.some(v => !Number.isInteger(v) || v < 0) || values.reduce((a,b) => a+b,0) > 32) return [];
+    return [{ id: d.id, name: d.name || d.id.slice(0,8), counts: c }];
+  }).sort((a,b) => b.counts.waiting - a.counts.waiting || b.counts.errors - a.counts.errors ||
+    a.name.localeCompare(b.name));
+}
+
+export function taskText(c: NonNullable<SpeedDevice["taskCounts"]>, zh: boolean) {
+  return zh ? "等待 " + c.waiting + " · 出错 " + c.errors + " · 结束 " + c.done + " · 中断 " + c.interrupted :
+    "Waiting " + c.waiting + " · Errors " + c.errors + " · Done " + c.done + " · Stopped " + c.interrupted;
+}
+
 export function networkLabel(status:string, zh:boolean) {
   switch(status) {
     case "http": return zh ? "已连接 · HTTP" : "Connected · HTTP";

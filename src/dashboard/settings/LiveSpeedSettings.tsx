@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { getSyncConfig, listRemoteDevices } from "../../api";
 import { getSpeedHudSnapshot } from "../../speed/api";
 import { formatTpsCompact } from "../../speed/format";
-import { networkLabel } from "../../speed/network";
+import { networkLabel, remoteTasks, taskText } from "../../speed/network";
 import type { SpeedHudConfig, SpeedHudSnapshot } from "../../speed/types";
 import { useI18n } from "../../i18n";
 import { ToggleSwitch } from "./controls";
@@ -57,6 +57,8 @@ export function LiveSpeedSettings({config, disabled, update}:{
   },[enabled,scope]);
 
   const online=network?.devices ?? [];
+  const zh = locale === "zh";
+  const counts = enabled && config.liveTasks ? remoteTasks(online) : [];
   const devices=[...online,...registered.filter(r=>!online.some(o=>o.id===r.id))];
   const local=online.find(d=>d.local);
   return <>
@@ -66,8 +68,18 @@ export function LiveSpeedSettings({config, disabled, update}:{
         <p className="db-set-row__desc">{t("speedHud.liveHint")}</p>
       </div>
       <ToggleSwitch checked={enabled} disabled={disabled} title={t("speedHud.live")}
-        onChange={liveSync=>void update({liveSync})}/>
+        onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false})}/>
     </section>
+    {enabled && <section className="db-set-row">
+      <div className="db-set-row__text">
+        <h2 className="db-set-row__title">{t("speedHud.liveTasks")}</h2>
+        <p className="db-set-row__desc">{t("speedHud.liveTasksHint")}</p>
+        {counts.map(d => <p key={d.id} className="db-set-row__desc">{d.name} · {taskText(d.counts,zh)}</p>)}
+        {config.liveTasks && !counts.length && <p className="db-set-row__desc">{t("speedHud.liveTasksNone")}</p>}
+      </div>
+      <ToggleSwitch checked={!!config.liveTasks} disabled={disabled} title={t("speedHud.liveTasks")}
+        onChange={liveTasks=>void update({liveTasks})}/>
+    </section>}
     {enabled && <section className="db-set-row db-set-row--block">
       <div className="db-set-row__text">
         <h2 className="db-set-row__title">{t("speedHud.scope")}</h2>

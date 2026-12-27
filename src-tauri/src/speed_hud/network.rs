@@ -1,4 +1,6 @@
 //! In-memory live speed exchange. Only local_snapshot() may feed the wire.
+mod task_counts;
+use task_counts::Counts;
 use super::{SpeedHudConfig, SpeedHudModel, SpeedHudPerformance, SpeedHudSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -196,6 +198,8 @@ struct Rate {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Frame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_counts: Option<Counts>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     session_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -240,6 +244,7 @@ impl Frame {
         }
         let p = &snapshot.performance;
         Self {
+            task_counts: None,
             // Keep the wire payload bounded. Counts retain the overflow and
             // allow v1 peers that only exchange totals to participate.
             session_keys: snapshot
@@ -302,6 +307,8 @@ struct RoomModel {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Device {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_counts: Option<Counts>,
     id: String,
     name: String,
     local: bool,
@@ -424,6 +431,7 @@ fn combine(
     let mut add = |id: &str, name: &str, own: bool, frame: &Frame| {
         let included = included(id);
         network.devices.push(Device {
+            task_counts: frame.task_counts.filter(|c| cfg.live_tasks && cfg.live_sync && included && !own && c.valid()),
             id: id.into(),
             name: name.into(),
             local: own,
@@ -697,11 +705,15 @@ fn worker() {
     let mut retry_ws = Instant::now();
     let mut next_http = Instant::now();
     let mut last_idle = false;
+    let mut probe = task_counts::Probe::default();
+    let mut previous_counts = None;
     loop {
         let start = Instant::now();
         let cfg = super::load_speed_hud_config();
         let owner = cfg.live_sync.then(identity).flatten();
         if owner != previous {
+            probe = task_counts::Probe::default();
+            previous_counts = None;
             socket = None;
             *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Some(old) = previous
@@ -732,9 +744,11 @@ fn worker() {
         if !ENABLED.load(std::sync::atomic::Ordering::Acquire) {
             continue;
         }
-        let frame = Frame::local(&snapshot);
+        let mut frame = Frame::local(&snapshot);
+        frame.task_counts = probe.sample(cfg.live_tasks, start);
         let idle = frame.models.is_empty() && frame.sessions == 0 && frame.streams == 0;
-        let send = !idle || !last_idle || start >= next_http;
+        let send = !idle || !last_idle || start >= next_http || previous_counts != frame.task_counts;
+        previous_counts = frame.task_counts;
         last_idle = idle;
         seq += 1;
         let data = message(&owner, &run, seq, Some(&frame));
@@ -863,6 +877,7 @@ mod tests {
             name: "remote".into(),
             ttl_ms: 1000,
             frame: Frame {
+                task_counts: None,
                 session_keys: vec![],
                 stream_keys: vec![],
                 models: vec![Rate {
@@ -883,6 +898,30 @@ mod tests {
                 cost: Some(0.02),
             },
         }
+    }
+
+    #[test]
+    fn task_counts_are_opt_in_scoped_and_never_echoed() {
+        let mut peer = remote("b");
+        peer.frame.task_counts = Some(Counts { waiting: 2, ..Default::default() });
+        let mut cfg = SpeedHudConfig { live_sync: true, ..Default::default() };
+        let check = |cfg: &SpeedHudConfig, elapsed| {
+            let mut snapshot = local();
+            combine(&mut snapshot,cfg,&device(),std::slice::from_ref(&peer),elapsed,"ws");
+            assert!(!message(&device(),"test",1,Some(&Frame::local(&snapshot))).contains("taskCounts"));
+            snapshot.network.unwrap().devices.into_iter().find(|d| !d.local).and_then(|d| d.task_counts)
+        };
+        assert!(check(&cfg,0).is_none());
+        cfg.live_tasks = true;
+        assert_eq!(check(&cfg,0).unwrap().waiting,2);
+        assert!(check(&cfg,1000).is_none());
+        cfg.speed_scope = "local".into();
+        assert!(check(&cfg,0).is_none());
+        cfg.live_sync = false;
+        assert!(!cfg.clamped().live_tasks);
+        let encoded = message(&device(),"test",1,Some(&peer.frame));
+        let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(json["frame"]["taskCounts"]["waiting"],2);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { appearance, isWorking } from "./roster";
 import { useState, type CSSProperties } from "react";
 import type { SpeedDevice } from "./types";
+import { remoteTasks, taskText } from "./network";
 import { characterId, type Worker } from "./officeModel";
 import { teams } from "./teams";
 import { sprite } from "./furnishings";
@@ -95,6 +96,7 @@ export function RoomMenu({
   close: () => void;
 }) {
   const lang = zh ? 0 : 1;
+  const summaries = remoteTasks(rooms.filter(d => !roomId || d.id === roomId));
   return (
     <section
       className="room-panel"
@@ -126,6 +128,12 @@ export function RoomMenu({
           {zh ? "完成" : "Done"}
         </button>
       </div>
+      {summaries.length > 0 && <section className="room-task-summary">
+        <strong>{zh ? "远端任务 · 近 5 分钟" : "Remote tasks · last 5 min"}</strong>
+        {summaries.map(d => <button type="button" key={d.id} onClick={() => switchDevice(d.id)}>
+          <span>{d.name}</span><span>{taskText(d.counts,zh)}</span>
+        </button>)}
+      </section>}
       {keys.map((k) => (
         <div key={k} data-option={k}>
           <b>{names[k][lang]}</b>

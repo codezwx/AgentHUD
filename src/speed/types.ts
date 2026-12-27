@@ -12,6 +12,7 @@ export interface SpeedHudConfig {
   enabled: boolean;
   hideFullscreen: boolean;
   liveSync?: boolean;
+  liveTasks?: boolean;
   speedScope?: "local" | "all" | "selected";
   speedDevices?: string[];
   mode: SpeedHudMode;
@@ -125,6 +126,7 @@ export interface QuotaUsage {
 }
 
 export interface SpeedDevice {
+  taskCounts?: { waiting: number; errors: number; done: number; interrupted: number };
   models?: Pick<SpeedHudModel,"source"|"modelId"|"tps"|"streams"|"estimated">[];
   id: string;
   name: string;
