@@ -12,19 +12,35 @@ const labels = {
     renewal: "下次续费", due: "3 天内续费", overdue: "日期已过，请核对", label: "套餐名称", source: "本机用量来源",
     amount: "每期实付", unit: "币种", cycle: "周期", other: "不关联", edit: "编辑", remove: "删除",
     confirm: "确认删除", cancel: "取消", save: "保存", reminder: "提前 3 天提醒",
-    help: "仅存本机，最多 128 项。按当前价格折算，币种分开统计。提醒需保持应用运行，续费后请更新日期或删除记录。",
+    help: "仅维护本地记录，操作不会扣款或变更服务商套餐。暂停和取消后不再提醒或计入预计费用。最多 128 项，提醒需保持应用运行。",
+    renew: "已续费", pause: "暂停", resume: "恢复", stop: "标记取消", paused: "已暂停", cancelled: "已取消",
+    history: "历史记录", before: "编辑前", yes: "确认记录", active: "使用中",
     error: "订阅读取或保存失败，请核对输入和本地配置。", retry: "重读" },
   en: { title: "My subscriptions", add: "Add plan", monthly: "Monthly", annual: "Yearly", totals: "Monthly average / year",
     renewal: "Next renewal", due: "Due within 3 days", overdue: "Past date · review", label: "Plan name", source: "Local usage source",
     amount: "Paid per cycle", unit: "Currency", cycle: "Cycle", other: "Unlinked", edit: "Edit", remove: "Remove",
     confirm: "Confirm removal", cancel: "Cancel", save: "Save", reminder: "Remind 3 days ahead",
-    help: "Up to 128 local plans. Totals assume current prices and separate currencies. Keep AgentHUD running for reminders. Update dates or remove plans after renewal.",
+    help: "Local records only. No payments or provider changes. Paused and cancelled plans exclude reminders and forecasts. Up to 128 plans. Keep AgentHUD running for reminders.",
+    renew: "Renewed", pause: "Pause", resume: "Resume", stop: "Mark cancelled", paused: "Paused", cancelled: "Cancelled",
+    history: "History", before: "Before edit", yes: "Confirm record", active: "Active",
     error: "Could not load or save plans. Check your input and local settings.", retry: "Reload" },
 };
+type Action = "renew" | "pause" | "cancel" | "resume";
+type Change = Pick<Plan,"renewal" | "label" | "currency" | "cents" | "annual"> & { action: Action | "edit"; date: string };
 export type Plan = {
+  status?: "active" | "paused" | "cancelled"; history?: Change[]; anchor?: number | null;
   id: string; label: string; currency: Currency; annual: boolean; cents: number;
   source: RequestLogSource | ""; renewal: string; remind: boolean;
 };
+export const activePlan = (p: Plan) => !p.status || p.status === "active";
+export function nextDate(plan: Plan) {
+  const [year, month, day] = plan.renewal.split("-").map(Number);
+  const next = new Date(Date.UTC(year, month + (plan.annual ? 11 : 0), 1));
+  const last = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth()+1, 0)).getUTCDate();
+  next.setUTCDate(Math.min(plan.anchor ?? day, last));
+  return next.toISOString().slice(0, 10);
+}
+
 export function renewalDays(renewal: string, now: number) {
   const d = new Date(now);
   return (Date.parse(renewal + "T00:00:00Z") - Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000;
@@ -64,6 +80,7 @@ export function SubscriptionBook({ now }: { now: number }) {
   const [edit, setEdit] = useState<Plan | null>(null);
   const [amount, setAmount] = useState("");
   const [remove, setRemove] = useState("");
+  const [pending, setPending] = useState<{id:string; action:Action}>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
@@ -77,22 +94,30 @@ export function SubscriptionBook({ now }: { now: number }) {
   const start = (p?: Plan) => {
     setEdit(p ?? { id: "", label: "", currency: locale === "zh" ? "cny" : "usd", annual: false,
       cents: 0, source: "", renewal: "", remind: false });
+    setPending(undefined);
     setAmount(p ? (p.cents / 100).toFixed(2) : "");
     setRemove("");
   };
-  const save = async (plan: Plan | null, remove: string | null) => {
+  const save = async (plan: Plan | null, remove: string | null, action?: Action) => {
     setBusy(true);
     try {
-      const saved = await invoke<Plan[]>("edit_subscription", { plan, remove, english: locale === "en" });
+      const saved = action && plan
+        ? await invoke<Plan[]>("subscription_action", { id:plan.id, expected:plan.renewal, action, english:locale === "en" })
+        : await invoke<Plan[]>("edit_subscription", { plan, remove, english: locale === "en" });
+      if (!Array.isArray(saved)) throw new Error("Invalid subscription update");
+      setPending(undefined);
       setPlans(saved); setError(false); setEdit(null); setRemove("");
     } catch { setError(true); }
     finally { setBusy(false); }
   };
   const cents = parseCents(amount);
-  const sorted = [...plans ?? []].sort((a, b) => a.renewal.localeCompare(b.renewal));
-  const summary = renewalSummary(sorted, now);
+  const sorted = [...plans ?? []].sort((a, b) => Number(activePlan(b))-Number(activePlan(a)) || a.renewal.localeCompare(b.renewal));
+  const active = sorted.filter(activePlan);
+  const summary = renewalSummary(active, now);
+  const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before };
   return <details className="db-plans">
     <summary>{t.title} · {sorted.length}
+      {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
       {summary.overdue > 0 && <strong data-due="past">{locale === "zh" ? "待核对" : "Past due"} · {summary.overdue}</strong>}
       {summary.due > 0 && <strong data-due="soon">{t.due} · {summary.due}</strong>}
     </summary>
@@ -102,21 +127,36 @@ export function SubscriptionBook({ now }: { now: number }) {
     </p>}
     <p className="db-set-note">{t.help}</p>
     {error && <p role="alert">{t.error} {!plans && <button type="button" className="db-btn" onClick={() => setReload(r => r+1)}>{t.retry}</button>}</p>}
-    {planTotals(sorted).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
+    {planTotals(active).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
     {sorted.map(p => {
       const days = renewalDays(p.renewal, now);
+      const options: Action[] = activePlan(p) ? ["renew","pause","cancel"] : p.status === "paused" ? ["resume","cancel"] : ["resume"];
+      const action = pending?.id === p.id ? pending.action : undefined;
       return <div className="db-plans__row" key={p.id}>
         <b>{p.label}</b>
         {p.source && <span>{sourceLabel(p.source)}</span>}
         <span>{formatCost(p.cents / 100, p.currency)} · {p.annual ? t.annual : t.monthly}</span>
-        <span data-due={days < 0 ? "past" : days <= 3 ? "soon" : undefined}>{p.renewal} {days < 0 ? t.overdue :
-          days === 0 ? (locale === "zh" ? "今天续费" : "Due today") : days <= 3 ? t.due : ""} {p.remind && " · " + t.reminder}</span>
-        {!edit && <div>
+        {!activePlan(p) ? <span>{p.status === "paused" ? t.paused : t.cancelled}</span> :
+          <span data-due={days < 0 ? "past" : days <= 3 ? "soon" : undefined}>{p.renewal} {days < 0 ? t.overdue :
+            days === 0 ? (locale === "zh" ? "今天续费" : "Due today") : days <= 3 ? t.due : ""} {p.remind && " · " + t.reminder}</span>}
+        {!edit && (action ? <div>
+          <span>{actions[action]} · {p.renewal}{action === "renew" && " → " + nextDate(p)}</span>
+          <button type="button" className="db-btn" disabled={busy} onClick={() => void save(p,null,action)}>{t.yes}</button>
+          <button type="button" className="db-linkbtn" disabled={busy} onClick={() => setPending(undefined)}>{t.cancel}</button>
+        </div> : <div>
+          {remove !== p.id && options.map(kind => <button type="button" className="db-linkbtn" key={kind}
+            disabled={busy || (kind === "renew" && nextDate(p) > "2200-12-31")}
+            onClick={() => { setRemove(""); setPending({id:p.id,action:kind}); }}>{actions[kind]}</button>)}
           <button type="button" className="db-linkbtn" disabled={busy} onClick={() => remove === p.id ? setRemove("") : start(p)}>
             {remove === p.id ? t.cancel : t.edit}</button>
           <button type="button" className="db-linkbtn" disabled={busy} onClick={() => remove === p.id ? void save(null,p.id) : setRemove(p.id)}>
             {remove === p.id ? t.confirm : t.remove}</button>
-        </div>}
+        </div>)}
+        {!!p.history?.length && <details className="db-plans__history">
+          <summary>{t.history} · {p.history.length}</summary>
+          {[...p.history].reverse().map((h,i) => <p key={i}>{h.date} · {actions[h.action]} · {h.label} · {formatCost(h.cents/100,h.currency)}
+            {" · "}{h.annual ? t.annual : t.monthly} · {t.renewal} {h.renewal}</p>)}
+        </details>}
       </div>;
     })}
     {edit ? <form onSubmit={e => {
@@ -141,7 +181,7 @@ export function SubscriptionBook({ now }: { now: number }) {
         <button type="button" className="db-linkbtn" onClick={() => setEdit(null)}>{t.cancel}</button>
       </fieldset>
     </form> : <button type="button" className="db-btn" disabled={!plans || busy || plans.length >= 128} onClick={() => start()}>{t.add}</button>}
-    {!edit && plans && <PlanComparison plans={plans} now={now}
-      key={new Date(now).getMonth() + ":" + plans.map(p => p.id).join()} />}
+    {!edit && plans && <PlanComparison plans={active} now={now}
+      key={new Date(now).getMonth() + ":" + active.map(p => [p.id,p.source,p.currency,p.annual,p.cents].join()).join()} />}
   </details>;
 }

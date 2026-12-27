@@ -33,6 +33,12 @@ mockIPC((cmd, args) => {
       { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
     ] };
     case "local_subscriptions": return saved;
+    case "subscription_action":
+      saved = saved.map(p=>p.id !== args.id ? p : {...p,
+        status:({pause:"paused",resume:"active",cancel:"cancelled"})[args.action] || "active",
+        history:[...p.history||[],{...p,action:args.action,date:"2028-02-29"}],
+        renewal:args.action==="renew"?"2028-03-29":p.renewal});
+      return saved;
     case "edit_subscription":
       saved = args.remove ? saved.filter(p => p.id !== args.remove) : [{ ...args.plan, id:"test" }];
       return saved;
@@ -114,6 +120,13 @@ async function run() {
   find(".db-plans button[type=submit]").click();
   await pause();
   check(saved[0].remind, "renewal opt-in");
+  for (const label of ["已续费","暂停","标记取消","恢复"]) {
+    button(label).click(); await pause();
+    if (label==="已续费") check(find(".db-plans").innerText.includes("2028-03-29"),"renewal preview");
+    button("确认记录").click(); await pause();
+    check(!!button("对照已结束月份")===["已续费","恢复"].includes(label), "active plans only " + label);
+  }
+  check(find(".db-plans__history summary").innerText.includes("4"),"local plan history");
   button("删除").click();
   await pause();
   check(saved.length === 1,"remove requires confirmation");

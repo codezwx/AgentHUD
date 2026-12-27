@@ -8,7 +8,9 @@
 .dark .db-plans [data-due=soon] { color:#ffdb91; background:#4c391f; }
 .db-plans[open] > * + * { margin-top: 10px; }
 .db-plans__row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; overflow-wrap: anywhere; padding-block: 8px; border-top: 1px solid var(--db-row-border); }
-.db-plans__row div { display: flex; gap: 12px; margin-inline-start: auto; }
+.db-plans__row div { display: flex; flex-wrap:wrap; align-items:center; gap: 12px; margin-inline-start: auto; }
+.db-plans__history { flex-basis:100%; font-size:12px; color:var(--db-text-dim); }
+.db-plans__history p { padding:4px 0; }
 .db-plans .db-ranking__filters { align-items: end; gap: 12px; border: 0; padding: 0; min-width: 0; }
 .db-plans label { color: var(--db-text-dim); font-size: 12px; max-width: 100%; }
 .db-plans .db-search, .db-plans select { display: block; width: 145px; max-width: 100%; margin-top: 4px; color: var(--db-text); }

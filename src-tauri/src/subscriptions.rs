@@ -1,7 +1,37 @@
 //! Manually recorded local plans. Renewal dates never advance on their own.
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Status {
+    #[default]
+    Active,
+    Paused,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Renew,
+    Pause,
+    Cancel,
+    Resume,
+    Edit,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Change {
+    action: Action,
+    date: NaiveDate,
+    renewal: NaiveDate,
+    label: String,
+    currency: String,
+    cents: u64,
+    annual: bool,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Plan {
@@ -13,9 +43,27 @@ pub struct Plan {
     annual: bool,
     renewal: NaiveDate,
     remind: bool,
+    #[serde(default)]
+    status: Status,
+    #[serde(default)]
+    history: Vec<Change>,
+    #[serde(default)]
+    anchor: Option<u32>,
 }
 
 impl Plan {
+    fn record(&mut self, action: Action) {
+        self.history.push(Change {
+            action,
+            date: Local::now().date_naive(),
+            renewal: self.renewal,
+            label: self.label.clone(),
+            currency: self.currency.clone(),
+            cents: self.cents,
+            annual: self.annual,
+        });
+    }
+
     fn valid(&self) -> bool {
         !self.label.trim().is_empty()
             && self.label.chars().count() <= 48
@@ -46,6 +94,9 @@ impl Book {
                 return Err("plan limit".into());
             }
             plan.id = uuid::Uuid::new_v4().to_string();
+            plan.status = Status::Active;
+            plan.history.clear();
+            plan.anchor = None;
             self.plans.push(plan);
         } else {
             let previous = self
@@ -53,7 +104,48 @@ impl Book {
                 .iter_mut()
                 .find(|p| p.id == plan.id)
                 .ok_or("unknown plan")?;
+            plan.status = previous.status;
+            if plan.renewal != previous.renewal || plan.annual != previous.annual {
+                plan.anchor = None;
+            } else {
+                plan.anchor = previous.anchor;
+            }
+            previous.record(Action::Edit);
+            plan.history = std::mem::take(&mut previous.history);
             *previous = plan;
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, id: &str, action: Action, expected: NaiveDate) -> Result<(), String> {
+        let p = self
+            .plans
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or("unknown plan")?;
+        if expected != p.renewal {
+            return Err("stale plan".into());
+        }
+        match (p.status, action) {
+            (Status::Active, Action::Renew) => {
+                let anchor = p.anchor.unwrap_or(p.renewal.day());
+                let next = p
+                    .renewal
+                    .checked_add_months(Months::new(if p.annual { 12 } else { 1 }))
+                    .filter(|d| d.year() <= 2200)
+                    .ok_or("date out of range")?;
+                p.record(action);
+                p.anchor = Some(anchor);
+                // Restore the original billing day after a shorter month.
+                p.renewal = next.with_day(anchor).unwrap_or(next);
+            }
+            (Status::Active, Action::Pause) => p.status = Status::Paused,
+            (Status::Active | Status::Paused, Action::Cancel) => p.status = Status::Cancelled,
+            (Status::Paused | Status::Cancelled, Action::Resume) => p.status = Status::Active,
+            _ => return Err("invalid subscription transition".into()),
+        }
+        if !matches!(action, Action::Renew) {
+            p.record(action);
         }
         Ok(())
     }
@@ -61,7 +153,8 @@ impl Book {
     fn due(&mut self, today: NaiveDate) -> Vec<NaiveDate> {
         let mut dates = Vec::new();
         for plan in &self.plans {
-            if plan.remind
+            if plan.status == Status::Active
+                && plan.remind
                 && (0..=3).contains(&(plan.renewal - today).num_days())
                 && self.sent.get(&plan.id) != Some(&plan.renewal)
             {
@@ -136,6 +229,23 @@ pub fn edit_subscription(
     })
 }
 
+#[tauri::command]
+pub fn subscription_action(
+    id: String,
+    action: Action,
+    expected: NaiveDate,
+    english: bool,
+) -> Result<Vec<Plan>, String> {
+    access(|book| {
+        let mut next = book.clone();
+        next.apply(&id, action, expected)?;
+        next.english = english;
+        next.save()?;
+        *book = next;
+        Ok(book.plans.clone())
+    })
+}
+
 pub fn tick() {
     let result = access(|book| {
         let today = Local::now().date_naive();
@@ -177,8 +287,48 @@ mod tests {
             annual: false,
             renewal: "2028-02-29".parse().unwrap(),
             remind: true,
+            status: Status::Active,
+            history: Vec::new(),
+            anchor: None,
         }
     }
+    #[test]
+    fn lifecycle_legacy_dates_history_and_reminders() {
+        let mut legacy = serde_json::to_value(plan()).unwrap();
+        for key in ["status", "history", "anchor"] {
+            legacy.as_object_mut().unwrap().remove(key);
+        }
+        let mut p: Plan = serde_json::from_value(legacy).unwrap();
+        p.renewal = "2028-01-31".parse().unwrap();
+        let mut b = Book::default();
+        b.upsert(p).unwrap();
+        let id = b.plans[0].id.clone();
+        let apply = |b: &mut Book, a| b.apply(&id, a, b.plans[0].renewal).unwrap();
+        apply(&mut b, Action::Renew);
+        assert_eq!(b.plans[0].renewal.to_string(), "2028-02-29");
+        assert!(b
+            .apply(&id, Action::Renew, "2028-01-31".parse().unwrap())
+            .is_err());
+        apply(&mut b, Action::Renew);
+        let date = b.plans[0].renewal;
+        assert_eq!(date.to_string(), "2028-03-31");
+        apply(&mut b, Action::Pause);
+        assert!(b.due(date).is_empty());
+        assert!(b.apply(&id, Action::Renew, date).is_err());
+        apply(&mut b, Action::Cancel);
+        let mut b: Book = serde_json::from_slice(&serde_json::to_vec(&b).unwrap()).unwrap();
+        assert!(b.due(date).is_empty());
+        apply(&mut b, Action::Resume);
+        assert_eq!(b.due(date), vec![date]);
+        let mut edit = b.plans[0].clone();
+        edit.cents = 100;
+        edit.history.clear();
+        b.upsert(edit).unwrap();
+        assert_eq!(b.plans[0].history.len(), 6);
+        assert_eq!(b.plans[0].history[5].cents, 2000);
+        assert_eq!(b.plans[0].history[0].renewal.to_string(), "2028-01-31");
+    }
+
     #[test]
     fn calendar_and_dedup_survive_restart_and_edits() {
         let mut book = Book::default();

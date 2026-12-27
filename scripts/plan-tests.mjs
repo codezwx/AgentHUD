@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { withDesktopModule } from "./desktop-ssr-loader.mjs";
 
-await withDesktopModule("/src/dashboard/quota/SubscriptionBook.tsx", ({ parseCents, renewalDays, planTotals, renewalSummary }) => {
+await withDesktopModule("/src/dashboard/quota/SubscriptionBook.tsx", ({ parseCents, renewalDays, planTotals, renewalSummary, nextDate, activePlan }) => {
+  assert.equal(nextDate({renewal:"2028-01-31"}),"2028-02-29");
+  assert.equal(nextDate({renewal:"2028-02-29",anchor:31}),"2028-03-31");
+  assert.equal(nextDate({renewal:"2028-02-29",annual:true}),"2029-02-28");
+  assert.deepEqual([{}, {status:"paused"}, {status:"cancelled"}, {status:"active"}].map(activePlan), [true,false,false,true]);
   const dates = ["2025-12-31","2026-01-01","2026-01-04","2026-01-30","2026-01-31"];
   const renewals = dates.map((renewal,i)=>({renewal, currency:i===2?"usd":"cny", cents:199, annual:i===3}));
   assert.deepEqual(renewalSummary(renewals, new Date(2026,0,1).getTime()),
