@@ -226,7 +226,8 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
         </div>
       </header>
 
-      <SubscriptionBook now={nowMs} series={series} codex={scope.cli.includes("codex")} claude={scope.cli.includes("claude")} />
+      <SubscriptionBook now={nowMs} series={series} sources={scope.sources}
+        refreshing={state.refreshing} refreshLive={state.refreshLive} />
       {agentVisibility.copilot && <CopilotQuotaCard />}
 
       {state.codexAnalysisStatus !== "hidden" && (

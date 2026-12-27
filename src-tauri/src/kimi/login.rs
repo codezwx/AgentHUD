@@ -121,7 +121,13 @@ fn query(account: &Account) -> Result<Option<KimiRateLimits>, Failure> {
                 return Ok(None);
             };
             if entry.status == "ok" {
-                return Ok(limits_from_quota_entry(&entry));
+                return Ok(limits_from_quota_entry(&entry).map(|mut limits| {
+                    limits.subscription_scope = saved.auth_period.as_deref().map(|period| {
+                        crate::subscription_hints::scope("kimi", &[period, "saved"])
+                    });
+                    limits.subscription_at = entry.updated_at;
+                    limits
+                }));
             }
             let message = entry.message.unwrap_or_else(|| "Kimi 额度查询失败".into());
             Err(if entry.status == "expired" {
@@ -134,6 +140,16 @@ fn query(account: &Account) -> Result<Option<KimiRateLimits>, Failure> {
 }
 
 static CACHE: OnceLock<LiveCache<Account>> = OnceLock::new();
+
+pub(crate) fn subscription_plan() -> Option<crate::subscription_hints::SubscriptionHint> {
+    let reading = CACHE.get()?.recent_for(local_key(
+        &kimi_code_root(),
+        crate::provider_credentials::active_kimi_key,
+    )?)?;
+    crate::subscription_hints::scoped(
+        "kimi", reading.subscription_scope?, reading.plan_type.as_deref()?, None, reading.subscription_at,
+    )
+}
 
 pub(super) fn period() -> Option<String> {
     CACHE.get()?.checked_period_key(|| {

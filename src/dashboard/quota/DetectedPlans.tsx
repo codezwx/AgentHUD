@@ -64,9 +64,9 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         <label className="db-detected__label">
           <input type="checkbox" checked={d.checked} disabled={!plan || busy}
             onChange={e=>patch({checked:e.target.checked})} />
-          <span><b>{row.label}</b><small>{row.tracking ? (zh ? "添加后自动同步" : "Auto-sync on add")
-            : row.origin === "login" ? (zh ? "本机登录" : "Local login")
-            : (zh ? "本机额度记录" : "Quota history")}</small></span>
+          <span><b>{row.label}</b><small>{row.tracking ? (row.renewal ? (zh ? "同步套餐和日期" : "Sync tier & date") : (zh ? "仅同步套餐" : "Sync tier only"))
+            : row.origin === "login" ? (zh ? "本机登录 · 未关联" : "Local login · Unlinked")
+            : (zh ? "额度记录 · 未关联" : "Quota history · Unlinked")}</small></span>
         </label>
         <div className="db-detected__amount">
           <small data-warn={!d.amount || d.price === "list" || d.pasteError}>

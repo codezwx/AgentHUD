@@ -1,16 +1,24 @@
-//! Only Codex currently provides a stable account across token and tier changes.
+//! Keep account ownership independent from the optional local request-log source.
 //! Keep its one-way scope in the local book and use a per-process marker over IPC.
 use super::*;
-use crate::subscription_hints::marker;
+use crate::subscription_hints::{brand, marker};
+
+fn legacy_provider() -> String {
+    "codex".to_owned()
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Tracking {
+    #[serde(default = "legacy_provider")]
+    pub(super) provider: String,
     marker: String,
     tier: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Link {
+    #[serde(default = "legacy_provider")]
+    provider: String,
     scope: String,
     tier: String,
     observed: i64,
@@ -25,18 +33,24 @@ fn expiry(hint: &SubscriptionHint) -> Option<NaiveDate> {
 }
 
 fn tier_name(raw: &str) -> String {
-    let mut name = raw.trim().to_ascii_lowercase();
+    let mut name = raw.trim().to_owned();
     if let Some(first) = name.get_mut(..1) {
         first.make_ascii_uppercase();
     }
     name
 }
 
-fn default_tier(label: &str) -> Option<String> {
-    let rest = label.strip_prefix("Codex ")?;
+fn default_tier(provider: &str, label: &str) -> Option<String> {
+    let rest = label
+        .strip_prefix(brand(provider)?)?
+        .strip_prefix(' ')?
+        .split(" · ")
+        .next()?;
     match rest.to_ascii_lowercase().as_str() {
         "plus" | "pro" | "free" | "go" | "team" | "business" | "enterprise" | "pro_100"
-        | "pro_200" | "pro_500" => Some(rest.to_owned()),
+        | "pro_200" | "pro_500" | "max" | "max 5x" | "max 20x" | "pro+" | "ultra" => {
+            Some(rest.to_owned())
+        }
         _ => None,
     }
 }
@@ -46,6 +60,7 @@ impl Book {
         let mut plans = self.plans.clone();
         for p in &mut plans {
             p.tracking = self.links.get(&p.id).map(|link| Tracking {
+                provider: link.provider.clone(),
                 marker: marker(&link.scope),
                 tier: tier_name(&link.tier),
             });
@@ -57,12 +72,14 @@ impl Book {
         &mut self,
         id: &str,
         request: &Tracking,
-        hint: Option<&SubscriptionHint>,
+        hints: &[SubscriptionHint],
         importing: bool,
     ) -> Result<(), String> {
-        let h = hint
-            .filter(|h| {
-                h.source == "codex"
+        let h = hints
+            .iter()
+            .find(|h| {
+                h.source == request.provider
+                    && brand(&h.source).is_some()
                     && h.marker.as_ref() == Some(&request.marker)
                     && h.plan.eq_ignore_ascii_case(&request.tier)
             })
@@ -71,7 +88,7 @@ impl Book {
         let p = self
             .plans
             .iter()
-            .find(|p| p.id == id && p.source == "codex" && p.status == Status::Active)
+            .find(|p| p.id == id && p.status == Status::Active)
             .ok_or("invalid plan")?;
         if self.links.contains_key(id) || self.links.values().any(|l| l.scope == *scope) {
             return Err("already linked".into());
@@ -80,11 +97,12 @@ impl Book {
         let previous = if importing {
             None
         } else {
-            default_tier(&p.label)
+            default_tier(&h.source, &p.label)
         };
         self.links.insert(
             id.to_owned(),
             Link {
+                provider: h.source.clone(),
                 scope: scope.clone(),
                 tier: previous.unwrap_or_else(|| h.plan.clone()),
                 observed: 0,
@@ -98,13 +116,17 @@ impl Book {
 
     fn observe(&mut self, h: &SubscriptionHint) -> bool {
         let Some(scope) = &h.scope else { return false };
-        let Some((id, link)) = self.links.iter_mut().find(|(_, l)| &l.scope == scope) else {
+        let Some((id, link)) = self
+            .links
+            .iter_mut()
+            .find(|(_, l)| &l.scope == scope && l.provider == h.source)
+        else {
             return false;
         };
         let Some(p) = self
             .plans
             .iter_mut()
-            .find(|p| p.id == *id && p.status == Status::Active && p.source == h.source)
+            .find(|p| p.id == *id && p.status == Status::Active)
         else {
             return false;
         };
@@ -126,14 +148,30 @@ impl Book {
             p.record(Action::Sync);
         }
         if changed {
-            if p.label
-                .eq_ignore_ascii_case(&format!("Codex {}", link.tier))
-            {
-                p.label = format!("Codex {}", tier_name(&h.plan));
+            if let Some(prefix) = brand(&link.provider) {
+                let (name, suffix) = p.label.split_once(" · ").unwrap_or((&p.label, ""));
+                let render = |tier: &str| {
+                    if tier.to_lowercase().starts_with(&prefix.to_lowercase()) {
+                        tier.to_string()
+                    } else {
+                        format!("{prefix} {}", tier_name(tier))
+                    }
+                };
+                if name.eq_ignore_ascii_case(&render(&link.tier)) {
+                    let mut label = render(&h.plan);
+                    if !suffix.is_empty() {
+                        label.push_str(" · ");
+                        label.push_str(suffix);
+                    }
+                    if label.chars().count() <= 48 {
+                        p.label = label;
+                    }
+                }
             }
             // The new tier is known, its paid price is not. Retain the old amount for review.
             p.review_price = true;
-            p.review_date = date.is_none();
+            p.review_date = date.is_none()
+                && (link.last_until.is_some() || matches!(h.source.as_str(), "codex" | "cursor"));
             link.tier = h.plan.clone();
         }
         if let Some(day) = advance {
@@ -149,16 +187,23 @@ impl Book {
     }
 
     pub(super) fn refresh(&mut self) -> Result<(), String> {
-        if !self
+        let providers: Vec<_> = self
             .plans
             .iter()
-            .any(|p| p.status == Status::Active && self.links.contains_key(&p.id))
-        {
+            .filter(|p| p.status == Status::Active)
+            .filter_map(|p| self.links.get(&p.id).map(|l| l.provider.clone()))
+            .collect();
+        if providers.is_empty() {
             return Ok(());
         }
-        if let Some(hint) = current_codex() {
+        let hints = current(&providers);
+        if !hints.is_empty() {
             let mut next = self.clone();
-            if next.observe(&hint) {
+            let mut changed = false;
+            for hint in &hints {
+                changed |= next.observe(hint);
+            }
+            if changed {
                 next.save()?;
                 *self = next;
             }
@@ -175,7 +220,8 @@ mod tests {
     fn hint(account: &str, plan: &str, month: u32, observed: i64) -> SubscriptionHint {
         let when = Local.with_ymd_and_hms(2029, month, 12, 12, 0, 0).unwrap();
         SubscriptionHint {
-            source: "codex",
+            source: "codex".into(),
+            row: None,
             plan: plan.into(),
             until: Some(when.timestamp_millis()),
             marker: Some(marker(account)),
@@ -188,6 +234,7 @@ mod tests {
     }
     fn request(h: &SubscriptionHint) -> Tracking {
         Tracking {
+            provider: h.source.clone(),
             marker: h.marker.clone().unwrap(),
             tier: h.plan.clone(),
         }
@@ -202,9 +249,63 @@ mod tests {
     fn linked() -> Book {
         let mut p = plan();
         p.tracking = Some(request(&plus()));
-        Book::default()
-            .with_imports(vec![p], Some(&plus()))
-            .unwrap()
+        Book::default().with_imports(vec![p], &[plus()]).unwrap()
+    }
+
+    #[test]
+    fn mixed_imports_update_only_the_matching_account_without_a_log_source() {
+        let make = |provider: &str, account: &str, tier: &str, month, observed| {
+            let mut item = hint(account, tier, month, observed);
+            item.source = provider.into();
+            if provider == "claude" {
+                item.until = None;
+            }
+            item
+        };
+        let claude = make("claude", "c", "Pro", 1, 10);
+        let cursor = make("cursor", "u", "pro", 1, 10);
+        let mut a = plan();
+        a.tracking = Some(request(&claude));
+        a.source = "claude".into();
+        a.label = "Claude Pro".into();
+        let mut b = plan();
+        b.tracking = Some(request(&cursor));
+        b.source.clear();
+        b.label = "Cursor Pro".into();
+        let mut book = Book::default()
+            .with_imports(vec![a, b], &[cursor, claude])
+            .unwrap();
+        assert!(!book.observe(&make("cursor", "c", "ultra", 3, 20)));
+        assert!(!book.observe(&make("cursor", "other", "ultra", 3, 20)));
+        assert!(book.observe(&make("claude", "c", "Max 5x", 1, 20)));
+        assert_eq!(book.plans[0].label, "Claude Max 5x");
+        assert!(book.plans[0].review_price && !book.plans[0].review_date);
+        assert_eq!(book.plans[0].renewal.to_string(), "2029-01-12");
+        assert!(book.plans[1].history.is_empty());
+        assert!(book.observe(&make("cursor", "u", "pro", 2, 20)));
+        assert_eq!(book.plans[1].renewal.to_string(), "2029-02-12");
+        assert!(!book.plans[1].review_price);
+        assert!(book.observe(&make("cursor", "u", "ultra", 3, 30)));
+        assert_eq!(book.plans[1].label, "Cursor Ultra");
+        assert_eq!(book.plans[1].renewal.to_string(), "2029-03-12");
+        assert_eq!(
+            book.public_plans()[1].tracking.as_ref().unwrap().provider,
+            "cursor"
+        );
+    }
+
+    #[test]
+    fn existing_codex_bindings_continue_after_migration() {
+        let mut json = serde_json::to_value(linked()).unwrap();
+        for link in json["links"].as_object_mut().unwrap().values_mut() {
+            link.as_object_mut().unwrap().remove("provider");
+        }
+        let mut book: Book = serde_json::from_value(json).unwrap();
+        assert!(book.observe(&hint("private-local-scope", "pro", 2, 20)));
+        assert_eq!(
+            book.public_plans()[0].tracking.as_ref().unwrap().provider,
+            "codex"
+        );
     }
 
     #[test]
@@ -268,8 +369,11 @@ mod tests {
         let id = b.plans[0].id.clone();
         let newer = hint("private-local-scope", "pro", 3, 30);
         assert!(!b.observe(&newer));
-        assert!(b.bind(&id, &request(&plus()), Some(&newer), false).is_err());
-        b.bind(&id, &request(&newer), Some(&newer), false).unwrap();
+        assert!(b
+            .bind(&id, &request(&plus()), std::slice::from_ref(&newer), false)
+            .is_err());
+        b.bind(&id, &request(&newer), std::slice::from_ref(&newer), false)
+            .unwrap();
         assert_eq!(b.plans[0].label, "Codex Pro");
         assert!(b.plans[0].review_price);
         for status in [Status::Paused, Status::Cancelled] {
@@ -289,14 +393,14 @@ mod tests {
         p.renewal = "2029-01-01".parse().unwrap();
         let other = hint("other", "plus", 1, 10);
         assert!(Book::default()
-            .with_imports(vec![p.clone()], Some(&other))
+            .with_imports(vec![p.clone()], &[other])
             .is_err());
         let mut b = Book::default()
-            .with_imports(vec![p.clone()], Some(&plus()))
+            .with_imports(vec![p.clone()], &[plus()])
             .unwrap();
         assert!(!b.observe(&plus()));
         assert_eq!(b.plans[0].renewal, p.renewal);
         p.label = "Duplicate".into();
-        assert!(b.with_imports(vec![p], Some(&plus())).is_err());
+        assert!(b.with_imports(vec![p], &[plus()]).is_err());
     }
 }

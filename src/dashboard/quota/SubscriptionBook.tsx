@@ -7,7 +7,8 @@ import type { Currency, RequestLogSource } from "../../types";
 import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
 import { DetectedPlans } from "./DetectedPlans";
-import { detectPlans, listPrice, parseCents, type LocalHint, type Reading } from "./planDetection";
+import { sourceLabelOf } from "./model";
+import { detectPlans, listPrice, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
 export { parseCents } from "./planDetection";
 import "./subscriptionBook.css";
 
@@ -32,7 +33,7 @@ const labels = {
 type Action = "renew" | "pause" | "cancel" | "resume";
 type Change = Pick<Plan,"renewal" | "label" | "currency" | "cents" | "annual" | "review_price" | "review_date"> & { action: Action | "edit" | "sync"; date: string };
 export type Plan = {
-  tracking?: {marker:string; tier:string}; revision?:number; review_price?:boolean; review_date?:boolean;
+  tracking?: {provider:Reading["source"]; marker:string; tier:string}; revision?:number; review_price?:boolean; review_date?:boolean;
   status?: "active" | "paused" | "cancelled"; history?: Change[]; anchor?: number | null;
   id: string; label: string; currency: Currency; annual: boolean; cents: number;
   source: RequestLogSource | ""; renewal: string; remind: boolean;
@@ -74,8 +75,8 @@ export function planTotals(plans: Plan[]) {
 }
 
 const EMPTY_SERIES: Reading[] = [];
-export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, claude = false }: {
-  now:number; series?:Reading[]; codex?:boolean; claude?:boolean;
+export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshing, refreshLive }: {
+  now:number; series?:Reading[]; sources:Reading["source"][]; refreshing?:boolean; refreshLive?:()=>void;
 }) {
   const { locale } = useI18n();
   const t = labels[locale];
@@ -105,12 +106,20 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
   }, [expanded]);
   useEffect(() => {
     let live = true;
-    if (!expanded || (!codex && !claude)) { setHints([]); return; }
-    invoke<LocalHint[]>("subscription_hints",{codex,claude}).then(rows=>{
-      if (live && Array.isArray(rows)) setHints(rows);
+    if (!expanded || !sources.length) { setHints([]); return; }
+    if (refreshing) return;
+    invoke<LocalHint[]>("subscription_hints",{
+      codex:sources.includes("codex"), claude:sources.includes("claude"), sources, seriesIds:series.map(r=>r.id ?? ""),
+    }).then(rows=>{
+      if (live && Array.isArray(rows)) setHints(rows.flatMap(h=>{
+        if (!sources.includes(h.source)) return [];
+        if (h.row==null) return [h];
+        const r=series[h.row];
+        return r?.id && r.source===h.source ? [{...h,id:r.id}] : [];
+      }));
     }).catch(()=>{ if (live) setHints([]); }); // Keep the scoped quota history available offline.
     return () => { live = false; };
-  },[expanded,codex,claude,reload,series]);
+  },[expanded,sources,reload,series,refreshing]);
   useEffect(() => {
     let live = true;
     if (busy) return;
@@ -121,7 +130,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
       if (expanded) setChecked(new Date().toLocaleTimeString(zh ? "zh-CN" : "en-US",{hour12:false}));
     }, () => { if (live && version === writes.current) setError(true); });
     return () => { live = false; };
-  }, [reload,expanded,busy,zh]);
+  }, [reload,expanded,busy,zh,refreshing]);
   const start = (p?: Plan) => {
     setEdit(p ?? { id: "", label: "", currency: locale === "zh" ? "cny" : "usd", annual: false,
       cents: 0, source: "", renewal: "", remind: false });
@@ -158,11 +167,11 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
     } catch { setError(true); return false; }
     finally { setBusy(false); }
   };
-  const current = codex ? hints.find(h=>h.source==="codex" && h.marker) : undefined;
-  const canLink = current && !plans?.some(p=>p.tracking?.marker === current.marker);
-  const toggleSync = async (p:Plan) => {
-    const tracking = !p.tracking && current?.marker ? {marker:current.marker,tier:current.plan} : null;
-    if (busy || (!p.tracking && (!tracking || !canLink))) return;
+  const liveHints = hints.filter(h=>sources.includes(h.source) && (!h.id || series.some(r=>r.id===h.id)));
+  const available = liveHints.filter(h=>h.marker && !plans?.some(p=>p.tracking?.marker===h.marker));
+  const toggleSync = async (p:Plan, chosen?:LocalHint) => {
+    const tracking = p.tracking ? null : trackingOf(chosen);
+    if (busy || refreshing || (!p.tracking && !tracking)) return;
     writes.current++;
     setBusy(true);
     try {
@@ -182,7 +191,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
   const priced = active.filter(p=>!p.review_price);
   const summary = renewalSummary(active, now);
   const suggestions = plans && plans.length < 128 ? detectPlans(series, plans,
-    hints.filter(h=>h.source === "codex" ? codex : claude), now) : [];
+    liveHints, now) : [];
   const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before, sync:zh ? "自动同步前" : "Before sync" };
   return <details className="db-plans db-analysis-fold" onToggle={e=>{ if (e.target===e.currentTarget) setExpanded(e.currentTarget.open); }}>
     <summary>{t.title} · {sorted.length}
@@ -196,16 +205,17 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
       {summary.upcoming.map(([currency, cents]) => <b key={currency}> · {formatCost(cents / 100, currency)}</b>)}
     </p>}
     <p className="db-set-note">{t.help}</p>
-    {(current || sorted.some(p=>p.tracking)) && <div className="db-plans__sync">
-      <span>{zh ? "Codex · 自动同步套餐和到期日" : "Codex · Auto-sync tier and expiry"}
-        <small>{zh ? "关联后每 30 秒检查本机登录信息，实付金额需核对。" : "Linked plans check local login data every 30s. Verify actual payments."}</small>
+    {(sources.length>0 || sorted.some(p=>p.tracking)) && <div className="db-plans__sync">
+      <span>{zh ? "订阅自动同步" : "Automatic plan updates"}
+        <small>{zh ? "每 30 秒检查本机登录和额度记录。仅同步平台提供的套餐和账期，实付金额需核对。" : "Checks local data every 30s for available tiers and billing dates. Verify actual payments."}</small>
       </span>
       {checked && <small>{zh ? "上次检查 " : "Checked "}{checked}</small>}
-      <button type="button" className="db-linkbtn" disabled={busy}
-        onClick={()=>{setError(false);setChecked("");setReload(n=>n+1);}}>{zh ? "立即同步" : "Sync now"}</button>
+      <button type="button" className="db-linkbtn" disabled={busy || refreshing}
+        onClick={()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);}}>
+        {refreshing ? (zh ? "同步中…" : "Syncing…") : (zh ? "立即同步" : "Sync now")}</button>
     </div>}
     {plans && <div hidden={!!edit}>
-      <DetectedPlans rows={suggestions} busy={busy} limit={128-plans.length} onSave={importPlans} />
+      <DetectedPlans rows={suggestions} busy={busy || !!refreshing} limit={128-plans.length} onSave={importPlans} />
     </div>}
     {error && <p role="alert">{t.error} <button type="button" className="db-btn" onClick={() => {setError(false);setReload(r => r+1);}}>{t.retry}</button></p>}
     {conflict && <p role="alert">{zh ? "记录已更新，请重新打开编辑后保存。" : "This plan changed. Reopen the editor before saving."}</p>}
@@ -213,15 +223,23 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
     {planTotals(active).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
     {sorted.map(p => {
       const days = renewalDays(p.renewal, now);
+      const current = p.tracking && liveHints.find(h=>h.marker===p.tracking?.marker && p.tracking?.provider===h.source);
+      const title = p.tracking && sourceLabelOf(p.tracking.provider)+" "+p.tracking.tier;
+      const matches = available.filter(h=>matchesSource(p,h.source));
+      const choices = matches.length || p.source ? matches : available;
+      const linkLabel = (h:LocalHint) => {
+        const account=series.find(r=>h.id && r.id===h.id)?.displayName;
+        return (account || sourceLabelOf(h.source))+" · "+h.plan;
+      };
       const options: Action[] = activePlan(p) ? (p.review_date ? ["pause","cancel"] : ["renew","pause","cancel"]) : p.status === "paused" ? ["resume","cancel"] : ["resume"];
       const action = pending?.id === p.id ? pending.action : undefined;
       return <div className="db-plans__row" key={p.id}>
         <b>{p.label}</b>
         {p.tracking ? <span className="db-plans__state" data-live={activePlan(p) && p.tracking.marker===current?.marker}>
-          {p.label.toLowerCase() !== ("codex "+p.tracking.tier).toLowerCase() && "Codex "+p.tracking.tier+" · "}
+          {title && !p.label.toLowerCase().startsWith(title.toLowerCase()) && title+" · "}
           {!activePlan(p) ? (zh ? "同步暂停" : "Sync paused")
-            : p.tracking.marker===current?.marker ? (zh ? "自动同步" : "Auto-sync")
-            : (zh ? "等待原账号" : "Awaiting linked login")}
+            : current ? (current.until ? (zh ? "自动同步" : "Auto-sync") : (zh ? "仅同步套餐" : "Tier only"))
+            : (zh ? "等待原账号或新数据" : "Waiting for linked account")}
         </span> : p.source && <span>{sourceLabel(p.source)}</span>}
         {p.review_price ? <button type="button" className="db-linkbtn" data-due="soon"
           disabled={busy || !!edit} onClick={()=>start(p)}>{zh ? "价格待核对" : "Review price"}</button> :
@@ -235,10 +253,16 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
           <button type="button" className="db-btn" disabled={busy} onClick={() => void save(p,null,action)}>{t.yes}</button>
           <button type="button" className="db-linkbtn" disabled={busy} onClick={() => setPending(undefined)}>{t.cancel}</button>
         </div> : <div>
-          {remove !== p.id && (p.tracking || (activePlan(p) && p.source==="codex" && canLink)) &&
-            <button type="button" className="db-linkbtn" disabled={busy} onClick={()=>void toggleSync(p)}>
-              {p.tracking ? (zh ? "停止同步" : "Stop sync") : (zh ? "关联当前 Codex" : "Link current Codex") + " · " + current?.plan}
-            </button>}
+          {remove !== p.id && (p.tracking ?
+            <button type="button" className="db-linkbtn" disabled={busy || refreshing}
+              onClick={()=>void toggleSync(p)}>{zh ? "停止同步" : "Stop sync"}</button>
+            : activePlan(p) && choices.length>0 && (matches.length===1 ?
+              <button type="button" className="db-linkbtn" disabled={busy || refreshing}
+                onClick={()=>void toggleSync(p,matches[0])}>{(zh ? "关联当前 " : "Link current ")+linkLabel(matches[0])}</button>
+              : <AnalysisSelect name={p.label+(zh ? " 关联账号" : " Link account")} value="" disabled={busy || refreshing}
+                options={[{value:"",label:zh ? "关联账号" : "Link account"},...choices.map((h,i)=>({
+                  value:String(i),label:linkLabel(h)}))]}
+                onChange={v=>{if (v) void toggleSync(p,choices[Number(v)]);}} />))}
           {remove !== p.id && options.map(kind => <button type="button" className="db-linkbtn" key={kind}
             disabled={busy || (kind === "renew" && nextDate(p) > "2200-12-31")}
             onClick={() => { setRemove(""); setPending({id:p.id,action:kind}); }}>{actions[kind]}</button>)}
@@ -268,7 +292,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, cl
           onClick={()=>{
             if (original) { setEdit({...edit,currency:original.currency}); setAmount((original.cents/100).toFixed(2)); }
           }}>{zh ? "沿用原金额" : "Previous amount"} {formatCost(edit.cents/100,original?.currency ?? edit.currency)}</button>
-        {edit.tracking && !edit.annual && listPrice("codex",edit.tracking.tier).monthly.map(n=>
+        {edit.tracking && !edit.annual && listPrice(edit.tracking.provider,edit.tracking.tier).monthly.map(n=>
           <button key={n} type="button" disabled={busy} className="db-linkbtn"
             onClick={()=>{setEdit({...edit,currency:"usd"});setAmount(n.toFixed(2));}}>{zh ? "参考价" : "List price"} ${n}</button>)}
       </div>}

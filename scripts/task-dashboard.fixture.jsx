@@ -33,7 +33,7 @@ const base = { source: "codex", session_id:"main", task_key:"key", project:"/pro
 const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:"child", parent_session_id:"main",
   insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
   { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
-let saved = [], opened, tier = "Plus", marker = "first";
+let saved = [], opened, tier = "Plus", marker = "first", multi = false;
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
@@ -44,7 +44,13 @@ mockIPC((cmd, args) => {
       { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
       { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
     ] };
-    case "subscription_hints": return args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : [];
+    case "subscription_hints": return [
+      ...(args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : []),
+      ...(multi && args.claude && args.sources.includes("cursor") ? [
+        {source:"claude",plan:"Max 5x",marker:"claude-acct",until:null},
+        {source:"cursor",plan:"Pro",marker:"cursor-acct",until:new Date(2029,4,5,12).getTime()}
+      ] : [])
+    ];
     case "import_subscriptions":
       saved = [...saved,...args.plans.map((p,i)=>({...p,id:"bulk"+i}))];
       return saved;
@@ -71,7 +77,7 @@ async function run() {
   const root = createRoot(find("#root"));
   const view = { current: null };
   const render = show => root.render(<I18nProvider>
-    <SubscriptionBook now={new Date(2028,0,1).getTime()} codex series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
+    <SubscriptionBook now={new Date(2028,0,1).getTime()} sources={["codex","cursor","claude"]} series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
     <RemoteTaskBoard direct />
     <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
   </I18nProvider>);
@@ -154,7 +160,7 @@ async function run() {
   button("立即同步").click(); await pause();
   check(find(".db-plans__state").innerText.includes("等待原账号"),"switched login");
   marker = "first"; tier = "Pro";
-  saved = [{...saved[0],label:"Codex Pro",tracking:{marker,tier},review_price:true,review_date:true},saved[1]];
+  saved = [{...saved[0],label:"Codex Pro",tracking:{marker,tier,provider:"codex"},review_price:true,review_date:true},saved[1]];
   button("立即同步").click(); await pause();
   check(find(".db-plans").innerText.includes("新到期日待确认") && !find(".db-plans").innerText.includes("2029-04-12"), "old expiry hidden after tier change");
   saved = [{...saved[0],review_date:false,renewal:"2029-05-12"},saved[1]];
@@ -173,6 +179,25 @@ async function run() {
     button("删除").click(); await pause();
     button("确认删除").click(); await pause();
   }
+  multi = true;
+  button("立即同步").click(); await pause();
+  check(field("Cursor Pro 日期").value==="2029-05-05" && !field("Claude Max 5x 日期").value &&
+    field("Claude Max 5x 金额").value==="100.00","Cursor cycle and Claude tier");
+  await setInput(field("Claude Max 5x 日期"),"2029-06-08");
+  button("全选完整项").click(); await pause();
+  button("确认添加 (2)").click(); await pause();
+  check(saved.find(p=>p.tracking?.provider==="cursor")?.tracking.marker==="cursor-acct" &&
+    saved.find(p=>p.tracking?.provider==="claude")?.tracking.marker==="claude-acct","mixed login import");
+  check([...document.querySelectorAll(".db-plans__state")].map(el=>el.innerText).join().includes("仅同步套餐"),"tier-only badge");
+  button("停止同步").click(); await pause();
+  button("关联当前 Cursor · Pro").click(); await pause();
+  check(saved.find(p=>p.label==="Cursor Pro")?.tracking?.marker==="cursor-acct","relink without a request log");
+  for (let i=0; i<2; i++) {
+    button("删除").click(); await pause();
+    button("确认删除").click(); await pause();
+  }
+  multi = false;
+  button("立即同步").click(); await pause();
   button("添加订阅").click();
   await pause();
   const inputs = find(".db-plans form").querySelectorAll("input");

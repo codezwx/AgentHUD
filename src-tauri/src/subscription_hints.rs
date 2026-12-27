@@ -1,11 +1,15 @@
 //! Read-only suggestions for the subscription book. Only display metadata crosses IPC.
+mod sources;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 use serde_json::Value;
+pub(crate) use sources::{brand, identified, observe_provider, observe_zai, scope, scoped};
 
 #[derive(Clone, Serialize)]
 pub struct SubscriptionHint {
-    pub source: &'static str,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
     pub plan: String,
     pub until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -24,17 +28,11 @@ pub fn marker(scope: &str) -> String {
     URL_SAFE_NO_PAD.encode(&key[..16])
 }
 
-pub fn current_codex() -> Option<SubscriptionHint> {
-    if !crate::agent_visibility::is_visible("codex") {
-        return None;
-    }
-    crate::codex::local_subscription_hint(chrono::Utc::now().timestamp_millis())
-}
-
 fn codex(account: &str, plan: String, until: Option<i64>, observed: i64) -> SubscriptionHint {
     let scope = crate::codex_quota_analysis::account_scope(account);
     SubscriptionHint {
-        source: "codex",
+        source: "codex".into(),
+        row: None,
         plan,
         until,
         observed,
@@ -74,7 +72,7 @@ pub fn codex_hint(
 #[test]
 #[ignore = "reads this machine's local subscription metadata"]
 fn local_subscription_availability() {
-    for hint in subscription_hints(true, true) {
+    for hint in subscription_hints(true, true, None, None) {
         println!(
             "{}: local plan available, expiry available={}",
             hint.source,
@@ -125,27 +123,25 @@ pub(crate) fn codex_claims(token: &str, account: &str, now: i64) -> Option<Subsc
     Some(codex(account, plan, until, issued))
 }
 
-#[tauri::command]
-pub fn subscription_hints(codex: bool, claude: bool) -> Vec<SubscriptionHint> {
-    let mut hints = Vec::new();
+pub(crate) fn current(sources: &[String]) -> Vec<SubscriptionHint> {
+    sources::collect(sources, None)
+}
+
+#[tauri::command(async)]
+pub fn subscription_hints(
+    codex: bool,
+    claude: bool,
+    sources: Option<Vec<String>>,
+    series_ids: Option<Vec<String>>,
+) -> Vec<SubscriptionHint> {
+    let mut requested = sources.unwrap_or_default();
     if codex {
-        if let Some(hint) = current_codex() {
-            hints.push(hint);
-        }
+        requested.push("codex".into());
     }
     if claude {
-        if let Some(plan) = crate::claude::local_plan_label().and_then(|p| plan_label(&p)) {
-            hints.push(SubscriptionHint {
-                source: "claude",
-                plan,
-                until: None,
-                marker: None,
-                scope: None,
-                observed: 0,
-            });
-        }
+        requested.push("claude".into());
     }
-    hints
+    sources::collect(&requested, Some(&series_ids.unwrap_or_default()))
 }
 
 #[test]

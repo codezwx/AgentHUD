@@ -4189,6 +4189,8 @@ mod tests {
             mcp: None,
         };
         let kimi = KimiRateLimits {
+            subscription_scope: None,
+            subscription_at: 0,
             login_period: None,
             plan_type: None,
             primary_pct: Some(50.0),

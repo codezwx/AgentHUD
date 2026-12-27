@@ -1694,6 +1694,10 @@ pub fn query_project_sessions(
 /// 额外多出加油包余额两个字段）。
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct KimiRateLimits {
+    #[serde(skip)]
+    pub(crate) subscription_scope: Option<String>,
+    #[serde(skip)]
+    pub(crate) subscription_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_period: Option<String>,
     /// 会员档位名。优先取 GET {api_base}/me 的 user_level_name（官方会员档位
@@ -1845,6 +1849,7 @@ mod web_login;
 pub(crate) use web_login::{retain_web_logins, Access as WebAccess};
 use web_login::{resolve_credential_token, CredentialTokenFailure};
 mod login;
+pub(crate) use login::subscription_plan;
 use login::Scoped;
 use crate::login_cache::Key as LoginKey;
 
@@ -2139,15 +2144,29 @@ pub fn fetch_live_rate_limits_with_freshness() -> Result<(Option<KimiRateLimits>
 
 // ===== 官方会员档位名（GET {api_base}/me，档位展示优化）=====
 
-/// GET {api_base}/me 的响应结构（实测返回 user_id/nickname/user_level/
-/// user_level_name/region 等）。只关心 user_level_name——官方会员档位名
-/// （Adagio/Andante/Moderato/Allegretto/Allegro）。字段全 Option + serde
-/// default，缺字段不报错；user_level_name 类型不符（脏值）时整体解析失败，
-/// 由 parse_user_level_name 容错为 None。
-#[derive(Debug, Deserialize)]
-struct MeResponse {
-    #[serde(default)]
-    user_level_name: Option<String>,
+/// 仅缓存 /me 的套餐名和按区域隔离的账号摘要。缺少账号时仍可显示套餐。
+#[derive(Clone)]
+struct Membership {
+    name: String,
+    scope: Option<String>,
+}
+
+fn membership(body: &str, region: &str) -> Option<Membership> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let name = value.get("user_level_name")?.as_str()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let account = value.get("user_id").and_then(|id| {
+        if let Some(n) = id.as_u64() {
+            return Some(n.to_string());
+        }
+        id.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+    });
+    Some(Membership {
+        name: name.to_owned(),
+        scope: account.map(|id| crate::subscription_hints::scope("kimi", &[&id, region])),
+    })
 }
 
 /// 解析 /me 响应体中的官方会员档位名（纯函数，便于单测）：
@@ -2155,11 +2174,9 @@ struct MeResponse {
 /// 一律 None。与 user.membership.level 的区别：前者是官方对外的会员档位名
 /// （如 "Moderato"），后者是 usages 接口的内部枚举（如 "LEVEL_BASIC"），用户
 /// 看不懂，故仅作回退。
+#[cfg(test)]
 fn parse_user_level_name(body: &str) -> Option<String> {
-    let resp: MeResponse = serde_json::from_str(body).ok()?;
-    resp.user_level_name
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
+    membership(body, "test").map(|m| m.name)
 }
 
 /// 档位名缓存 TTL：10 分钟。成功与失败统一缓存——官方档位极少变化，无需每次
@@ -2167,14 +2184,14 @@ fn parse_user_level_name(body: &str) -> Option<String> {
 /// 后最迟 10 分钟自动恢复显示官方名，期间回退 membership.level，不值得频繁重试。
 const USER_LEVEL_NAME_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
-type PlanName = Scoped<(std::time::Instant, Option<String>)>;
+type PlanName = Scoped<(std::time::Instant, Option<Membership>)>;
 
 fn user_level_name_cache() -> &'static Mutex<Option<PlanName>> {
     static CACHE: OnceLock<Mutex<Option<PlanName>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
-fn fetch_user_level_name(token: &str, endpoints: KimiEndpoints, key: LoginKey) -> Option<String> {
+fn fetch_user_level_name(token: &str, endpoints: KimiEndpoints, key: LoginKey) -> Option<Membership> {
     {
         let guard = user_level_name_cache()
             .lock()
@@ -2186,7 +2203,7 @@ fn fetch_user_level_name(token: &str, endpoints: KimiEndpoints, key: LoginKey) -
         }
     }
 
-    let fetched: Option<String> = (|| {
+    let fetched = (|| {
         match build_kimi_agent()
             .get(&format!("{}/me", endpoints.api_base))
             .set("Authorization", &format!("Bearer {token}"))
@@ -2194,7 +2211,7 @@ fn fetch_user_level_name(token: &str, endpoints: KimiEndpoints, key: LoginKey) -
             .call()
         {
             Ok(resp) => match resp.into_string() {
-                Ok(body) => parse_user_level_name(&body),
+                Ok(body) => membership(&body, endpoints.api_base),
                 Err(e) => {
                     eprintln!("[agenthud-kimi] 读取 /me 响应体失败（回退 usages 枚举档位）: {e}");
                     None
@@ -2248,8 +2265,11 @@ fn fetch_live_rate_limits_uncached(
             token,
             entry.plan_type.as_deref().unwrap_or_default(),
         ]);
-        entry.plan_type =
-            fetch_user_level_name(token, endpoints, name_key).or(entry.plan_type.take());
+        if let Some(plan) = fetch_user_level_name(token, endpoints, name_key) {
+            entry.plan_type = Some(plan.name);
+            entry.subscription_scope = plan.scope;
+            entry.subscription_at = chrono::Utc::now().timestamp_millis();
+        }
     }
     Ok(limits)
 }
@@ -2830,6 +2850,11 @@ mod tests {
     /// 空白/字段缺失/类型脏值/非法 JSON/空响应体一律 None（不 panic）。
     #[test]
     fn me_response_user_level_name_parsing() {
+        let numeric = r#"{"user_id":42,"user_level_name":"Adagio"}"#;
+        let text = r#"{"user_id":"42","user_level_name":"Moderato"}"#;
+        let owner = membership(numeric, "cn").unwrap().scope.unwrap();
+        assert_eq!(membership(text, "cn").unwrap().scope.as_ref(), Some(&owner));
+        assert_ne!(membership(text, "global").unwrap().scope.as_ref(), Some(&owner));
         // 正常：实测响应结构，user_level_name 即官方档位名
         assert_eq!(
             parse_user_level_name(

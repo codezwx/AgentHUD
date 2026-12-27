@@ -2754,9 +2754,8 @@ fn claude_keychain_service(profile: &str) -> String {
 }
 
 // Do not prompt for Keychain access when opening the subscription book.
-pub(crate) fn local_plan_label() -> Option<String> {
-    let data = std::fs::read_to_string(config_root().join(".credentials.json")).ok()?;
-    parse_credentials_json(&data).ok()?.plan_label
+pub(crate) fn subscription_plan(data: &str) -> Option<String> {
+    parse_credentials_json(data).ok()?.plan_label
 }
 
 /// 自定义目录可能属于不同账号，不能回退到默认账号的钥匙串。

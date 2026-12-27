@@ -73,11 +73,20 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.equal(detectPlans([],[],hint,now)[0].renewal,"2027-03-05");
   assert.deepEqual(detectPlans([series[0]],[],hint,now)[0].monthly,[100,200,500]);
   const current = [{...hint[0], marker:"local"}];
-  const saved = [{label:"Personal",source:"codex",tracking:{marker:"local",tier:"Plus"}}];
-  assert.deepEqual(detectPlans([],[],current,now)[0].tracking,{marker:"local",tier:"Pro"});
+  const saved = [{label:"Personal",source:"codex",tracking:{marker:"local",tier:"Plus",provider:"codex"}}];
+  assert.deepEqual(detectPlans([],[],current,now)[0].tracking,{marker:"local",tier:"Pro",provider:"codex"});
   assert.deepEqual(detectPlans([series[0]],saved,current,now),[]);
   assert.deepEqual(detectPlans([series[0]],saved,[],now),[]);
   assert.equal(detectPlans([],saved,[{...current[0],marker:"switched"}],now).length,1);
+  const accounts = ["left","right"].map((name,i)=>({...series[3],id:"kilo:"+name,accountName:name,displayName:name}));
+  const scoped = accounts.map(({id},i)=>({source:"kilo",id,marker:"session"+i,plan:"Starter",until:next+i*86400000}));
+  const multi=detectPlans(accounts,[],[...scoped].reverse(),now);
+  assert.deepEqual(multi.map(r=>[r.tracking.marker,r.renewal]),[["session0","2027-03-05"],["session1","2027-03-06"]]);
+  assert.equal(detectPlans(accounts,[{label:"personal",tracking:multi[1].tracking}],scoped,now)[0].tracking.marker,"session0");
+  const cursor=detectPlans([series[2]],[],[{source:"cursor",marker:"u",plan:"Ultra",until:null}],now)[0];
+  assert.equal(cursor.renewal,"");
+  assert.equal(cursor.tracking.provider,"cursor");
+  assert.equal(cursor.source,"");
   assert.equal(validDay("2027-02-29"),false);
   assert.deepEqual(receiptFields("Amount paid USD 17.99\nRenews on 2028-02-29\nBilled annually"),
     {amount:"17.99",currency:"usd",renewal:"2028-02-29",annual:true});

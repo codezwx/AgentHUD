@@ -13,6 +13,7 @@ struct Account {
 
 #[derive(Clone)]
 struct Reading {
+    subscription: Option<crate::subscription_hints::SubscriptionHint>,
     entry: ProviderQuotaEntry,
     project: Option<String>,
     period: String,
@@ -237,7 +238,14 @@ fn query(account: &Account) -> Result<Option<Reading>, Failure> {
     if entry.status != "ok" {
         return Err(Failure::Entry(entry));
     }
+    let subscription = jwt_claim(creds.id_token.as_deref(), "sub").or(email).and_then(|id| {
+        crate::subscription_hints::identified(
+            "gemini", &[&id, project.as_deref().unwrap_or_default()],
+            entry.plan_name.as_deref()?, None, entry.updated_at,
+        )
+    });
     Ok(Some(Reading {
+        subscription,
         entry,
         project,
         period: String::new(),
@@ -271,6 +279,10 @@ fn snapshot(reading: &Reading) -> AgentQuotaSnapshot {
 }
 
 static CACHE: OnceLock<LiveCache<Account>> = OnceLock::new();
+
+pub(crate) fn subscription_plan() -> Option<crate::subscription_hints::SubscriptionHint> {
+    CACHE.get()?.recent_for(load(&gemini_home()).ok()?.key)?.subscription
+}
 
 pub(crate) fn current_period() -> Option<String> {
     CACHE.get()?.checked_period(|| load(&gemini_home()))
@@ -321,6 +333,7 @@ mod tests {
             Some(r#"{"buckets":[{"modelId":"gemini-2.5-pro","remainingFraction":0.25}]}"#.into()),
         ));
         Reading {
+            subscription: None,
             entry: entry_from_quota_raw(
                 &raw,
                 Some("private@example.invalid"),

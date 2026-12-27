@@ -180,6 +180,7 @@ pub fn history_path() -> Result<PathBuf, String> {
 /// 追加一条快照。同秒内只写一条（防抖）。
 /// 写失败不影响调用方（额度查询本身），因此静默降级。
 pub fn append_snapshot(snap: &QuotaSnapshot) {
+    crate::subscription_hints::observe_zai(snap);
     if let Err(e) = try_append(snap) {
         eprintln!("[agenthud-history] 写快照失败: {e}");
     }

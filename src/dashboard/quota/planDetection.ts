@@ -5,7 +5,16 @@ import type { Plan } from "./SubscriptionBook";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
   Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName">>;
-export type LocalHint = { source:"codex" | "claude"; plan:string; until:number | null; marker?:string };
+export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; marker?:string; row?:number; id?:string };
+
+export function matchesSource(p:Plan, provider:Reading["source"]) {
+  const source = provider==="minimax" ? "minimaxcode" : provider==="opencodego" ? "opencode" : provider;
+  return p.source ? p.source===source : p.label.toLowerCase().startsWith(sourceLabelOf(provider).toLowerCase()+" ");
+}
+
+export function trackingOf(h?:LocalHint) {
+  return h?.marker ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
+}
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
   key:string; account?:string; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
@@ -44,7 +53,10 @@ function localDate(ms:number) {
 function readDate(r:Reading, hint:LocalHint | undefined, now:number): Pick<Detected,"renewal"|"dateKind"> {
   const missing = { renewal:"", dateKind:null };
   if (hint?.until && hint.until > now && hint.until < 7289654400000)
-    return {renewal:localDate(hint.until), dateKind:"expiry"};
+    return {renewal:localDate(hint.until), dateKind:r.source==="kilo" ? "billing" :
+      r.source==="cursor" || r.source==="grok" ? "cycle" : "expiry"};
+  // Do not borrow another plan's previous billing cycle during a live tier change.
+  if (hint?.marker) return missing;
   // Only these windows are backed by the provider's billing fields. Weekly,
   // rolling, token expiry and service balance resets must never supply a date.
   const keys = r.source === "cursor" ? ["cursor_total","cursor_auto","cursor_api"]
@@ -61,12 +73,12 @@ function readDate(r:Reading, hint:LocalHint | undefined, now:number): Pick<Detec
 
 export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[], now:number) {
   const rows = [...readings];
-  for (const h of hints) if (!rows.some(r=>r.source === h.source)) rows.push(h);
+  for (const h of hints) if (!h.id && !rows.some(r=>r.source === h.source)) rows.push(h);
   const known = new Set(plans.map(p=>p.label.trim().toLowerCase()));
   const result:Detected[] = [];
   for (const r of rows) {
-    const h = hints.find(h=>h.source === r.source);
-    if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.source === r.source))) continue;
+    const h = hints.find(h=>h.source === r.source && (!h.id || h.id===r.id));
+    if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.tracking.provider === r.source))) continue;
     const name = (h?.plan ?? r.plan)?.trim().replace(/\s+/g," ");
     if (!name || /^(unknown|n\/a|none|未知|—|-|free|free tier|免费版?|hobby)$/i.test(name)) continue;
     const brand = sourceLabelOf(r.source);
@@ -83,7 +95,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     const date = readDate(r,h,now);
     result.push({
       key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
-      tracking: h?.marker && source === "codex" ? {marker:h.marker,tier:h.plan} : undefined,
+      tracking:trackingOf(h),
       origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),
     });
   }

@@ -27,7 +27,7 @@
 
 mod login;
 mod project;
-pub(crate) use login::current_period;
+pub(crate) use login::{current_period, subscription_plan};
 
 use crate::kimi::{
     circuit_after_refresh, circuit_before_refresh, credential_fingerprint,

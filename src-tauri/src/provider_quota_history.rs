@@ -106,6 +106,9 @@ pub(crate) fn record_entries(
     }
     for entry in entries {
         if let Some(snapshot) = scoped_snapshot(provider, entry, periods, labels, local_period) {
+            if let Some(period) = &snapshot.login_period {
+                crate::subscription_hints::observe_provider(provider, period, entry);
+            }
             append_snapshot(&snapshot);
         }
     }

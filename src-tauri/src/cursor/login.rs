@@ -136,6 +136,72 @@ pub(super) fn with_event_login<T>(
 
 static CACHE: OnceLock<LiveCache<Session>> = OnceLock::new();
 
+fn subscription_account(cookie: &str) -> Option<&str> {
+    let mut values = cookie.split(';').filter_map(|item| {
+        let (key, value) = item.trim().split_once('=')?;
+        (key == "WorkosCursorSessionToken").then_some(value)
+    });
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let (id, token) = value.split_once("%3A%3A")
+        .or_else(|| value.split_once("%3a%3a"))
+        .or_else(|| value.split_once("::"))?;
+    (!token.is_empty() && !id.is_empty() && id.len() <= 160
+        && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))).then_some(id)
+}
+
+fn subscription_hint(cookie: &str, info: &Subscription) -> Option<crate::subscription_hints::SubscriptionHint> {
+    let user = subscription_account(cookie)?;
+    let summary = &info.summary;
+    let tier = summary.membership_type.as_deref()?.trim();
+    if membership_tier(Some(tier)) == MembershipTier::Unknown {
+        return None;
+    }
+    let tier = match tier.to_ascii_lowercase().as_str() {
+        "pro_plus" | "pro-plus" | "pro+" => "Pro+",
+        _ => tier,
+    };
+    let until = summary.billing_cycle_end.as_deref().and_then(crate::parse_iso_ts_ms);
+    crate::subscription_hints::identified("cursor", &[user], tier, until, info.observed_at)
+}
+
+pub(crate) fn subscription_plan() -> Option<crate::subscription_hints::SubscriptionHint> {
+    let cache = CACHE.get()?;
+    let session = load().ok()?;
+    let info = cache.recent_for(session.key)?;
+    subscription_hint(&session.cookie, &info)
+}
+
+#[test]
+fn subscription_identity_ignores_rotations_and_rejects_ambiguous_cookies() {
+    assert_eq!(subscription_account("a=b; WorkosCursorSessionToken=user_A%3A%3Afirst"), Some("user_A"));
+    assert_eq!(subscription_account("WorkosCursorSessionToken=user_A::second"), Some("user_A"));
+    assert!(subscription_account("WorkosCursorSessionToken=missing").is_none());
+    assert!(subscription_account("WorkosCursorSessionToken=a::x; WorkosCursorSessionToken=b::y").is_none());
+}
+
+#[test]
+fn subscription_sync_uses_confirmed_cycle_and_membership() {
+    let summary: UsageSummary = serde_json::from_value(serde_json::json!({
+        "membershipType":"pro_plus", "billingCycleEnd":"2099-02-03T09:00:00Z"
+    })).unwrap();
+    let mut info = Subscription::new_at([0;32], summary, Local::now().timestamp_millis());
+    let h = subscription_hint("WorkosCursorSessionToken=user_A::demo", &info).unwrap();
+    assert_eq!(h.until, crate::parse_iso_ts_ms("2099-02-03T09:00:00Z"));
+    assert!(h.until.is_some());
+    assert_eq!(h.plan,"Pro+");
+    info.summary.billing_cycle_end = None;
+    info.summary.membership_type = Some("ultra".into());
+    let changed = subscription_hint("WorkosCursorSessionToken=user_A::new", &info).unwrap();
+    assert_eq!(changed.marker, h.marker);
+    assert!(changed.until.is_none());
+    assert_ne!(subscription_hint("WorkosCursorSessionToken=user_B::demo", &info).unwrap().marker, h.marker);
+    info.summary.membership_type = Some("unconfirmed".into());
+    assert!(subscription_hint("WorkosCursorSessionToken=user_A::demo", &info).is_none());
+}
+
 pub(crate) fn current_period() -> Option<String> {
     CACHE.get()?.checked_period(load)
 }

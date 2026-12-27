@@ -15,7 +15,7 @@ mod monthly;
 mod weekly;
 use events::{fetch_events_cached, EventBatch};
 use monthly::MonthlyQuota;
-pub(crate) use login::{current_period, usage_period};
+pub(crate) use login::{current_period, subscription_plan, usage_period};
 pub use weekly::WeeklyQuota;
 
 use base64::Engine;

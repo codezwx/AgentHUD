@@ -416,6 +416,18 @@ pub(crate) fn local_key() -> Option<crate::login_cache::Key> {
     read_auth(&grok_home()).as_ref().and_then(login_key)
 }
 
+// Only the account from the login that supplied this observation may own it.
+// The credential and the short-lived quota period are not subscription IDs.
+pub(crate) fn subscription_scope(period: &str) -> Option<String> {
+    let auth = read_auth(&grok_home())?;
+    let key = login_key(&auth)?;
+    if crate::provider_login::capture("grok", Some(key)).as_deref() != Some(period) {
+        return None;
+    }
+    let email = auth.email?.trim().to_ascii_lowercase();
+    (!email.is_empty()).then(|| crate::subscription_hints::scope("grok", &["local", &email]))
+}
+
 /// 查询 Grok 额度：本地 auth.json 条目 + 手动凭证条目合并（串行；单条失败
 /// 产出 error/expired 条目，不阻塞其他条目）。home 注入版，单测可指向临时
 /// 目录；有效登录态会发起网络请求，单测只覆盖离线分支（本地过期/无数据）。

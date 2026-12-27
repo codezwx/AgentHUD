@@ -1,6 +1,6 @@
 //! User-confirmed local plans. Only explicitly linked records follow observed changes.
 mod sync;
-use crate::subscription_hints::{current_codex, SubscriptionHint};
+use crate::subscription_hints::{current, SubscriptionHint};
 use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
@@ -133,13 +133,8 @@ impl Book {
             if plan.revision != previous.revision {
                 return Err("stale plan".into());
             }
-            if previous.source != plan.source {
-                self.links.remove(&plan.id);
-            }
             plan.status = previous.status;
-            plan.review_date = previous.review_date
-                && previous.renewal == plan.renewal
-                && plan.source == previous.source;
+            plan.review_date = previous.review_date && previous.renewal == plan.renewal;
             if plan.renewal != previous.renewal || plan.annual != previous.annual {
                 plan.anchor = None;
             } else {
@@ -154,11 +149,7 @@ impl Book {
     }
 
     // Check the entire selection against the latest book before a single atomic write.
-    fn with_imports(
-        &self,
-        plans: Vec<Plan>,
-        hint: Option<&SubscriptionHint>,
-    ) -> Result<Self, String> {
+    fn with_imports(&self, plans: Vec<Plan>, hints: &[SubscriptionHint]) -> Result<Self, String> {
         if plans.is_empty() || plans.len() > 128 {
             return Err("invalid import".into());
         }
@@ -178,7 +169,7 @@ impl Book {
             next.upsert(plan)?;
             if let Some(request) = tracking {
                 let id = next.plans.last().unwrap().id.clone();
-                next.bind(&id, &request, hint, true)?;
+                next.bind(&id, &request, hints, true)?;
             }
         }
         Ok(next)
@@ -270,7 +261,7 @@ fn access<T>(f: impl FnOnce(&mut Book) -> Result<T, String>) -> Result<T, String
     f(state.as_mut().unwrap())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn local_subscriptions() -> Result<Vec<Plan>, String> {
     access(|book| {
         book.refresh()?;
@@ -278,15 +269,14 @@ pub fn local_subscriptions() -> Result<Vec<Plan>, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_subscriptions(plans: Vec<Plan>, english: bool) -> Result<Vec<Plan>, String> {
     access(|book| {
-        let hint = if plans.iter().any(|p| p.tracking.is_some()) {
-            current_codex()
-        } else {
-            None
-        };
-        let mut next = book.with_imports(plans, hint.as_ref())?;
+        let providers: Vec<_> = plans
+            .iter()
+            .filter_map(|p| p.tracking.as_ref().map(|t| t.provider.clone()))
+            .collect();
+        let mut next = book.with_imports(plans, &current(&providers))?;
         next.english = english;
         next.save()?;
         *book = next;
@@ -294,7 +284,7 @@ pub fn import_subscriptions(plans: Vec<Plan>, english: bool) -> Result<Vec<Plan>
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn edit_subscription(
     plan: Option<Plan>,
     remove: Option<String>,
@@ -318,7 +308,7 @@ pub fn edit_subscription(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn subscription_action(
     id: String,
     action: Action,
@@ -335,7 +325,7 @@ pub fn subscription_action(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_subscription_sync(
     id: String,
     revision: u64,
@@ -351,7 +341,12 @@ pub fn set_subscription_sync(
             return Err("stale plan".into());
         }
         if let Some(request) = tracking {
-            next.bind(&id, &request, current_codex().as_ref(), false)?;
+            next.bind(
+                &id,
+                &request,
+                &current(std::slice::from_ref(&request.provider)),
+                false,
+            )?;
         } else {
             next.links.remove(&id).ok_or("not linked")?;
         }
@@ -418,22 +413,18 @@ mod tests {
         let book = Book::default();
         let mut other = plan();
         other.label = "example".into();
-        assert!(book
-            .with_imports(vec![plan(), other.clone()], None)
-            .is_err());
+        assert!(book.with_imports(vec![plan(), other.clone()], &[]).is_err());
         other.label = "Second".into();
         other.currency = "bad".into();
-        assert!(book
-            .with_imports(vec![plan(), other.clone()], None)
-            .is_err());
+        assert!(book.with_imports(vec![plan(), other.clone()], &[]).is_err());
         assert!(book.plans.is_empty());
         other.currency = "cny".into();
-        let saved = book.with_imports(vec![plan(), other], None).unwrap();
+        let saved = book.with_imports(vec![plan(), other], &[]).unwrap();
         assert_eq!(saved.plans.len(), 2);
         assert!(saved.plans.iter().all(|p| !p.remind && !p.id.is_empty()));
-        assert!(saved.with_imports(vec![plan()], None).is_err());
+        assert!(saved.with_imports(vec![plan()], &[]).is_err());
         assert!(saved
-            .with_imports(vec![saved.plans[1].clone()], None)
+            .with_imports(vec![saved.plans[1].clone()], &[])
             .is_err());
     }
 
