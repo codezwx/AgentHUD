@@ -1,0 +1,19 @@
+.db-diagnostics {
+  border: 1px solid var(--db-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--db-text);
+  font-size: 12px;
+}
+.db-diagnostics summary { cursor: pointer; padding: 3px 0; }
+.db-diagnostics > summary { font-size: 13px; font-weight: 600; }
+.db-diagnostics p { margin: 6px 0 10px; }
+.db-diagnostics__item { border-top: 1px solid var(--db-border); padding: 6px 0; }
+.db-diagnostics__item summary > * { display: inline-block; margin-inline-end: 10px; }
+.db-diagnostics__item summary > span { color: var(--db-text-dim); }
+.db-diagnostics__item [data-state="ready"] { color: var(--db-accent); }
+.db-diagnostics__item :is([data-state$="Error"], [data-state="error"], [data-state="blocked"]) { color: #d56938; }
+.db-diagnostics__item small { font-size: inherit; }
+.db-diagnostics__path { margin: 8px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--db-border); }
+.db-diagnostics__path code { overflow-wrap: anywhere; user-select: text; }
+.db-diagnostics__path .db-compare__links { margin-top: 4px; }

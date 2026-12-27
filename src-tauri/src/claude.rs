@@ -467,7 +467,7 @@ fn parse_ts_ms(ts: &str) -> Option<i64> {
 
 /// 从文件名提取会话标识（<uuid>.jsonl → <uuid>）。
 /// 会话文件与其子代理文件都以 uuid 命名，天然互不重名；主干即稳定标识。
-fn session_id_from_filename(path: &Path) -> String {
+pub(crate) fn session_id_from_filename(path: &Path) -> String {
     path.file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default()

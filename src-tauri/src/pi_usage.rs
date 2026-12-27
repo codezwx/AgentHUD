@@ -44,8 +44,12 @@ pub(crate) fn path() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn import_incremental() -> Result<(), String> {
+    refresh(false)
+}
+
+pub(crate) fn refresh(force: bool) -> Result<(), String> {
     let mut last = LAST_IMPORT.lock().unwrap_or_else(|e| e.into_inner());
-    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+    if !force && last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
         return Ok(());
     }
     let roots = crate::cindy::pi_roots();
@@ -61,7 +65,7 @@ pub(crate) fn import_incremental() -> Result<(), String> {
     conn.busy_timeout(Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
     static CACHE: DirectoryCache = Mutex::new(None);
-    let mut scan = Discovery::take(&CACHE);
+    let mut scan = if force { Discovery::default() } else { Discovery::take(&CACHE) };
     import(&mut conn, &roots, &mut scan)?;
     scan.save(&CACHE);
     *last = Some(Instant::now());

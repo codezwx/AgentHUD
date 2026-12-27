@@ -19,6 +19,7 @@ import {
   type AgentVisibility,
 } from "../../agentVisibility";
 import { ToggleSwitch } from "./controls";
+import { SourceDiagnostics } from "./SourceDiagnostics";
 
 export function SourcesSettings({
   agentVisibility,
@@ -39,6 +40,7 @@ export function SourcesSettings({
         <p className="db-set-row__desc">{t("settings.sourcesHint")}</p>
       </div>
       <div className="db-set-blockbody">
+        <SourceDiagnostics />
         {(
           [
             [

@@ -74,8 +74,12 @@ pub(crate) fn path() -> Result<PathBuf, String> {
 }
 
 pub(crate) fn import_incremental() -> Result<(), String> {
+    refresh(false)
+}
+
+pub(crate) fn refresh(force: bool) -> Result<(), String> {
     let mut last = LAST_IMPORT.lock().unwrap_or_else(|e| e.into_inner());
-    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
+    if !force && last.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) {
         return Ok(());
     }
     let root = root();

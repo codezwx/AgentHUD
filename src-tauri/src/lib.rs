@@ -23,6 +23,7 @@ mod dsh;
 mod gemini;
 mod gemini_usage;
 mod pi_usage;
+mod source_diagnostics;
 mod session_usage;
 mod grok;
 mod hud_bar;
@@ -4277,6 +4278,8 @@ pub fn run() {
             copilot::quota::get_copilot_quota_period,
             get_gemini_usage,
             get_pi_usage,
+            source_diagnostics::inspect_usage_source,
+            source_diagnostics::open_usage_folder,
             get_opencode_debug,
             get_minimaxcode_usage,
             get_minimaxcode_debug,
