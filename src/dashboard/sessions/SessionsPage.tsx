@@ -25,6 +25,7 @@ import {
 import { filterSessions, nearestContextPoint } from "./sessionList";
 
 const DailyReport = lazy(() => import("./DailyReport").then(m => ({ default: m.DailyReport })));
+const TaskCenter = lazy(() => import("./TaskCenter").then(m => ({ default: m.TaskCenter })));
 const TaskTimeline = lazy(() => import("./TaskTimelinePanel").then(m => ({ default: m.TaskTimeline })));
 
 /** 时间窗口档位（小时）：1h 看正在跑、72h 看长会话的回溯范围 */
@@ -651,7 +652,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   reminder?: TaskReminder;
 }) {
   const { t, locale } = useI18n();
-  const [tab, setTab] = useState<"live" | "tasks" | "context" | "daily">(initialTab);
+  const [tab, setTab] = useState<"live" | "center" | "tasks" | "context" | "daily">(initialTab);
   const [windowHours, setWindowHours] = useState(() => reminderWindow(reminder, Date.now()));
   const [landing, setLanding] = useState(reminder);
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
@@ -661,7 +662,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   const [target, setTarget] = useState<SessionTarget | null>(null);
   const daily = tab === "daily";
   const { feed, loading, refreshing, error, lastUpdatedAt, reload } =
-    useSessionsFeed(windowHours, tab === "tasks" || daily, daily, tab === "context" || daily);
+    useSessionsFeed(windowHours, tab === "tasks" || tab === "center" || daily, daily, tab === "context" || daily);
   const { currency } = useCurrencyPref();
 
   const sessions = useMemo(() => feed?.sessions ?? [], [feed]);
@@ -766,6 +767,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         {(
           [
             ["live", "dashboard.sessions.tabLive"],
+            ["center", "dashboard.sessions.tabCenter"],
             ["tasks", "dashboard.sessions.tabTasks"],
             ["daily", "dashboard.daily.title"],
             ["context", "dashboard.sessions.tabContext"],
@@ -853,6 +855,17 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
             </button>
           }
         />
+      ) : tab === "center" ? (
+        <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+          <TaskCenter sessions={sessions} currency={currency} open={session => {
+            if (session.task_key && (session.source === "codex" || session.source === "claude")) {
+              setLanding({ source: session.source, task_key: session.task_key, time: session.last_at });
+              setTab("tasks");
+            } else {
+              setSearch(""); setStateFilter("all"); setSourceFilter("all"); openContext(session);
+            }
+          }} />
+        </Suspense>
       ) : tab === "live" ? (
         <Card
           className="db-sessions__list"

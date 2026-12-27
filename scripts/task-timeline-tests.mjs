@@ -26,6 +26,18 @@ try {
   const claudeAgent = row("agent-abc", "a", 100, 140, "claude");
   const sample = [nested, parallel, sameId, first, claudeAgent, root];
   {
+    const { centerGroups, matchesTask } = await server.ssrLoadModule("/src/dashboard/sessions/TaskCenter.tsx");
+    const groups = centerGroups([root, { ...first, state: "running", model_id: "Worker-1" },
+      nested, sameId, { ...root, source: "pi", last_at: 999, unpriced_requests: 2 }]);
+    assert.deepEqual(groups.map(item => item.group.root.source), ["codex", "pi", "claude"]);
+    assert.equal(groups[0].group.members.length, 3);
+    assert.equal(groups[0].group.tokens, 1200);
+    assert.equal(groups[0].group.usd, 3);
+    assert.equal(groups[1].missing, 2);
+    assert.equal(matchesTask(groups[0].group, "worker-1"), true);
+    assert.equal(matchesTask(groups[1].group, "worker-1"), false);
+  }
+  {
     const { filterSessions, nearestContextPoint } = await server.ssrLoadModule("/src/dashboard/sessions/sessionList.ts");
     const one = { ...root, state: "running", title: "修复 Login", model_id: "Model-20", session_id: "Foo-123" };
     const list = [one, sameId];

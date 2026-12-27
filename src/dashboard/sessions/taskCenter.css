@@ -1,0 +1,15 @@
+.db-sessions__tabs { flex-wrap: wrap; max-width: 100%; }
+.db-center__filters select, .db-center__filters .db-search { min-width: 0; max-width: min(100%, 260px); }
+.db-center__row { padding: 14px 2px; border-top: 1px solid var(--db-row-border); overflow-wrap: anywhere; }
+.db-center__head, .db-center__stats, .db-center__member {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 14px;
+  font-size: 12px; color: var(--db-text-dim); font-variant-numeric: tabular-nums;
+}
+.db-center__head b { margin-inline-start: auto; }
+.db-center__head strong, .db-center__head b { color: var(--db-text); }
+.db-center__head [data-active=true] { color: var(--db-accent); font-weight: 600; }
+.db-center__name.db-linkbtn { display: block; text-align: start; font-size: 14px; margin: 7px 0; white-space: normal; overflow-wrap: anywhere; }
+.db-center__tree { margin-top: 10px; border-inline-start: 2px solid var(--db-border); }
+.db-center__member { width: 100%; padding: 6px; text-align: start; justify-content: space-between; cursor: pointer; }
+.db-center__member:hover { background: var(--db-hover); }
+.db-center__member span:first-child { color: var(--db-text); }
