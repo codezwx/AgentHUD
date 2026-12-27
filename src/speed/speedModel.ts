@@ -135,6 +135,36 @@ export class PoseDirector {
   }
 }
 
+/** Only schedule while the display value or a pending pose needs another tick. */
+export class SpeedMotion {
+  private smoother = new SpeedSmoother(360);
+  private director = new PoseDirector();
+  private character = new PoseDirector();
+  private actorId?: string;
+  private seeded = false;
+  private last?: number;
+
+  step(now: number, total: number, actor: number, id?: string, preview = false) {
+    const target = Number.isFinite(total) && total > 0 ? total : 0;
+    const dt = this.last == null ? 16 : now - this.last;
+    if (preview && !this.seeded && target > 0) {
+      this.seeded = true;
+      this.smoother.value = target;
+      this.director.force(bandForTps(target, true), now);
+    }
+    const tps = this.smoother.update(target, dt);
+    const desired = bandForTps(tps, target > 0.05);
+    const band = this.director.update(desired, now);
+    const pose = bandForTps(actor, actor > 0);
+    if (id !== this.actorId) this.character.force(pose, now);
+    this.actorId = id;
+    const actorBand = this.character.update(pose, now);
+    const delay = tps !== target ? 33 : band !== desired || actorBand !== pose ? 100 : null;
+    this.last = delay == null ? undefined : now;
+    return { tps, band, actorBand, delay };
+  }
+}
+
 /** 当前最快活跃模型（快照已按 tps 降序；这里防御性再挑一次）。 */
 export function fastestModel(snapshot: SpeedHudSnapshot | null | undefined): SpeedHudModel | null {
   if (!snapshot || !snapshot.models?.length) return null;

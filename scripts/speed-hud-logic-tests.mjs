@@ -1027,6 +1027,25 @@ eq(dir2.update("cruise", 1000), "redline", "director: down candidate armed");
 eq(dir2.update("cruise", 1800), "redline", "director: 800ms < 1100ms non-idle down-dwell");
 eq(dir2.update("cruise", 2150), "cruise", "director: non-idle down-dwell 1150ms commits");
 const sm = new model.SpeedSmoother(300);
+{
+  const motion = new model.SpeedMotion();
+  eq(motion.step(0, 0, 0).delay, null, "idle display does not schedule a frame");
+  let now = 60000;
+  let step = motion.step(now, 100, 80, "a");
+  ok(step.tps > 0 && step.tps < 100, "wakes gradually after idle");
+  eq(step.delay, 33, "moving display cap");
+  for (let i = 0; step.delay != null && i < 200; i++) {
+    now += step.delay;
+    step = motion.step(now, 100, 80, "a");
+  }
+  eq(step.tps, 100, "settles exactly");
+  eq(step.delay, null, "steady nonzero speed also sleeps");
+  eq(motion.step(now + 1, 100, 0, "a").delay, 100, "independent actor dwell");
+  eq(motion.step(now + 601, 100, 0, "a").actorBand, "idle", "actor returns to idle");
+  eq(motion.step(now + 602, 0, 0).tps, 0, "immediate idle display");
+  eq(motion.step(now + 1202, 0, 0).delay, null, "dwell disarms after idle");
+  eq(new model.SpeedMotion().step(0, 180, 0, undefined, true).tps, 180, "preview starts at target");
+}
 sm.update(120, 100);
 ok(sm.value > 0 && sm.value < 120, "smoother approaches target");
 const v1 = sm.update(120, 100);

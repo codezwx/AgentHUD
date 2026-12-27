@@ -23,15 +23,14 @@ import {
   AGENT_VENDOR,
   fastestVendor,
   selectCharacter,
-  SpeedSmoother,
-  PoseDirector,
-  bandForTps,
+  SpeedMotion,
   intensityForTps,
   type CharacterChoice,
 } from "./speedModel";
 import type { VendorDef } from "./vendors";
 import { characterId } from "./officeModel";
 import { usePulse } from "./usePulse";
+import { visibleInterval } from "../visibleInterval";
 import { appendReading, type Reading } from "./monitorModel";
 import { Scene } from "./Scene";
 import { bubbleIntensity, bubbleStatus } from "./bubbleModel";
@@ -78,10 +77,10 @@ export function SpeedHudApp() {
     }
     const sync = () => setLocale(readSpeedLocale());
     window.addEventListener("storage", sync);
-    const timer = window.setInterval(sync, 2000);
+    const stop = visibleInterval(sync, 2000, sync);
     return () => {
       window.removeEventListener("storage", sync);
-      window.clearInterval(timer);
+      stop();
     };
   }, [preview, q]);
 
@@ -155,10 +154,7 @@ export function SpeedHudApp() {
     let busy = false;
     const tick = async () => {
       if (stopped || busy) return;
-      if (document.hidden) {
-        timer = window.setTimeout(tick, 2000);
-        return;
-      }
+      if (document.hidden) return;
       busy = true;
       const started = performance.now();
       try {
@@ -166,7 +162,7 @@ export function SpeedHudApp() {
         const s = await getSpeedHudSnapshot();
         if (stopped) return;
         if (scope !== currentScope.current) {
-          timer = window.setTimeout(tick, 50);
+          if (!document.hidden) timer = window.setTimeout(tick, 50);
           return;
         }
         failures = 0;
@@ -179,14 +175,12 @@ export function SpeedHudApp() {
         failures += 1;
         if (failures >= 2) { setStale(true); setSnapshot(null); setSeries([]); }
       } finally { busy = false; }
-      if (!stopped) timer = window.setTimeout(tick, Math.max(50,500-(performance.now()-started)));
+      if (!stopped && !document.hidden) timer = window.setTimeout(tick, Math.max(50,500-(performance.now()-started)));
     };
     void tick();
     const onVisible = () => {
-      if (!document.hidden) {
-        window.clearTimeout(timer);
-        void tick();
-      }
+      window.clearTimeout(timer);
+      if (!document.hidden) void tick();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -224,62 +218,10 @@ export function SpeedHudApp() {
     };
   }, [extraKey, needsPacks, revision]);
 
-  // ===== 速度平滑 + 档位导演（rAF；空闲归零）=====
-  const targetRef = useRef(0);
-  targetRef.current = snapshot ? snapshot.totalTps : 0;
-  // The right panel follows the total. The stage and speech share one work row.
-  const actorTarget = useRef<{ id?: string; rate: number }>({ rate: 0 });
+  // Movement sleeps after the numeric display and both poses have settled.
   const [actorBand, setActorBand] = useState<PoseBand>("idle");
-  const [view, setViewRaw] = useState<{ tps: number; band: PoseBand }>({ tps: 0, band: "idle" });
-  const setView = useCallback((next: { tps: number; band: PoseBand }) => {
-    setViewRaw((prev) => (prev.band === next.band && Math.abs(prev.tps - next.tps) < 0.015 ? prev : next));
-  }, []);
-  useEffect(() => {
-    if (config?.mode !== "character" && config?.mode !== "dashboard") return;
-    let raf = 0;
-    let last = performance.now();
-    let lastStateAt = 0;
-    const smoother = new SpeedSmoother(360);
-    const director = new PoseDirector("idle");
-    const character = new PoseDirector("idle");
-    let previousActor: string | undefined;
-    let renderedBand: PoseBand | undefined;
-    // 浏览器预览 / 截图：首帧读到数据时直接落到稳态值（生产 Tauri 仍走平滑 + 档位确认）
-    let previewSeeded = false;
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      const dt = now - last;
-      last = now;
-      const target = targetRef.current;
-      const active = target > 0.05;
-      if (!IS_TAURI && !previewSeeded && target > 0) {
-        previewSeeded = true;
-        smoother.value = target;
-        director.force(bandForTps(target, true), now);
-      }
-      const tps = smoother.update(target, dt);
-      const band = director.update(bandForTps(tps, active), now);
-      // 状态最多 30fps 更新，降低 React 重绘开销
-      if (now - lastStateAt >= 32) {
-        lastStateAt = now;
-        setView({ tps, band });
-        if (config.mode === "character") {
-          const { id, rate } = actorTarget.current;
-          const targetBand = bandForTps(rate, rate > 0);
-          if (previousActor !== id) character.force(targetBand, now);
-          previousActor = id;
-          const next = character.update(targetBand, now);
-          if (next !== renderedBand) {
-            renderedBand = next;
-            setActorBand(next);
-          }
-        }
-      }
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [setView, config?.mode]);
-
+  const [view, setView] = useState<{ tps: number; band: PoseBand }>({ tps: 0, band: "idle" });
+  const motion = useMemo(() => new SpeedMotion(), [config?.mode]);
   // ===== 角色选择：最快模型自动 / 手选固定；空闲保持上一次厂商 =====
   const lastVendorRef = useRef<VendorDef | null>(null);
   // Resolve activity before selecting artwork. A pin never filters work.
@@ -326,7 +268,30 @@ export function SpeedHudApp() {
   // Unattributed aggregate speed can animate the rig, but is never shown
   // as a model measurement or used to invent a roster entry.
   const rate = actor?.row?.tps ?? snapshot?.totalTps ?? 0;
-  actorTarget.current = { id: actor?.row?.id, rate };
+  const actorId = actor?.row?.id;
+  const total = snapshot?.totalTps ?? 0;
+  useEffect(() => {
+    if (config?.mode !== "character" && config?.mode !== "dashboard") return;
+    let timer: number | undefined;
+    const tick = () => {
+      if (document.hidden) return;
+      const { tps, band, actorBand, delay } = motion.step(performance.now(), total,
+        config.mode === "character" ? rate : 0, actorId, !IS_TAURI);
+      setView(prev => prev.band === band && prev.tps === tps ? prev : { tps, band });
+      if (config.mode === "character") setActorBand(actorBand);
+      if (delay != null) timer = window.setTimeout(tick, delay);
+    };
+    const visibility = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) tick();
+    };
+    document.addEventListener("visibilitychange", visibility);
+    tick();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [motion, config?.mode, total, rate, actorId]);
   const awake = actor && actor.kind !== "idle" && actor.kind !== "offline";
   const intensity = awake ? Math.max(.12, actor.row ? bubbleIntensity(actor.row) : intensityForTps(rate)) : 0;
   const stageBand = !awake ? "idle" : actorBand === "idle" ? "cruise" : actorBand;
