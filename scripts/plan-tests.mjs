@@ -126,4 +126,25 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.deepEqual(receiptFields("Invoice date 2028-01-02 余额 ￥15.00\n额度重置 2028-05-05"),{});
   assert.deepEqual(receiptFields("实付 ￥3.50 实付 ￥1.00 到期时间 2027-02-30"),{});
 });
+await withDesktopModule("/src/dashboard/quota/SubscriptionDiagnostics.tsx", ({diagnosticRows})=>{
+  const now=new Date(2027,1,1).getTime(), next=now+86400000;
+  const props={now,sources:["codex","cursor","zai","claude","opencodego","deepseek"],plans:[],
+    series:[{source:"zai",plan:"Max",id:"zai:private"},{source:"deepseek",platformBalance:{sampledAt:now}},
+      ...[1,2].map(i=>({source:"opencodego",opencodeOrigin:"official",id:"private"+i,displayName:"private",
+        windows:[{key:"monthly",samples:[{ts:now,resetAt:next}]}]}))],
+    hints:[{source:"codex",marker:"private",plan:"prolite",observed:now,previous_until:next},
+      {source:"cursor",plan:"free",cached_status:"unpaid"}],failures:["Cursor"]};
+  const rows=diagnosticRows(props,{claude:"missing",cursor:"unsupported",zai:"missing"},true);
+  assert.equal(rows.length,7);
+  assert.equal(rows[0].quote,"参考价 $100/月");
+  assert.ok(rows[0].reason.includes("历史到期日") && rows[0].at!=="—");
+  assert.ok(rows[1].reason.includes("登录格式") && rows[1].reason.includes("刷新失败"));
+  assert.equal(rows[2].tier,"—");
+  assert.equal(rows[3].status,"未检测到登录");
+  assert.equal(rows[4].tier,"Go");
+  assert.ok(rows[4].reason.includes("月额度重置") && rows[4].name!==rows[5].name);
+  assert.equal(rows[6].status,"仅余额");
+  assert.ok(!JSON.stringify(rows).includes("private"));
+  assert.ok(diagnosticRows({...props,failed:true},{},false).every(r=>!r.ok && r.reason.includes("Retry")));
+});
 console.log("Local subscriptions, month comparisons, prices, quota pace and calendar tests passed.");

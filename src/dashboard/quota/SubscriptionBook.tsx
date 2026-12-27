@@ -6,6 +6,7 @@ import { useI18n } from "../../i18n";
 import type { Currency, RequestLogSource } from "../../types";
 import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
+import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
 import { sourceLabelOf } from "./model";
 import { detectPlans, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
@@ -75,8 +76,8 @@ export function planTotals(plans: Plan[]) {
 }
 
 const EMPTY_SERIES: Reading[] = [];
-export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshing, refreshLive }: {
-  now:number; series?:Reading[]; sources:Reading["source"][]; refreshing?:boolean; refreshLive?:()=>void;
+export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures, refreshing, refreshLive }: {
+  now:number; series?:Reading[]; sources:Reading["source"][]; failures?:string[] | null; refreshing?:boolean; refreshLive?:()=>void;
 }) {
   const { locale } = useI18n();
   const t = labels[locale];
@@ -93,6 +94,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
   const [expanded,setExpanded] = useState(false);
+  const [hintFailed,setHintFailed] = useState(false);
   const [hints,setHints] = useState<LocalHint[]>([]);
   useEffect(() => {
     if (!expanded) return;
@@ -111,13 +113,16 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
     invoke<LocalHint[]>("subscription_hints",{
       codex:sources.includes("codex"), claude:sources.includes("claude"), sources, seriesIds:series.map(r=>r.id ?? ""),
     }).then(rows=>{
-      if (live && Array.isArray(rows)) setHints(rows.flatMap(h=>{
+      if (!live) return;
+      if (!Array.isArray(rows)) throw Error("Invalid subscription hints");
+      setHintFailed(false);
+      setHints(rows.flatMap(h=>{
         if (!sources.includes(h.source)) return [];
         if (h.row==null) return [h];
         const r=series[h.row];
         return r?.id && r.source===h.source ? [{...h,id:r.id}] : [];
       }));
-    }).catch(()=>{ if (live) setHints([]); }); // Keep the scoped quota history available offline.
+    }).catch(()=>{ if (live) { setHints([]); setHintFailed(true); } }); // Keep the scoped quota history available offline.
     return () => { live = false; };
   },[expanded,sources,reload,series,refreshing]);
   useEffect(() => {
@@ -216,6 +221,8 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, refreshi
         onClick={()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);}}>
         {refreshing ? (zh ? "同步中…" : "Syncing…") : (zh ? "立即同步" : "Sync now")}</button>
     </div>}
+    {sources.length>0 && expanded && <SubscriptionDiagnostics sources={sources} series={series} hints={liveHints}
+      plans={sorted} now={now} failures={failures} failed={hintFailed} refreshing={refreshing} reload={reload} />}
     {!edit && links.map(({plan:p,hint:h})=><div key={p.id} className="db-plans__sync db-plans__link">
       <span>{zh ? "已有订阅可关联" : "Link an existing plan"} · {p.label}
         <small>{zh ? "保留实付金额" : "Keep paid amount"} · {h.until && h.until>now

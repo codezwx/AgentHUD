@@ -1,0 +1,17 @@
+.db-subdiag { border:1px solid var(--db-row-border); border-radius:10px; padding:10px 14px; container-type:inline-size; }
+.db-subdiag summary span { margin-inline-start:6px; color:var(--db-text-dim); font-size:12px; font-weight:400; }
+.db-subdiag > p { margin:8px 0; font-size:12px; color:var(--db-text-dim); }
+.db-subdiag__row, .db-subdiag__head {
+  display:grid; align-items:center; grid-template-columns:minmax(108px,1fr) minmax(106px,1fr) minmax(145px,1.7fr) 140px;
+  gap:6px 12px; padding:9px 4px; overflow-wrap:anywhere;
+}
+.db-subdiag__head { color:var(--db-text-dim); font-size:12px; }
+.db-subdiag__row { border-top:1px solid var(--db-row-border); }
+.db-subdiag__row small { display:block; color:var(--db-text-dim); font-size:12px; margin-top:3px; }
+.db-subdiag__row small[data-ok=true] { color:var(--db-accent); }
+.db-subdiag__row .num { font-size:12px; color:var(--db-text-dim); }
+@container (max-width:610px) {
+  .db-subdiag__head { display:none; }
+  .db-subdiag__row { grid-template-columns:1fr 1fr; }
+  .db-subdiag__row > :nth-child(2n) { text-align:end; }
+}

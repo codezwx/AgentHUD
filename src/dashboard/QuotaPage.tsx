@@ -226,7 +226,7 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
         </div>
       </header>
 
-      <SubscriptionBook now={nowMs} series={series} sources={scope.sources}
+      <SubscriptionBook now={nowMs} series={series} sources={scope.sources} failures={state.refreshFailures}
         refreshing={state.refreshing} refreshLive={state.refreshLive} />
       {agentVisibility.copilot && <CopilotQuotaCard />}
 

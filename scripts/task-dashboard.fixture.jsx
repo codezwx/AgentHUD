@@ -44,6 +44,7 @@ mockIPC((cmd, args) => {
       { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
       { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
     ] };
+    case "subscription_login_status": return {codex:"local",cursor:"unverified",claude:"missing"};
     case "subscription_hints": return [
       ...(args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : []),
       ...(multi && args.claude && args.sources.includes("cursor") ? [
@@ -135,6 +136,10 @@ async function run() {
   find(".db-plans summary").click();
   await pause(); await pause();
   const field = label=>find('.db-detected [aria-label="'+label+'"]');
+  find(".db-subdiag summary").click(); await pause(); await pause();
+  check(document.querySelectorAll(".db-subdiag__row").length===3 &&
+    find(".db-subdiag").innerText.includes("未检测到登录") && !find(".db-subdiag").innerText.includes("first"),"redacted source diagnostics");
+  find(".db-subdiag summary").click(); await pause();
   check(document.querySelectorAll(".db-detected__row").length===2, "deduplicate candidates");
   check(field("Codex Plus 金额").value==="20.00" && field("Codex Plus 日期").value==="2029-04-12" &&
     find(".db-detected").innerText.includes("参考价") && !saved.length, "detected draft only");

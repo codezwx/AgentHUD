@@ -21,7 +21,6 @@ pub struct SubscriptionHint {
     pub marker: Option<String>,
     #[serde(skip)]
     pub scope: Option<String>,
-    #[serde(skip)]
     pub observed: i64,
 }
 
@@ -175,6 +174,50 @@ pub(crate) fn current(sources: &[String]) -> Vec<SubscriptionHint> {
     sources::collect(sources, None)
 }
 
+// Probe only visible sources requested by the expanded diagnostic panel.
+// Local presence is not proof that a provider accepted a session.
+#[tauri::command(async)]
+pub fn subscription_login_status(
+    sources: Vec<String>,
+) -> std::collections::BTreeMap<String, &'static str> {
+    let visible = crate::agent_visibility::load();
+    let periods = crate::provider_credentials::active_quota_periods();
+    let mut results = std::collections::BTreeMap::new();
+    for source in sources {
+        if results.contains_key(&source)
+            || (brand(&source).is_none() && source != "deepseek")
+            || !crate::agent_visibility::is_visible_in(&visible, &source)
+        {
+            continue;
+        }
+        let present = |ok| if ok { "local" } else { "missing" };
+        let status = match source.as_str() {
+            "zai" => present(crate::accounts::current_fingerprint().is_some()),
+            "claude" => present(
+                crate::claude::config_root()
+                    .join(".credentials.json")
+                    .is_file(),
+            ),
+            "codex" => present(crate::codex::codex_home().join("auth.json").is_file()),
+            "cursor" => match crate::cursor::load_cursor_config()
+                .and_then(|cfg| crate::cursor::resolve_cookie(&cfg))
+            {
+                Ok(_) => "local",
+                Err(e) if e.contains("登录格式") => "unsupported",
+                Err(e) if e.contains("登录已过期") => "expired",
+                Err(e) if e.contains("未找到") => "missing",
+                Err(_) => "unverified",
+            },
+            _ if periods.get(&source).is_some_and(|p| !p.is_empty()) => "configured",
+            "kimi" => present(crate::kimi::has_local_translation_login()),
+            "minimax" => present(crate::minimax::has_local_translation_login()),
+            _ => "unknown",
+        };
+        results.insert(source, status);
+    }
+    results
+}
+
 #[tauri::command(async)]
 pub fn subscription_hints(
     codex: bool,
@@ -254,7 +297,7 @@ fn subscription_claims_require_current_account_and_ignore_login_expiry() {
     assert_eq!(
         serde_json::to_value(&hint).unwrap(),
         serde_json::json!({
-            "source":"codex", "plan":"plus", "until":1_830_297_600_000_i64, "marker":marker
+            "source":"codex", "plan":"plus", "until":1_830_297_600_000_i64, "marker":marker, "observed":0
         })
     );
     let upgraded = codex_hint("demo", [Some(hint), None], Some(("pro".into(), now))).unwrap();

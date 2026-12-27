@@ -4,8 +4,8 @@ import { sourceLabelOf, type CockpitSeries } from "./model";
 import type { Plan } from "./SubscriptionBook";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
-  Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName" | "opencodeOrigin">>;
-export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; cached_status?:string; marker?:string; row?:number; id?:string };
+  Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName" | "opencodeOrigin" | "platformBalance">>;
+export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; cached_status?:string; observed?:number; marker?:string; row?:number; id?:string };
 
 export function matchesSource(p:Plan, provider:Reading["source"]) {
   const source = provider==="minimax" ? "minimaxcode" : provider==="opencodego" ? "opencode" : provider;
