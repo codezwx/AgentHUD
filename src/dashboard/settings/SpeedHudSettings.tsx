@@ -118,7 +118,7 @@ function originLabel(origin: string, t: (k: MessageKey) => string): string {
   return t("speedHud.originExtra");
 }
 
-export function SpeedHudSettings() {
+export function SpeedHudSettings({ onOpenRemoteTasks }: { onOpenRemoteTasks: () => void }) {
   const { t, locale } = useI18n();
   const [config, setConfig] = useState<SpeedHudConfig | null>(null);
   const [packs, setPacks] = useState<SpeedCharacterPack[]>([]);
@@ -305,7 +305,7 @@ export function SpeedHudSettings() {
         </div>
       </section>
 
-      <LiveSpeedSettings config={config} disabled={disabled} update={update}/>
+      <LiveSpeedSettings config={config} disabled={disabled} update={update} onOpenRemoteTasks={onOpenRemoteTasks} />
       {config.enabled && (
         <>
           {IS_WINDOWS && (

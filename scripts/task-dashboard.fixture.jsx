@@ -4,6 +4,7 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { I18nProvider } from "../src/i18n";
 import { SubscriptionBook } from "../src/dashboard/quota/SubscriptionBook";
 import { TaskCenter } from "../src/dashboard/sessions/TaskCenter";
+import { LiveSpeedSettings } from "../src/dashboard/settings/LiveSpeedSettings";
 import { RemoteTaskBoard } from "../src/dashboard/sessions/RemoteTaskBoard";
 
 const find = selector => document.querySelector(selector);
@@ -36,6 +37,8 @@ let saved = [], opened;
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
+    case "get_sync_config": return { enabled:false };
+    case "get_speed_hud_snapshot": return { network:{ status:"ws", devices:[] } };
     case "get_task_signals": return { key:["waiting", 6000] };
     case "get_remote_task_board": return { status:"ws", devices:[
       { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
@@ -62,12 +65,18 @@ async function run() {
   const view = { current: null };
   const render = show => root.render(<I18nProvider>
     <SubscriptionBook now={Date.now()} series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
-    <RemoteTaskBoard />
+    <RemoteTaskBoard direct />
     <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
   </I18nProvider>);
-  render(true);
+  root.render(<I18nProvider><LiveSpeedSettings disabled={false}
+    config={{liveSync:true, liveTasks:true}} onOpenRemoteTasks={() => render(true)}
+    update={() => { throw Error("navigation must not change sharing"); }} /></I18nProvider>);
+  await pause();
+  check(find("#root").innerText.includes("办公室 → 设备"), "office sharing location");
+  button("在任务中心查看远端任务 →").click();
   await pause();
   await pause();
+  check(find("#root").innerText.includes("远端任务 · 近 5 分钟") && find("#root").innerText.includes("Desktop A"), "shared counts from settings");
   check(find("#root").innerText.includes("等待回答 · 2 分钟"), "task timestamps");
   button("只看等待和出错").click();
   await pause();

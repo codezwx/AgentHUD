@@ -343,7 +343,8 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
   const [budgetTarget, setBudgetTarget] = useState<string>();
   const reminder = typeof route === "object" ? route : undefined;
   const view = typeof route === "object" || route === "tasks" ? "sessions" : route;
-  const openRoute = (page: unknown) => {
+  const [sessionStart, setSessionStart] = useState<"live" | "center">("live");
+  const openRoute = (page: unknown, start: "live" | "center" = "live") => {
     // A native click can arrive via both the event and the cold-start slot.
     const native = page && typeof page === "object" && "revision" in page && "page" in page ? page : null;
     if (native) page = native.page;
@@ -362,6 +363,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
       lastNativeRevision.current = revision;
     }
     navigationRevision.current++;
+    setSessionStart(start);
     setBudgetModel("");
     setBudgetTarget(target);
     if (page === "tasks" || typeof page === "object") setTaskVisit(n => n + 1);
@@ -530,7 +532,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
               ) : view === "sessions" ? (
                 <SessionsPage
                   key={route === "tasks" || reminder ? taskVisit : "sessions"}
-                  initialTab={route === "tasks" || reminder ? "tasks" : "live"}
+                  initialTab={route === "tasks" || reminder ? "tasks" : sessionStart}
                   reminder={reminder}
                   onOpenQuota={() => openRoute("quota")}
                 />
@@ -559,6 +561,7 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
                   agentVisibility={agentVisibility}
                   onAgentVisibilityChange={setAgentVisible}
                   onOpenAccounts={() => openRoute("accounts")}
+                  onOpenRemoteTasks={() => openRoute("sessions", "center")}
                 />
               )}
             </Suspense>

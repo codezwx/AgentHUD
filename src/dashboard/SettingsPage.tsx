@@ -162,6 +162,7 @@ export function SettingsPage({
   agentVisibility,
   onAgentVisibilityChange,
   onOpenAccounts,
+  onOpenRemoteTasks,
 }: {
   /** Agent 展示开关状态（DashboardApp 持有的 useAgentVisibilitySync） */
   agentVisibility: AgentVisibility;
@@ -169,6 +170,7 @@ export function SettingsPage({
   onAgentVisibilityChange: (id: AgentId, visible: boolean) => void;
   /** 跳转「凭证与账号」页（数据来源区的凭证管理引导） */
   onOpenAccounts: () => void;
+  onOpenRemoteTasks: () => void;
 }) {
   const { locale, setLocale, t } = useI18n();
   const { mode: currencyMode, setMode: setCurrencyMode } = useCurrencyPref();
@@ -433,7 +435,7 @@ export function SettingsPage({
 
         {/* 桌面速度悬浮窗：可选透明置顶小窗（仪表盘 / 角色模式，本地 Agent Speed 角色包只读兼容） */}
         <h3 className="db-set-group">{t("speedHud.title")}</h3>
-        <SpeedHudSettings />
+        <SpeedHudSettings onOpenRemoteTasks={onOpenRemoteTasks} />
 
         <DeferredGroups
           agentVisibility={agentVisibility}

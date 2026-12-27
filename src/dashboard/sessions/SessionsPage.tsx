@@ -624,7 +624,7 @@ function ContextPanel({
 
 export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   onOpenQuota?: () => void;
-  initialTab?: "live" | "tasks";
+  initialTab?: "live" | "tasks" | "center";
   reminder?: TaskReminder;
 }) {
   const { t } = useI18n();
@@ -805,7 +805,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
       </div>}
 
       {tab === "tasks" && <BudgetPanel sessions={sessions} currency={currency} />}
-      {tab === "center" && <Suspense fallback={null}><RemoteTaskBoard /></Suspense>}
+      {tab === "center" && <Suspense fallback={null}><RemoteTaskBoard direct={initialTab === "center"} /></Suspense>}
 
       {loading && feed == null ? (
         <Card>

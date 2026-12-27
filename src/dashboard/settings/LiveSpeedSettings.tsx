@@ -7,7 +7,8 @@ import type { SpeedHudConfig, SpeedHudSnapshot } from "../../speed/types";
 import { useI18n } from "../../i18n";
 import { ToggleSwitch } from "./controls";
 
-export function LiveSpeedSettings({config, disabled, update}:{
+export function LiveSpeedSettings({config, disabled, update, onOpenRemoteTasks}:{
+  onOpenRemoteTasks: () => void;
   config: SpeedHudConfig;
   disabled: boolean;
   update: (patch: Partial<SpeedHudConfig>) => Promise<void>;
@@ -78,6 +79,14 @@ export function LiveSpeedSettings({config, disabled, update}:{
         <h2 className="db-set-row__title">{t("speedHud.liveTasks")}</h2>
         <p className="db-set-row__desc">{t("speedHud.liveTasksHint")}</p>
         <p className="db-set-row__desc" role="status"><strong>{zh ? "连接与共享诊断" : "Connection and sharing"}</strong> · {diagnosis}</p>
+        <p className="db-set-row__desc">
+          {config.liveTasks
+            ? <button type="button" className="db-linkbtn" onClick={onOpenRemoteTasks}>
+                {zh ? "在任务中心查看远端任务 →" : "View remote tasks in Task Center →"}
+              </button>
+            : (zh ? "开启后可在「会话 → 任务中心」查看" : "After enabling, open Sessions → Task Center")}
+          {zh ? "　也可在「办公室 → 设备」查看近 5 分钟的数量。" : " · See the last 5 minutes in Office → Devices."}
+        </p>
       </div>
       <ToggleSwitch checked={!!config.liveTasks} disabled={disabled} title={t("speedHud.liveTasks")}
         onChange={liveTasks=>void update(liveTasks ? {liveTasks} : {liveTasks,liveTaskAlerts:null})}/>
