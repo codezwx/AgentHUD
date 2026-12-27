@@ -251,6 +251,19 @@ async function run() {
   button("确认删除").click();
   await pause();
   check(saved.length === 0 && !find(".db-plans__row"), "remove confirmed");
+  const now=new Date(2028,0,1).getTime();
+  root.render(<I18nProvider><SubscriptionBook now={now} sources={["opencodego"]}
+    series={[{source:"opencodego",id:"opencodego:one",opencodeOrigin:"official",windows:[
+      {key:"monthly",samples:[{ts:now,resetAt:now+86400000}]}]}]} /></I18nProvider>);
+  await pause(); await pause();
+  if (!find(".db-plans").open) { find(".db-plans summary").click(); await pause(); }
+  check(!field("OpenCode Go 金额").value && !field("OpenCode Go 日期").value,"no inferred payment or renewal");
+  await choose("OpenCode Go 分档参考价","Go Plus $40");
+  check(field("OpenCode Go 金额").value==="40.00","Go Plus monthly list price");
+  await choose("OpenCode Go 周期","年付");
+  check(!field("OpenCode Go 金额").value,"no monthly price carried over");
+  await choose("OpenCode Go 分档参考价","Go $108");
+  check(field("OpenCode Go 金额").value==="108.00" && !field("OpenCode Go 日期").value && !saved.length,"Go annual price with no reset used as renewal");
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

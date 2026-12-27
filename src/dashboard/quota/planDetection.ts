@@ -32,8 +32,16 @@ export function trackingOf(h?:LocalHint) {
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
   key:string; account?:string; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
-  monthly:number[]; yearly?:number; previousExpiry?:string; monthlyReset?:string;
+  monthly:number[]; yearly?:number; previousExpiry?:string; monthlyReset?:string; goOptions?:typeof goOptions;
 };
+
+// https://opencode.ai/docs/console/go — the usage endpoint does not identify
+// the purchased tier or term. Never preselect one from a quota reset.
+export const goOptions = [
+  {name:"Go",month:10,year:108},
+  {name:"Go Plus",month:40,year:432},
+  {name:"Go Teams",month:20,year:null},
+] as const;
 
 // USD list prices only. A quoted amount must be confirmed before writing to the book.
 // https://help.openai.com/en/articles/6950777 and https://help.openai.com/en/articles/9793128
@@ -135,6 +143,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     result.push({
       key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
       tracking:trackingOf(h),
+      goOptions:go && /^(opencode )?go$/i.test(name) ? goOptions : undefined,
       monthlyReset:go?.resetAt && go.resetAt>now && go.resetAt<7289654400000 ? localDate(go.resetAt) : undefined,
       previousExpiry:!date.renewal && h?.previous_until && h.previous_until>now ? localDate(h.previous_until) : undefined,
       origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),

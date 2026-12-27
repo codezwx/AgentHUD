@@ -113,6 +113,7 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
     id:"opencodego:"+i,opencodeOrigin:"official"}));
   const go=detectPlans(official,[],[],now);
   assert.deepEqual(go.map(r=>[r.monthlyReset,r.renewal,r.source]),[["2027-03-05","","opencode"],["2027-03-06","","opencode"]]);
+  assert.deepEqual(go[0].goOptions.map(t=>[t.name,t.month,t.year]),[["Go",10,108],["Go Plus",40,432],["Go Teams",20,null]]);
   assert.ok(go.every(r=>r.label.startsWith("OpenCode Go") && !r.monthly.length));
   assert.deepEqual(detectPlans([{...official[0],opencodeOrigin:"local"}],[],[],now),[]);
   assert.deepEqual(detectPlans(official,[],[],now+3600000),[]);
@@ -142,6 +143,8 @@ await withDesktopModule("/src/dashboard/quota/SubscriptionDiagnostics.tsx", ({di
   assert.equal(rows[2].tier,"—");
   assert.equal(rows[3].status,"未检测到登录");
   assert.equal(rows[4].tier,"Go");
+  assert.equal(rows[4].quote,"参考价 $10/月起");
+  assert.ok(rows[4].reason.includes("续费日未提供"));
   assert.ok(rows[4].reason.includes("月额度重置") && rows[4].name!==rows[5].name);
   assert.equal(rows[6].status,"仅余额");
   assert.ok(!JSON.stringify(rows).includes("private"));

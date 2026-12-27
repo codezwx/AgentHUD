@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import { sourceLabelOf } from "./model";
-import { freshReading, latestSample, listPrice, localDate, type LocalHint, type Reading } from "./planDetection";
+import { goOptions, freshReading, latestSample, listPrice, localDate, type LocalHint, type Reading } from "./planDetection";
 import type { Plan } from "./SubscriptionBook";
 import "./subscriptionDiagnostics.css";
 
@@ -42,7 +42,9 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       const go=r?.opencodeOrigin==="official" && fresh && !!sample && sample.ts>=now-900000;
       const tier=h?.plan || (fresh ? r?.plan : "") || (go ? "Go" : "");
       const price=tier && !cached ? listPrice(source,tier).monthly : [];
-      const quote=price.length===1 ? tr("参考价 $","List $")+price[0]+tr("/月","/mo") : "";
+      const quote=go && /^(opencode )?go$/i.test(tier)
+        ? tr("参考价 $","From $")+goOptions[0].month+tr("/月起","/mo")
+        : price.length===1 ? tr("参考价 $","List $")+price[0]+tr("/月","/mo") : "";
       const linked=live && plans.some(p=>p.tracking?.marker===h?.marker);
       const lastRefreshFailed=failures?.includes(title);
       const status=linked ? tr("已关联","Linked")
@@ -63,7 +65,7 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       else if (h?.until && h.until>now) reason=(source==="cursor" || source==="grok"
         ? tr("账期结束 ","Cycle ends ") : source==="kilo" ? tr("下次扣款 ","Next charge ") : tr("套餐到期 ","Expires "))+localDate(h.until);
       else if (h?.previous_until && h.previous_until>now) reason=tr("历史到期日 ","Previous expiry ")+localDate(h.previous_until)+tr(" · 待核对"," · verify");
-      else if (go && sample?.resetAt && sample.resetAt>now) reason=tr("月额度重置 ","Monthly quota resets ")+localDate(sample.resetAt);
+      else if (go && sample?.resetAt && sample.resetAt>now) reason=tr("月额度重置 ","Monthly quota resets ")+localDate(sample.resetAt)+tr(" · 续费日未提供"," · Renewal unknown");
       else if (tier) reason=tr("未返回有效账期","No confirmed billing date");
       else if (rows.length && !fresh) reason=tr("已排除历史套餐","Historical plans excluded");
       else if (probe==="missing") reason=tr("未发现可用本机登录","Local login unavailable");

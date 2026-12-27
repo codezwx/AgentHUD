@@ -13,7 +13,7 @@ type Draft = {
 function initial(row:Detected, zh:boolean):Draft {
   return {
     amount: row.monthly.length === 1 ? row.monthly[0].toFixed(2) : "",
-    currency:row.monthly.length || !zh ? "usd" : "cny", annual:false, renewal:row.renewal, checked:false,
+    currency:row.monthly.length || row.goOptions || !zh ? "usd" : "cny", annual:false, renewal:row.renewal, checked:false,
     price:row.monthly.length === 1 ? "list" : "manual", date:"detected",
   };
 }
@@ -49,10 +49,19 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
     <p className="db-set-note">{zh
       ? "参考价可能与实付不同。核对金额、周期和续费日后勾选。可在金额栏粘贴账单文字，本机提取实付和日期。"
       : "Check prices, billing cycles and dates before selecting. Paste receipt text into the amount field to extract payment and renewal locally."}</p>
+    {rows.some(row=>row.goOptions) && <p className="db-set-note">{zh
+      ? "OpenCode 只返回额度。请按账单选择档位和周期，团队价为单人价。多月预付期间额度也会每月重置。"
+      : "OpenCode reports quota only. Check your tier and term. Teams prices are per seat. Quota resets monthly even on prepaid terms."}</p>}
     {items.map(({row,draft:d,plan})=>{
       const patch = (fields:Partial<Draft>) => setChanges(old=>({...old,
         [row.key]:{...d, checked:false, pasteError:false, ...fields}}));
       const amounts = d.annual ? (row.yearly ? [row.yearly] : []) : row.monthly;
+      const go = (row.goOptions ?? []).flatMap(t=>{
+        const price=d.annual ? t.year : t.month;
+        if (!price) return [];
+        const unit=t.name==="Go Teams" ? (zh ? "/人" : "/seat") : "";
+        return [{value:String(price),label:t.name+" $"+price+unit}];
+      });
       const cycle = d.annual ? "year" : "month";
       const dateLabel = !d.renewal ? (zh ? "待补日期" : "Date needed")
         : d.date === "manual" ? (zh ? "续费日" : "Renewal")
@@ -71,7 +80,7 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         <div className="db-detected__amount">
           <small data-warn={!d.amount || d.price === "list" || d.pasteError}>
             {d.pasteError ? (zh ? "未识别实付或日期" : "No receipt fields found")
-              : !d.amount && d.currency==="usd" && amounts.length ? (zh ? "选择参考价" : "Choose list price")
+              : !d.amount && d.currency==="usd" && (amounts.length || go.length) ? (zh ? "选择参考价" : "Choose list price")
               : !d.amount ? (zh ? "待补金额" : "Amount needed")
               : d.price === "list" ? (zh ? "参考价 · 待核对" : "List price · verify")
               : d.price === "receipt" ? (zh ? "账单实付" : "Receipt payment") : (zh ? "每期实付" : "Amount paid")}
@@ -94,6 +103,12 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
                   amount:fields.amount ?? (changed && d.price === "list" ? "" : d.amount), price:fields.amount ? "receipt" : d.price});
               }} />
           </div>
+          {!!go.length && d.currency==="usd" && <div className="db-detected__go">
+            <AnalysisSelect name={row.label+(zh ? " 分档参考价" : " Tier list price")}
+              value={d.price==="list" && d.amount ? String(Number(d.amount)) : ""} disabled={busy}
+              options={[{value:"",label:zh ? "选择官方参考价" : "Choose list price"},...go]}
+              onChange={v=>{if (v) patch({amount:Number(v).toFixed(2),price:"list"});}} />
+          </div>}
           {!d.amount && d.currency==="usd" && amounts.length>0 && <div>{amounts.map(n=>
             <button key={n} disabled={busy} type="button" className="db-linkbtn"
               onClick={()=>patch({amount:n.toFixed(2),price:"list"})}>${n}</button>)}</div>}
