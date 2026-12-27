@@ -38,10 +38,39 @@ await withDesktopModule("/src/speed/RoomLife.tsx", ({ DeviceMenu, RoomMenu }) =>
   assert.match(menu(""), /等待 3/);
   assert.match(menu("b"), /等待 1/);
   assert.match(menu("b"), /等待 3/);
-  assert.match(menu("b"), /aria-pressed="true"[^>]*><span title="Laptop"/);
+  assert.match(menu("b"), /aria-pressed="true"[^>]*><svg[^]*?title="Laptop"/);
   assert.match(menu("b"), /全部设备/);
+  const single = renderToStaticMarkup(createElement(DeviceMenu, {
+    rooms:[{...devices[1],name:"4090",tps:81}], roomId:"", zh:true, switchDevice(){}, close(){}, onSplit(){},
+  }));
+  assert.equal(single.match(/aria-pressed=/g).length,1);
+  assert.match(single,/本机/);
+  assert.match(single,/81 /);
+  assert.doesNotMatch(single,/全部设备|分屏查看|等待 1/);
   const decor = renderToStaticMarkup(createElement(RoomMenu,{decor:{}, zh:true, changeDecor(){}, close(){}}));
   assert.doesNotMatch(decor, /设备房间|远端任务/);
+});
+await withDesktopModule("/src/speed/Office.tsx", ({ Office }) => {
+  const worker = { id:"codex-gpt", vendor:{packId:"gpt",en:"GPT"}, source:"codex",
+    name:"GPT", tps:81, streams:1, kind:"output", color:"#abc" };
+  const html = renderToStaticMarkup(createElement(Office, {
+    rooms:[], roomId:"", switchDevice(){}, rows:[worker], packs:[], ts:10000, zh:true,
+  }));
+  assert.doesNotMatch(html,/上班中|data-motion="moving"/);
+  assert.match(html,/data-motion="work"/);
+});
+await withDesktopModule("/src/speed/SplitOffice.tsx", ({splitPage,SplitOffice}) => {
+  const rooms = Array.from({length:6},(_,i)=>({...peer,id:"room"+i,local:i===4,name:"Room"+i,tps:0,models:[]}));
+  assert.deepEqual(splitPage([...rooms,devices[3]],0).visible.map(r=>r.id),["room4","room0","room1","room2"]);
+  assert.equal(splitPage(rooms,1).visible.length,2);
+  assert.equal(splitPage(rooms.slice(0,2),1).current,0);
+  rooms[0].models=[{source:"codex",modelId:"sample",streams:1,tps:4}];
+  const html=renderToStaticMarkup(createElement(SplitOffice,{rooms,zh:true,select(){},snapshot:null,vendors:[]}));
+  assert.match(html,/退出分屏/);
+  assert.equal(html.match(/class="split-room"/g).length,4);
+  assert.match(html,/pose-work/);
+  assert.match(html,/等待 1/);
+  assert.doesNotMatch(html,/Room5/);
 });
 await withDesktopModule("/src/dashboard/sessions/RemoteTaskBoard.tsx", ({ orderedDevices }) => {
   const board = { status:"ws", devices:[{ ...peer, taskCounts:{ waiting:0, errors:0, done:5, interrupted:1 } }, devices.at(-1)] };

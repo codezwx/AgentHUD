@@ -1,5 +1,5 @@
 import { appearance, isWorking } from "./roster";
-import { useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { SpeedDevice } from "./types";
 import { remoteTasks, taskText } from "./network";
 import { formatTpsCompact } from "./format";
@@ -79,30 +79,74 @@ export function useDecor(room: string) {
   }
   return [decor, changeDecor] as const;
 }
-export function DeviceMenu({ rooms, roomId, switchDevice, zh, close }: {
+function DeviceIcon({ kind }: { kind: "screen" | "group" | "split" | "close" | "check" }) {
+  const paths = {
+    screen:"M3 4h18v13H3zM12 17v3m-4 0h8",
+    group:"M3 4h13v11H3zM8 20h13V9h-2",
+    split:"M3 4h18v16H3zM12 4v16",
+    close:"M6 6l12 12M6 18L18 6",
+    check:"M5 12l5 5L20 7",
+  };
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind]} /></svg>;
+}
+
+export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: {
+  onSplit?: () => void;
   rooms: SpeedDevice[]; roomId: string; switchDevice: (id:string) => void; zh: boolean; close: () => void;
 }) {
+  const panel = useRef<HTMLElement>(null);
+  const multiple = rooms.length > 1;
   const summaries = new Map(remoteTasks(rooms).map(d => [d.id,d.counts]));
-  const select = (id:string) => { switchDevice(id); close(); };
-  const title = zh ? "设备房间" : "Device rooms";
-  return <section className="room-panel device-panel" role="dialog" aria-label={title}
-    onKeyDown={e => { if (e.key === "Escape") close(); }}>
-    <div>
-      <strong>{title} · {rooms.length}</strong>
-      <button type="button" autoFocus onClick={close}>{zh ? "完成" : "Done"}</button>
+  const select = (id:string) => { if (multiple && id !== roomId) switchDevice(id); close(); };
+  const title = zh ? "设备" : "Devices";
+  useEffect(() => {
+    const outside = (e: PointerEvent) => {
+      if (e.target instanceof Element && !panel.current?.contains(e.target) && !e.target.closest(".device-toggle")) close();
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [close]);
+  return <section className="device-panel" ref={panel} role="dialog" aria-label={title}
+    onKeyDown={e => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        panel.current?.parentElement?.querySelector<HTMLButtonElement>(".device-toggle")?.focus();
+        close();
+      }
+    }}>
+    <div className="device-panel-head">
+      <strong>{title}</strong>
+      {multiple && onSplit && <button type="button" className="device-split" onClick={onSplit}>
+        <DeviceIcon kind="split" />{zh ? "分屏查看" : "Split view"}
+      </button>}
+      <button type="button" className="device-close" aria-label={zh ? "关闭" : "Close"} onClick={close}>
+        <DeviceIcon kind="close" />
+      </button>
     </div>
-    <section className="room-task-summary">
-      <button type="button" aria-pressed={!roomId} onClick={() => select("")}>{zh ? "全部设备" : "All devices"}</button>
+    <div className="device-list">
+      {multiple && <button type="button" autoFocus={!roomId} aria-pressed={!roomId} onClick={() => select("")}>
+        <DeviceIcon kind="group" />
+        <span>{zh ? "全部设备" : "All devices"}</span><span>{rooms.length}</span>
+        {!roomId && <DeviceIcon kind="check" />}
+      </button>}
       {rooms.map(d => {
         const counts = summaries.get(d.id);
-        return <button type="button" key={d.id} aria-pressed={roomId === d.id} onClick={() => select(d.id)}>
-          <span title={d.name}>{d.name || d.id.slice(0,8)}{d.local && (zh ? " · 本机" : " · Local")}</span>
-          <span>{d.estimated && "≈"}{formatTpsCompact(d.tps)} tok/s</span>
+        const selected = !multiple || roomId === d.id;
+        return <button type="button" key={d.id} autoFocus={selected} aria-pressed={selected} onClick={() => select(d.id)}>
+          <DeviceIcon kind="screen" />
+          <span className="device-name"><span title={d.name}>{d.name || d.id.slice(0,8)}</span>
+            {d.local && <em>{zh ? "本机" : "Local"}</em>}
+          </span>
+          <span className="device-rate">{d.estimated && "≈"}{formatTpsCompact(d.tps)} <span>tok/s</span></span>
+          {selected && <DeviceIcon kind="check" />}
           {counts && <small>{taskText(counts,zh)}</small>}
         </button>;
       })}
-    </section>
-    {!!summaries.size && <small>{zh ? "远端任务 · 近 5 分钟" : "Remote tasks · last 5 min"}</small>}
+    </div>
+    <p>{summaries.size ? (zh ? "远端任务 · 近 5 分钟" : "Remote tasks · Last 5 min")
+      : (!multiple && rooms[0]?.local) ? (zh ? "当前仅本机，接入其他设备后可分屏" : "Local only. Connect another device for split view.")
+      : (zh ? "尚未收到远端任务摘要" : "No remote task summaries yet")}</p>
   </section>;
 }
 

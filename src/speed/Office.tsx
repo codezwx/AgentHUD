@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { appearance, isWorking, slots, actionLabel, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
 import { roomAttention } from "./network";
@@ -50,8 +50,23 @@ interface OfficeFrame {
   turn: number;
 }
 
+// Opening or resuming a room shows its existing occupants at their desks.
+// Only changes between consecutive live samples create an entrance trip.
+function seatedFrame(rows: Member[], now: number, size: number): OfficeFrame {
+  const people = updateRoster([], rows, now, size);
+  for (const m of people) m.arrival = null;
+  return {
+    now, size, people, order: people.map(m => m.id),
+    cue: null, nextGreeting: now + 16500, turn: 0, rest: 0,
+    outing: null, nextTrip: now + 15500, traveller: 0,
+  };
+}
+
 function frameAt(previous: OfficeFrame, rows: Member[], now: number): OfficeFrame {
   const { size } = previous;
+  if (!previous.now || !now || now < previous.now || now - previous.now > linger) {
+    return seatedFrame(rows, now, size);
+  }
   const people = updateRoster(previous.people, rows, now, size);
   const capacity = Math.max(1, Math.ceil(people.length / size)) * size;
   const seats = slots(
@@ -93,6 +108,7 @@ export function Office({
   rooms,
   roomId,
   switchDevice,
+  onSplit,
   rows: members,
   packs,
   adapter,
@@ -104,6 +120,7 @@ export function Office({
   rooms: SpeedDevice[];
   roomId: string;
   switchDevice: (id: string) => void;
+  onSplit?: () => void;
   rows: Member[];
   packs: SpeedCharacterPack[];
   adapter?: CharacterSourceAdapter;
@@ -117,6 +134,7 @@ export function Office({
   const [decor, changeDecor] = useDecor(roomId);
   const attention = roomAttention(rooms, roomId);
   const [menu, setMenu] = useState<"decor" | "devices" | null>(null);
+  const closeDevices = useCallback(() => setMenu(null), []);
   const [layout, setLayout] = useState<OfficeLayout>(() => {
     try {
       const n = Number(localStorage.getItem("office-desks"));
@@ -147,25 +165,7 @@ export function Office({
   const hasActor = (m: Member) => !!packFor(m) || hasOfficeSheets(appearance(m)?.packId);
   const [page, setPage] = useState(0);
   const [focus, select] = useState("");
-  const [frame, setFrame] = useState<OfficeFrame>(() =>
-    frameAt(
-      {
-        now,
-        size,
-        people: [],
-        order: [],
-        cue: null,
-        nextGreeting: now + 16500,
-        turn: 0,
-        rest: 0,
-        outing: null,
-        nextTrip: now + 15500,
-        traveller: 0,
-      },
-      rows,
-      now,
-    ),
-  );
+  const [frame, setFrame] = useState<OfficeFrame>(() => seatedFrame(rows, now, size));
   // Snapshot timestamps drive all choreography. A hidden window needs no timers.
   // The local preview can switch modes between two speed samples.
   const activityChanged =
@@ -185,14 +185,6 @@ export function Office({
       next.people.forEach((m) => {
         if (frame.order.includes(m.id)) m.arrival = null;
       });
-    }
-    if (!frame.now || !now || now < frame.now || now - frame.now > 90000) {
-      next.people = updateRoster([], rows, now, size);
-      next.order = next.people.map((m) => m.id);
-      next.nextGreeting = now + 16500;
-      next.cue = null;
-      next.outing = null;
-      next.nextTrip = now + 15500;
     }
     if (page * size >= next.order.length) setPage(0);
     if (focus && !next.order.includes(focus)) select("");
@@ -327,11 +319,11 @@ export function Office({
   return (
     <>
       <div className="office-navigation" data-network={rooms.length > 0}>
-        {rooms.length > 0 && <button type="button" className="room-menu-button device-toggle"
+        {rooms.length > 0 && <button type="button" className="room-menu-button device-toggle" aria-haspopup="dialog"
           aria-expanded={menu === "devices"} onClick={() => {
             showDirectory(false);
             setMenu(menu === "devices" ? null : "devices");
-          }}>{zh ? "设备" : "Devices"} {rooms.length} ▾</button>}
+          }}>{zh ? "设备" : "Devices"} {rooms.length} {menu === "devices" ? "▴" : "▾"}</button>}
         <button
           className="switch-desks"
           title={zh ? "切换布局" : "Layout"}
@@ -367,7 +359,7 @@ export function Office({
           {attention.waiting > 0 && <span>{zh ? "等待 " : "Waiting "}{attention.waiting}</span>}
           {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
         </button>}
-      {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh }} close={() => setMenu(null)} />}
+      {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh, onSplit }} close={closeDevices} />}
       {menu === "decor" && <RoomMenu {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
         <div

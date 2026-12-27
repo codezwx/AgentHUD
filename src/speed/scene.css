@@ -216,7 +216,7 @@
   inset: 0;
   background:
     linear-gradient(transparent 42%, #23183277 79%, #1d172d9e),
-    url("./atelier.webp") center/100% 100% no-repeat;
+    url("./atelier.webp?inline") center/100% 100% no-repeat;
   filter: brightness(1.22) saturate(0.82);
 }
 .room.night:before {

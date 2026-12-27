@@ -8,6 +8,7 @@ import { Crew } from "./Crew";
 import { formatTpsCompact } from "./format";
 import { dressSolo, snapshotActive, roster, type Member } from "./roster";
 import { Office } from "./Office";
+import { SplitOffice } from "./SplitOffice";
 import { roomActive } from "./network";
 import { hasOfficeSheets } from "./officeFrames";
 import { City } from "./City";
@@ -40,16 +41,19 @@ export function Scene({
     t = makeT(locale);
   const rows = dressSolo(roster(s, vendors), favorite);
   const [device, switchDevice] = useState("");
+  const [split, setSplit] = useState(false);
   const rooms = mode === "office" ? (s?.network?.devices.filter((d) => d.included && d.models) ?? []) : [];
   const room = rooms.find((d) => d.id === device);
+  const divided = split && rooms.length > 1;
+  useEffect(() => { if (rooms.length < 2) setSplit(false); }, [rooms.length]);
   const roomRows = room ? dressSolo(roster(s, vendors, room), favorite) : rows;
   useEffect(() => {
     if (!room) switchDevice("");
   }, [room]);
-  const active = room ? roomActive(room) : snapshotActive(s);
+  const active = room ? roomActive(room) || roomRows.some(m => m.taskActive) : snapshotActive(s);
   const [sample, setSample] = useState<number | null>(null);
   const [demoWork, setDemoWork] = useState(false);
-  const mayPreview = mode === "office" && !room && !!s && !active && rows.length === 0;
+  const mayPreview = mode === "office" && !divided && !room && !!s && !active && rows.length === 0;
   const previewing = mayPreview && sample !== null;
   useEffect(() => {
     if (!mayPreview) setSample(null);
@@ -120,12 +124,14 @@ export function Scene({
           </div>
         )}
       </header>
-      {mode === "office" && (
+      {divided ? <SplitOffice rooms={rooms} snapshot={s} vendors={vendors} zh={zh} reduced={reduced}
+        select={id => { setSplit(false); switchDevice(id); }} /> : mode === "office" && (
         <Office
           key={previewing ? "sample-" + sample : "live-" + (room?.id ?? "")}
           rooms={previewing ? [] : rooms}
           roomId={room?.id ?? ""}
           switchDevice={switchDevice}
+          onSplit={() => { switchDevice(""); setSplit(true); }}
           packs={packs}
           reduced={reduced}
           rows={previewing ? sampleRows : roomRows}
