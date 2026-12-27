@@ -128,6 +128,7 @@ Cursor 用量仍需联网读取。用量报告和隐藏 Cursor 额度后的总�
 | Cursor | 套餐用量、模型明细与花费。有效的统一周额度与 Grok 共用，并替代旧版 Auto、API 或套餐总额度 |
 | OpenCode、MiniMax Code、DeepSeek Harness | 本地请求与 Token 统计，另可查询 OpenCode Go、MiniMax 套餐或 DeepSeek 开放平台余额 |
 | GitHub Copilot CLI（实验性） | 本机 Token 用量、模型、逐次请求与会话，可手动查询 Copilot 账号额度 |
+| Cindy / CindyGlobal | Codex 和 Claude Code 会话计入各自来源。选择「Cindy Pi」可单独查看 Pi 的本机请求、Token、缓存和估算费用 |
 | Gemini CLI | 本机会话用量（实验性），OAuth 登录后可按服务返回的数据查看 Pro、Flash 和 Flash Lite 额度 |
 | Kilo Code、Synthetic（实验性） | Kilo 个人余额及 Kilo Pass 当期用量，Synthetic 订阅与搜索额度。需手动添加 API Key |
 | Grok、Qoder、LongCat、MiMo、百炼、通义灵码、StepFun 等 | 通过本机登录态或手动凭证查询对应服务的额度、积分或余额 |
@@ -147,6 +148,9 @@ Cursor 用量仍需联网读取。用量报告和隐藏 Cursor 额度后的总�
 
 <details>
 <summary>用量来源、套餐凭证与账号</summary>
+
+- **Cindy 和 CindyGlobal** 使用默认配置时，AgentHUD 会查找系统配置目录下这两个应用的 `codex-home/sessions`、`codex-accounts/<用户>/<账号>/sessions` 和 `claude-home/projects`，也会检查主目录中的 `.codex-cindy-*` 和 `.claude-cindy-*` 会话目录。同一会话在不同目录都有副本时，优先采用官方目录的记录。额外目录只用于读取历史，订阅查询仍使用主配置。若用 `ZBAR_CODEX_HOME`、`CODEX_HOME`、`ZBAR_CLAUDE_HOME` 或 `CLAUDE_CONFIG_DIR` 指定非默认目录，对应来源只读取指定目录。
+- **Cindy Pi** 从上述应用的 `pi-agent-home/sessions` 读取 JSONL。只统计带有效时间、模型和用量的助手回复，按会话、消息标识和时间去重。输入总量包含缓存读取和写入。索引保留统计信息和项目路径，不保存消息正文或工具结果。Pi 用量仅在本机统计，费用按本机价格表估算。日志缺少可靠耗时时，速度会留空。参见[首次核对方法](doc/first-run.zh-CN.md)。
 
 - **ZCode** 只读访问 `~/.zcode/cli/db/db.sqlite`，环境变量 `ZBAR_DB` 可指定其他数据库。Coding Plan 优先读取 `credentials.json` 中的账号级凭证，再回退到 `config.json` 的 provider。Z.ai 也支持手动 API Key。
 - **Codex、Claude Code、Kimi Code** 分别从 `~/.codex/sessions`、`~/.claude/projects`、`~/.kimi-code/sessions` 等默认目录读取会话记录。Kimi 也支持 OAuth 登录或 API Key。Cursor 需要本机登录或受支持的 Cookie。

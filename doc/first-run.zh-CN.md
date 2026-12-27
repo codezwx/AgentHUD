@@ -31,6 +31,16 @@
 
 ![请求日志的时间、来源和模型筛选](img/dashboard-logs.png)
 
+**使用 Cindy 或 CindyGlobal 时**，先在对应工具里完成一次请求，再按下表选择来源。Codex 和 Claude Code 的多个账号可能汇总到同一来源，可以按时间和模型核对这次请求。
+
+| Cindy 中使用的工具 | 请求日志中选择 |
+| --- | --- |
+| Codex | Codex |
+| Claude Code | Claude Code |
+| Pi | Cindy Pi |
+
+如果 Pi 有用量却没有速度，先核对请求时间和 Token。缺少耗时的回复仍可计入用量。若 Codex 或 Claude Code 的会话没有出现，请检查是否为该工具指定了非默认配置目录。详见[配置与数据](../README.zh-CN.md#配置与数据)。
+
 | 看到的情况 | 下一步 |
 | --- | --- |
 | 找不到对应的页签 | 在主窗口「设置」的统计来源中开启该服务 |

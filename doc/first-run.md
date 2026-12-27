@@ -31,6 +31,16 @@ Right-click the tray icon and open the main window. In **Request logs**, select 
 
 ![Time, agent and model filters in Request logs](img/en/dashboard-logs.png)
 
+**Using Cindy or CindyGlobal?** Finish a request in your agent, then choose its source below. Multiple accounts can contribute to the same Codex or Claude Code totals. Match the time and model to find your request.
+
+| Tool in Cindy | Source in Request logs |
+| --- | --- |
+| Codex | Codex |
+| Claude Code | Claude Code |
+| Pi | Cindy Pi |
+
+If Pi shows usage with no speed, check the timestamp and tokens. Replies can count toward usage even when timing data is missing. If Codex or Claude Code sessions are missing, check whether that tool uses a custom home. See [Configuration and data](../README.md#configuration-and-data).
+
 | What you see | What to check |
 | --- | --- |
 | Agent tab missing | Enable the source under Settings |

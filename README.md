@@ -128,6 +128,7 @@ In **Island → Messages → +**, add Codex or Claude to enable local reminders.
 | Cursor | Plan usage, model breakdown and cost. An active unified weekly pool shared with Grok replaces legacy Auto, API or plan-total readings |
 | OpenCode, MiniMax Code, DeepSeek Harness | Local requests and tokens, plus OpenCode Go or MiniMax plan usage and DeepSeek platform balances |
 | GitHub Copilot CLI (experimental) | Local model and token totals, per-call logs, sessions and manual Copilot account quota checks |
+| Cindy / CindyGlobal | Codex and Claude Code sessions count toward their respective sources. Select **Cindy Pi** for local Pi requests, tokens, cache usage and estimated costs |
 | Gemini CLI | Local session usage (experimental) and separate Pro, Flash and Flash Lite quotas when available via OAuth |
 | Kilo Code and Synthetic (experimental) | Personal Kilo balance and current Kilo Pass usage, Synthetic subscription and search quotas. Requires a manual API key |
 | Grok, Qoder, LongCat, MiMo, Alibaba Cloud Bailian, Tongyi Lingma, StepFun and others | Provider-specific limits, credits or balances via local sign-in or manual credentials |
@@ -147,6 +148,9 @@ Open **Settings** in the main window for data sources, currency, exchange rates,
 
 <details>
 <summary>Usage sources, subscriptions and credentials</summary>
+
+- **Cindy and CindyGlobal**. With the default homes, AgentHUD checks each app’s `codex-home/sessions`, `codex-accounts/<owner>/<account>/sessions` and `claude-home/projects` under the system configuration directory. It also checks session folders under `.codex-cindy-*` and `.claude-cindy-*` in your home directory. If a session appears in multiple roots, the official copy takes priority. Additional folders supply history only. Subscription checks use the primary configuration. A custom home set via `ZBAR_CODEX_HOME`, `CODEX_HOME`, `ZBAR_CLAUDE_HOME` or `CLAUDE_CONFIG_DIR` isolates that source from the other folders.
+- **Cindy Pi**. AgentHUD reads JSONL files under each app’s `pi-agent-home/sessions`. It counts assistant replies with a valid timestamp, model and usage, and deduplicates by session, message ID and timestamp. Input totals include cache reads and writes. The index stores usage metadata and project paths and excludes message text and tool output. Pi usage stays local. Costs use your local price table. Speed stays blank when reliable timing is unavailable. See the [first request guide](doc/first-run.md).
 
 - **ZCode** usage comes from a read-only connection to `~/.zcode/cli/db/db.sqlite`. Set `ZBAR_DB` to override the path. For Coding Plan, AgentHUD checks account credentials in `credentials.json` before falling back to the provider in `config.json`. Z.ai also accepts a manual API key.
 - **Codex, Claude Code and Kimi Code** use local session records. Default locations include `~/.codex/sessions`, `~/.claude/projects` and `~/.kimi-code/sessions` respectively. Kimi also supports OAuth or an API key. Cursor requires a local sign-in or a supported cookie.
