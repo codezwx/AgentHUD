@@ -69,7 +69,7 @@ export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>
     const minutes = valid && status === "waiting" ? Math.floor((now-event[1])/60000) : 0;
     const priority = status === "waiting" ? 0 : status === "error" ? 1 : status === "active" ? 2 : 3;
     return { ...item, status, minutes, priority };
-  }).sort((a,b) => a.priority-b.priority || b.group.end-a.group.end);
+  }).sort((a,b) => a.priority-b.priority || b.minutes-a.minutes || b.group.end-a.group.end);
 }
 
 function MemberList({ group, open, page, setPage }: {
@@ -165,6 +165,17 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
           filtered ? (locale === "zh" ? "筛选结果" : "Filtered tasks") : text.projects} />
     </div>
     <Card title={t("dashboard.sessions.tabCenter")} sub={text.scope}>
+    <div className="db-center__attention" role="group" aria-label={locale === "zh" ? "优先处理" : "Needs attention"}>
+      {(["waiting", "error"] as const).map(kind => {
+        const count = byClue.filter(v => v.status === kind).length;
+        return <button type="button" key={kind} className="db-btn" data-status={kind}
+          disabled={!count && state !== kind} aria-pressed={state === kind}
+          onClick={() => { setState(state === kind ? "" : kind); setPage(0); }}>
+          {text[kind]} · {count}
+        </button>;
+      })}
+      <span>{locale === "zh" ? "等待最久的任务优先，其次为出错任务" : "Longest waits first, then errors"}</span>
+    </div>
     <p className="db-set-note">{text.signals}</p>
     <details className="db-set-note"><summary>{text.clues}</summary>{text.criteria}</details>
     <div className="db-ranking__filters db-center__filters" onChange={() => setPage(0)}>

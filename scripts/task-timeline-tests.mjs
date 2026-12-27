@@ -58,6 +58,8 @@ try {
     const tasks = centerGroups([{ ...root, task_key: "one", last_at: 10000 },
       { ...sameId, task_key: "two", last_at: 20000 }]);
     const states = centerSignals(tasks, { one: ["waiting", 11000], two: ["error", 21000] }, 132000);
+    const waits = centerSignals(tasks, { one:["waiting",11000], two:["waiting",92000] }, 132000);
+    assert.deepEqual(waits.map(x=>x.minutes), [2,0]);
     assert.deepEqual(states.map(s => s.status), ["waiting", "error"]);
     assert.equal(states[0].minutes, 2);
     assert.deepEqual(centerSignals(tasks, { one: ["done", 3000], two: ["error", 200000] }, 132000)

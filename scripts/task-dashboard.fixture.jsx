@@ -59,6 +59,12 @@ async function run() {
   check(!find("#root").innerText.includes("Desktop A") && find("#root").innerText.includes("Desktop B"), "remote attention filter");
   const metrics = () => [...document.querySelectorAll(".db-center__metrics .db-metric__value")].map(n => n.innerText.trim());
   check(metrics()[2] === "6", "all requests");
+  button("等待回答 · 1").click();
+  await pause();
+  check(metrics()[2] === "4" && find(".db-center__attention [aria-pressed=true]"), "priority filter");
+  button("等待回答 · 1").click();
+  await pause();
+  check(metrics()[2] === "6", "priority reset");
   const project = find('[aria-label="全部项目"]');
   await setInput(project, "/other");
   check(metrics()[2] === "2" && metrics()[3].includes("1.00") && find('[aria-label="全部效率线索"]').innerText.includes("上下文增长 · 0"), "project facets");
