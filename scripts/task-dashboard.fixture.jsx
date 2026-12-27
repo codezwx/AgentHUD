@@ -43,11 +43,14 @@ mockIPC((cmd, args) => {
 
 async function run() {
   localStorage.setItem("zbar-locale","zh");
-  createRoot(find("#root")).render(<I18nProvider>
+  const root = createRoot(find("#root"));
+  const view = { current: null };
+  const render = show => root.render(<I18nProvider>
     <SubscriptionBook now={Date.now()} />
     <RemoteTaskBoard />
-    <TaskCenter sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />
+    <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
   </I18nProvider>);
+  render(true);
   await pause();
   await pause();
   check(find("#root").innerText.includes("等待回答 · 2 分钟"), "task timestamps");
@@ -74,6 +77,12 @@ async function run() {
   find(".db-center__stats button").click();
   await pause();
   check(document.querySelectorAll(".db-center__member").length === 2, "agent tree");
+  find(".db-main").scrollTop = 55;
+  find(".db-main").dispatchEvent(new Event("scroll"));
+  render(false); await pause();
+  render(true); await pause();
+  check(find('[aria-label="全部效率线索"]').value === "growth" && find(".db-main").scrollTop === 55 &&
+    document.querySelectorAll(".db-center__member").length === 2, "restore task selection and scroll");
   find(".db-plans summary").click();
   button("添加订阅").click();
   await pause();

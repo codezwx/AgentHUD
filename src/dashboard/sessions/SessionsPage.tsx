@@ -2,7 +2,8 @@
 import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { Metric } from "./SessionMetric";
 import { estimatedCost, projectName, reminderWindow, targetName } from "./taskTimeline";
-import { lazy, memo, Suspense, useCallback, useDeferredValue, useMemo, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import type { CenterView } from "./TaskCenter";
 import type { TFn } from "../../i18n";
 import { useI18n } from "../../i18n";
 import { AlertBanner, EmptyState } from "../../layout";
@@ -649,6 +650,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   const now = feed?.generated_at ?? Date.now();
 
   const [livePage, setLivePage] = useState(0);
+  const centerView = useRef<CenterView | null>(null);
   const { sources, running, totalTokens, totalRequests, unpriced, totalCost } = useMemo(() => {
     const sources = new Set<string>();
     let running = 0, totalTokens = 0, totalRequests = 0, unpriced = 0, totalCost = 0;
@@ -838,7 +840,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         />
       ) : tab === "center" ? (
         <Suspense fallback={<Skeleton className="h-24 w-full" />}>
-          <TaskCenter sessions={sessions} currency={currency} now={now} windowHours={windowHours} open={session => {
+          <TaskCenter view={centerView} sessions={sessions} currency={currency} now={now} windowHours={windowHours} open={session => {
             if (session.task_key && (session.source === "codex" || session.source === "claude")) {
               setLanding({ source: session.source, task_key: session.task_key, time: session.last_at });
               setTab("tasks");

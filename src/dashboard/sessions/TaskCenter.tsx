@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Currency, LiveSession } from "../../types";
 import { formatTokensLocale } from "../../format";
@@ -49,10 +49,14 @@ export function matchesTask(group: TaskGroup, query: string) {
 }
 
 const size = 12;
-type Props = { sessions: LiveSession[]; currency: Currency; now: number; windowHours?: number; open: (s: LiveSession) => void };
+type Props = { view?: RefObject<CenterView | null>; sessions: LiveSession[]; currency: Currency; now: number; windowHours?: number; open: (s: LiveSession) => void };
 const states = ["waiting", "error", "interrupted", "done"] as const;
 type Signal = typeof states[number];
 type Signals = Record<string, [Signal, number]>;
+export type CenterView = {
+  page: number; project: string; source: string; state: string; clue: string; query: string;
+  expanded: string; memberPage: number; top: number; signals: Signals;
+};
 
 export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>(items: T[], signals: Signals, now: number) {
   return items.map(item => {
@@ -68,9 +72,10 @@ export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>
   }).sort((a,b) => a.priority-b.priority || b.group.end-a.group.end);
 }
 
-function MemberList({ group, open }: { group: TaskGroup; open: Props["open"] }) {
+function MemberList({ group, open, page, setPage }: {
+  group: TaskGroup; open: Props["open"]; page: number; setPage: (n: number) => void;
+}) {
   const { locale } = useI18n();
-  const [page,setPage] = useState(0);
   const pages = Math.ceil(group.members.length / size);
   const current = Math.min(page, pages - 1);
   return <div className="db-center__tree">
@@ -84,20 +89,35 @@ function MemberList({ group, open }: { group: TaskGroup; open: Props["open"] }) 
   </div>;
 }
 
-export function TaskCenter({ sessions, currency, open, now, windowHours }: Props) {
+export function TaskCenter({ sessions, currency, open, now, windowHours, view }: Props) {
   const { t, locale } = useI18n();
   const text = copy[locale];
-  const [page,setPage] = useState(0);
-  const [project,setProject] = useState("");
-  const [source,setSource] = useState("");
-  const [state,setState] = useState("");
-  const [clue,setClue] = useState("");
-  const [query,setQuery] = useState("");
-  const [expanded,setExpanded] = useState("");
+  const [restored] = useState(() => view?.current);
+  const anchor = useRef<HTMLDivElement>(null);
+  const [memberPage,setMemberPage] = useState(restored?.memberPage ?? 0);
+  const [page,setPage] = useState(restored?.page ?? 0);
+  const [project,setProject] = useState(restored?.project ?? "");
+  const [source,setSource] = useState(restored?.source ?? "");
+  const [state,setState] = useState(restored?.state ?? "");
+  const [clue,setClue] = useState(restored?.clue ?? "");
+  const [query,setQuery] = useState(restored?.query ?? "");
+  const [expanded,setExpanded] = useState(restored?.expanded ?? "");
   const items = useMemo(() => centerGroups(sessions).map(item => ({
     ...item, clues: taskClues(item.group, currency),
   })), [sessions, currency]);
-  const [signals,setSignals] = useState<Signals>({});
+  const [signals,setSignals] = useState<Signals>(restored?.signals ?? {});
+  useLayoutEffect(() => {
+    if (view) view.current = { page, project, source, state, clue, query, expanded,
+      memberPage, signals, top: view.current?.top ?? 0 };
+  }, [view, page, project, source, state, clue, query, expanded, memberPage, signals]);
+  useLayoutEffect(() => {
+    const main = anchor.current?.closest(".db-main");
+    if (!view || !main) return;
+    if (restored) main.scrollTop = restored.top;
+    const remember = () => { if (view.current) view.current.top = main.scrollTop; };
+    main.addEventListener("scroll", remember);
+    return () => main.removeEventListener("scroll", remember);
+  }, [view, restored]);
   useEffect(() => {
     let current = true;
     const targets = items.filter(({ group: g }) => g.root.task_key && !g.missing &&
@@ -132,7 +152,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours }: Props
   const pages = Math.max(1, Math.ceil(visible.length / size));
   const current = Math.min(page, pages - 1);
   return <>
-    <div className="db-metrics db-sessions__metrics db-center__metrics">
+    <div ref={anchor} className="db-metrics db-sessions__metrics db-center__metrics">
       <Metric label={t("dashboard.sessions.metricRunning")} value={String(totals.active)}
         sub={visible.length + " " + text.tasks} />
       <Metric label={t("dashboard.sessions.metricTokens")} value={formatTokensLocale(totals.tokens, locale)}
@@ -194,7 +214,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours }: Props
           <span>{formatTokensLocale(group.tokens,locale)} tokens</span>
           {root.speed_tps != null && <span>{text.average} {root.speed_tps.toFixed(1)} tok/s</span>}
           {group.members.length>1 && <button type="button" className="db-linkbtn" aria-expanded={show}
-            onClick={() => setExpanded(show ? "" : group.key)}>{show ? "▾" : "▸"} {group.members.length-1} {text.children}</button>}
+            onClick={() => { setMemberPage(0); setExpanded(show ? "" : group.key); }}>{show ? "▾" : "▸"} {group.members.length-1} {text.children}</button>}
         </div>
         {clues.length > 0 && <div className="db-center__stats db-center__clues">
           {clues.map(c => <button type="button" key={c.kind} className="db-linkbtn"
@@ -204,7 +224,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours }: Props
               c.kind === "agents" ? estimatedCost(c.value, currency) + " · " + ((c.share ?? 0) * 100).toFixed(1) + "%" : c.value}
           </button>)}
         </div>}
-        {show && <MemberList group={group} open={open} />}
+        {show && <MemberList group={group} page={memberPage} setPage={setMemberPage} open={open} />}
       </article>;
     })}
     <SessionPager page={current} pages={pages} onChange={setPage} />
