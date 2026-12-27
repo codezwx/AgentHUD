@@ -6,11 +6,14 @@ import { ruleKey, useBudgets, validRule, type Cycle, type Rule } from "./BudgetP
 import { formatTaskCost, stamp, targetName, taskCosts } from "./taskTimeline";
 import { SessionPager, PICK_SIZE } from "./SessionPager";
 import { sourceLabel } from "../logs/model";
+import { open } from "@tauri-apps/plugin-dialog";
+import { budgetPath } from "./budgetPath";
 
 export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; currency: Currency }) {
   const { t, locale } = useI18n();
   const state = useBudgets();
   const [path, setPath] = useState("");
+  const [pickerError, setPickerError] = useState(false);
   const [cycle, setCycle] = useState<Cycle>("day");
   const [unit, setUnit] = useState(currency);
   const [value, setValue] = useState("");
@@ -32,7 +35,10 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
   const { rules, usage, busy, failed, save, reload } = state;
   const draft = { path: path.trim(), cycle, currency: unit, limit: Number(value) };
   const key = ruleKey(draft);
-  const existing = rules.find(r => ruleKey(r) === key);
+  // Prefer exact legacy keys so users who saved two spellings can still
+  // edit or delete either one without silently overwriting the other.
+  const existing = rules.find(r => ruleKey(r) === key) ??
+    rules.find(r => r.cycle === cycle && budgetPath(r.path) === budgetPath(draft.path));
   const edit = (r: Rule) => {
     setPath(r.path); setCycle(r.cycle); setUnit(r.currency); setValue(String(r.limit));
     panel.current?.querySelector("input")?.focus();
@@ -43,14 +49,23 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
     <form className="db-ranking__filters" onSubmit={event => {
       event.preventDefault();
       if (!validRule(draft)) return;
-      const rule = existing?.limit === draft.limit && existing.currency === unit ? existing : draft;
+      const rule = existing?.limit === draft.limit && existing.currency === unit ? existing :
+        { ...draft, path: existing?.path ?? draft.path };
       if (save(existing ? rules.map(r => r === existing ? rule : r) : [...rules, rule])) {
-        setPage(0); setExpanded(key); setPath(""); setValue(""); setRemove("");
+        setPage(0); setExpanded(ruleKey(rule)); setPath(""); setValue(""); setRemove("");
       }
     }}>
       <input list="budget-paths" value={path} required onChange={e => setPath(e.target.value)}
         aria-label={t("dashboard.sessions.project.name")} placeholder={t("dashboard.sessions.budget.path")} />
       <datalist id="budget-paths">{paths.map(p => <option key={p} value={p} />)}</datalist>
+      <button type="button" className="db-linkbtn" onClick={async () => {
+        setPickerError(false);
+        try {
+          const picked = await open({ directory: true, multiple: false });
+          if (picked) setPath(picked);
+        } catch { setPickerError(true); }
+      }}>{t("dashboard.agentAssets.select.chooseDir")}</button>
+      {pickerError && <span role="alert">{t("dashboard.agentAssets.select.chooseDirFailed")}</span>}
       <select value={cycle} aria-label={t("dashboard.sessions.budget.cycle")} onChange={e => setCycle(e.target.value as Cycle)}>
         <option value="day">{t("dashboard.sessions.budget.day")}</option>
         <option value="month">{t("dashboard.sessions.budget.month")}</option>
@@ -86,7 +101,7 @@ export function BudgetPanel({ sessions, currency }: { sessions: LiveSession[]; c
           {remove !== id ? <button type="button" className="db-linkbtn" onClick={() => setRemove(id)}>{t("common.delete")}</button>
             : <>
               <button type="button" className="db-linkbtn" onClick={() => {
-                if (save(rules.filter(r => r !== rule))) { setRemove(""); if (key === id) { setPath(""); setValue(""); } }
+                if (save(rules.filter(r => r !== rule))) { setRemove(""); if (existing === rule) { setPath(""); setValue(""); } }
               }}>{t("dashboard.sessions.budget.confirm")}</button>
               <button type="button" className="db-linkbtn" onClick={() => setRemove("")}>{t("common.cancel")}</button>
             </>}

@@ -238,6 +238,20 @@ try {
     assert.ok(validRule(budget));
     for (const limit of [0, -1, NaN, Infinity]) assert.ok(!validRule({ ...budget, limit }));
     const [near] = budgetUsage([budget], [snapshot, null]);
+    const { budgetPath } = await server.ssrLoadModule("/src/dashboard/sessions/budgetPath.ts");
+    assert.equal(budgetPath("/Code/App/", "Linux"), "/Code/App");
+    assert.equal(budgetPath("/private/var/App", "MacIntel"), "/var/app");
+    assert.equal(budgetPath("/private/variant", "MacIntel"), "/private/variant");
+    assert.equal(budgetPath("/", "Linux"), "/");
+    assert.equal(budgetPath("\\\\Share\\Repo\\", "Win32"), "//share/repo");
+    const windowsLedger = { ...snapshot, sessions: [{ ...root, project: "d:/code/agenthud",
+      cost_usd: 9, unpriced_requests: 0 }] };
+    for (const path of ["D:\\code\\AgentHUD", "d:/code/agenthud/", " d:/Code/AgentHUD "]) {
+      const [usage] = budgetUsage([{ ...budget, path, limit: 10 }], [windowsLedger, null]);
+      assert.equal(usage.amount, 9);
+      assert.equal(usage.notify, true);
+    }
+    assert.equal(budgetUsage([{ ...budget, path: "d:/code" }], [windowsLedger, null])[0].amount, 0);
     assert.equal(near.level, 1);
     assert.equal(near.amount, 2);
     assert.equal(near.tasks.length, 1);
@@ -286,6 +300,7 @@ try {
     const bins = calendar.map(d => ({ ...d, usd: 1, cny: 7, requests: 1, project: root.project }));
     const month = { from: day(1), to: day(30), sessions: [root], days: calendar, daily: [bins] };
     const baseline = backtest(month, monthly);
+    assert.deepEqual(backtest(month, { ...monthly, path: root.project + "/" }), baseline);
     assert.equal(baseline.samples, 26);
     assert.equal(baseline.mae, 0);
     assert.equal(baseline.rows[2].estimate, null);

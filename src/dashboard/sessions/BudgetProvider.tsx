@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import type { Currency, LiveSession } from "../../types";
 import { monthlyForecast, type BudgetHistory } from "./budgetForecast";
+import { budgetPath } from "./budgetPath";
 import { formatTaskCost, groupTasks, type TaskGroup } from "./taskTimeline";
 
 const STORAGE = "agenthud.project-budgets.v1";
@@ -32,7 +33,7 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
   const indexes = ledger.map(period => {
     const byPath = new Map<string, TaskGroup[]>();
     if (period) for (const group of groupTasks(period.sessions)) {
-      const path = group.root.project;
+      const path = budgetPath(group.root.project ?? "");
       if (!path) continue;
       const tasks = byPath.get(path) ?? [];
       tasks.push(group);
@@ -45,7 +46,7 @@ export function budgetUsage(rules: Rule[], ledger: Ledger) {
     const index = rule.cycle === "day" ? 0 : 1;
     const period = ledger[index];
     if (!period) return [];
-    const tasks = (indexes[index].get(rule.path) ?? []).map(group => ({
+    const tasks = (indexes[index].get(budgetPath(rule.path)) ?? []).map(group => ({
       group, amount: group[rule.currency],
       missing: group.members.reduce((n, { session }) => n + session.unpriced_requests, 0),
     })).sort((a, b) => b.amount - a.amount);

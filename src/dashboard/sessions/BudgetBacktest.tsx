@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import type { LiveSession } from "../../types";
 import type { Rule } from "./BudgetProvider";
+import { budgetPath } from "./budgetPath";
 import { SpendAttribution } from "./SpendAttribution";
 import { monthlyForecast, type DailyCost } from "./budgetForecast";
 import { formatTaskCost, groupTasks } from "./taskTimeline";
@@ -30,7 +31,8 @@ function ledgerAt(month: Month, end: number, rule: Rule) {
   });
   const totals = new Map(month.days.filter(day => day.end <= end)
     .map(day => [day.start, { ...day, usd: 0, cny: 0, missing: 0, requests: 0 }]));
-  const groups = groupTasks([...rows.keys()]).filter(group => group.root.project === rule.path);
+  const key = budgetPath(rule.path);
+  const groups = groupTasks([...rows.keys()]).filter(group => budgetPath(group.root.project ?? "") === key);
   for (const group of groups) {
     for (const { session } of group.members) {
       for (const day of rows.get(session)!) {
