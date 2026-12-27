@@ -57,6 +57,31 @@ class Realtime(unittest.TestCase):
         with patch("live_speed.time.monotonic", return_value=105):
             self.assertEqual(self.send(1, 2).json["peers"], [])
 
+    def test_task_counts_require_both_devices_and_never_retain_content(self):
+        frame = dict(models=[], sessions=0, streams=0, samples=0, latencySum=0)
+        counts = dict(waiting=1, errors=2, done=3, interrupted=0)
+        payload = dict(frame, taskCounts=dict(counts, title="PRIVATE", path="PRIVATE"))
+        self.assertNotIn("taskCounts", live_speed.clean(frame))
+        self.assertNotIn("PRIVATE", str(live_speed.clean(payload)))
+        for invalid in (None, [], {}, dict(counts, waiting=True), dict(counts, done=-1),
+                        dict(counts, errors=30), dict(counts, waiting=1.5)):
+            with self.assertRaises(ValueError):
+                live_speed.clean(dict(frame, taskCounts=invalid))
+        a, b, c = [d["device_id"] for d in self.devices]
+        def publish(device, seq, data):
+            live_speed.rates.update(device, dict(deviceId=device, run="test", seq=seq, frame=data))
+        with patch("live_speed.time.monotonic", return_value=100):
+            publish(a, 1, payload)
+            self.assertNotIn("taskCounts", live_speed.rates.snapshot(b)["peers"][0]["frame"])
+            publish(b, 1, payload)
+            self.assertNotIn("taskCounts", str(live_speed.rates.snapshot(c)))
+            self.assertEqual(live_speed.rates.snapshot(b)["peers"][0]["frame"]["taskCounts"], counts)
+            publish(b, 2, frame)
+            self.assertNotIn("taskCounts", str(live_speed.rates.snapshot(a)))
+            self.assertNotIn("taskCounts", str(live_speed.rates.snapshot(b)))
+        with patch("live_speed.time.monotonic", return_value=116):
+            self.assertEqual(live_speed.rates.snapshot(c)["peers"], [])
+
     def test_rate_contributions_are_bounded_and_private(self):
         part = dict(id="a"*32, origin="b"*32, receipt="c"*32, tps=12.5, estimated=False,
                     cost=0.0001, session="private", prompt="private")

@@ -103,12 +103,22 @@ def clean(frame):
         if None in costs or not math.isclose(sum(costs), number(frame["cost"]),
                                               rel_tol=1e-9, abs_tol=1e-12):
             raise ValueError("rate cost differs from frame total")
-    return dict(models=models, sessions=sessions, streams=streams,
+    result = dict(models=models, sessions=sessions, streams=streams,
                 sessionKeys=activity_keys(frame, "sessionKeys", sessions),
                 streamKeys=stream_keys,
                 samples=count(frame.get("samples")), latencySum=number(frame.get("latencySum"), 1e12),
                 latencyMin=number(frame["latencyMin"]) if frame.get("latencyMin") is not None else None,
                 cost=number(frame["cost"]) if frame.get("cost") is not None else None)
+    if "taskCounts" in frame:
+        counts = frame["taskCounts"]
+        if not isinstance(counts, dict):
+            raise ValueError("invalid task summary")
+        # Rebuild the allowlist. Do not forward task IDs, content or arbitrary labels.
+        summary = {k: count(counts.get(k)) for k in ("waiting", "errors", "done", "interrupted")}
+        if sum(summary.values()) > 32:
+            raise ValueError("too many tasks")
+        result["taskCounts"] = summary
+    return result
 
 
 class LiveRates:
@@ -152,6 +162,9 @@ class LiveRates:
         with self.lock:
             now = time.monotonic()
             peers = []
+            own = self.entries.get(device)
+            show_tasks = (device in names and own and own[2] > now and own[3]
+                          and "taskCounts" in own[3])
             for key, (_, _, until, _) in list(self.watermarks.items()):
                 if until <= now or key not in names:
                     del self.watermarks[key]
@@ -159,6 +172,8 @@ class LiveRates:
                 if expires <= now or key not in names:
                     del self.entries[key]
                 elif key != device and frame is not None:
+                    if not show_tasks and "taskCounts" in frame:
+                        frame = {k: v for k, v in frame.items() if k != "taskCounts"}
                     peers.append(dict(id=key, name=names[key][:96], frame=frame,
                                       ttlMs=int((expires - now)*1000)))
             return dict(version=1, deviceId=device, websocket=False, peers=peers)

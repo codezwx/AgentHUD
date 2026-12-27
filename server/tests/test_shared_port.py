@@ -80,7 +80,9 @@ class SharedPort(unittest.TestCase):
         self.assertIsInstance(next(invalid), RejectConnection)
         sock, ws, events = self.websocket(a["device_token"])
         self.assertIsInstance(next(events), AcceptConnection)
-        frame = dict(models=[], sessions=1, sessionKeys=["a"*32], streams=0, samples=0, latencySum=0)
+        counts = dict(waiting=2, errors=0, done=1, interrupted=1)
+        frame = dict(models=[], sessions=1, sessionKeys=["a"*32], streams=0, samples=0, latencySum=0,
+                     taskCounts=dict(counts, title="discard"))
         update = dict(deviceId=a["device_id"], run="test", seq=1, frame=frame)
         sock.sendall(ws.send(TextMessage(data=json.dumps(update))))
         record = dict(source="codex", local_rowid=7, model_id="gpt", provider_id="openai",
@@ -114,3 +116,5 @@ class SharedPort(unittest.TestCase):
         self.assertEqual(peers[0]["frame"]["models"][0]["parts"], model["parts"])
         self.assertEqual(peers[0]["frame"]["streamKeys"], ["b"*32])
         self.assertEqual(result["peers"][0]["frame"]["sessionKeys"], ["a"*32])
+        self.assertEqual(result["peers"][0]["frame"]["taskCounts"], counts)
+        self.assertEqual(peers[0]["frame"]["taskCounts"], counts)
