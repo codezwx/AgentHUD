@@ -4,6 +4,7 @@ import { formatCost } from "../../format";
 import { useI18n } from "../../i18n";
 import type { Currency, RequestLogSource } from "../../types";
 import { LOG_SOURCES, sourceLabel } from "../logs/model";
+import { PlanComparison } from "./PlanComparison";
 import "./subscriptionBook.css";
 
 const labels = {
@@ -122,5 +123,7 @@ export function SubscriptionBook({ now }: { now: number }) {
         <button type="button" className="db-linkbtn" onClick={() => setEdit(null)}>{t.cancel}</button>
       </fieldset>
     </form> : <button type="button" className="db-btn" disabled={!plans || busy || plans.length >= 128} onClick={() => start()}>{t.add}</button>}
+    {!edit && plans && <PlanComparison plans={plans} now={now}
+      key={new Date(now).getMonth() + ":" + plans.map(p => p.id).join()} />}
   </details>;
 }

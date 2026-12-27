@@ -240,6 +240,68 @@ fn closed_month(now: i64, year: i32, month: u32) -> Result<(i64, i64), String> {
     Ok((start(first)?, start(first + Months::new(1))?))
 }
 
+#[derive(Default, Serialize)]
+pub(crate) struct MonthlyUsage {
+    requests: usize,
+    usd: f64,
+    cny: f64,
+    missing: usize,
+    active_days: usize,
+    #[serde(skip)]
+    dates: std::collections::HashSet<i64>,
+}
+
+impl MonthlyUsage {
+    fn record(&mut self, row: &RequestLogRow, prices: &mut SessionPrices<'_>, fx: f64) {
+        self.requests += 1;
+        if let Some((amount, _)) = prices.cost(row) {
+            self.usd += amount;
+            self.cny = self.usd * fx;
+        } else if agenthud_core::usage::total_tokens_of(
+            &row.source, prompt_tokens(row), row.output_tokens, row.total_tokens,
+        ) > 0 {
+            self.missing += 1;
+        }
+        if let Some(date) = day_bucket_start(row.started_at) {
+            self.dates.insert(date);
+            self.active_days = self.dates.len();
+        }
+    }
+}
+
+/// Manual comparison against the existing local index only. No account attribution.
+#[tauri::command]
+pub async fn subscription_month(source: String, year: i32, month: u32) -> Result<MonthlyUsage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !SOURCES.contains(&source.as_str()) {
+            return Err("Unknown source".to_owned());
+        }
+        let (from, to) = closed_month(now_ms(), year, month)?;
+        let mut usage = MonthlyUsage::default();
+        let Some(conn) = open_source(&source)? else { return Ok(usage) };
+        let pricing = crate::load_pricing()?;
+        let mut prices = SessionPrices::new(&pricing.usd);
+        let fx = crate::load_fx_rate();
+        if source == "codex" {
+            let groups = session_groups(&conn, &source, from, to, &mut HashMap::new())?;
+            let active = groups.keys().map(String::as_str).collect();
+            let mut index = codex_metadata(&conn, &active, false).map_err(|e| e.to_string())?;
+            for (id, mut rows) in groups {
+                if let Some(context) = index.contexts.remove(&id) {
+                    rows.sort_by_key(|r| r.started_at);
+                    exclude_codex_replays(&mut rows, context);
+                }
+                for row in &rows { usage.record(row, &mut prices, fx); }
+            }
+        } else {
+            visit_log_rows(&conn, &source, from, to, None, -1, |row| {
+                usage.record(&row, &mut prices, fx);
+            })?;
+        }
+        Ok(usage)
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn get_budget_backtest(year: i32, month: u32) -> Result<Period, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -413,6 +475,26 @@ mod tests {
             serde_json::to_value(result.retried).unwrap()[0]["ts"],
             start + 104
         );
+    }
+
+    #[test]
+    fn subscription_totals_use_local_dates_and_track_unpriced_rows() {
+        let start = day_bucket_start(now_ms()).unwrap();
+        let prices = BTreeMap::from([("claude-sonnet".into(), ModelPrice {
+            output: 10.0, ..Default::default()
+        })]);
+        let mut prices = SessionPrices::new(&prices);
+        let mut usage = MonthlyUsage::default();
+        let mut row = make_session_row("codex", start, 100, 50, 0, 10);
+        usage.record(&row, &mut prices, 7.0);
+        assert!(usage.usd > 0.0);
+        assert_eq!(usage.cny, usage.usd * 7.0);
+        row.model_id = "no-price".into();
+        usage.record(&row, &mut prices, 7.0);
+        row.started_at -= 1;
+        usage.record(&row, &mut prices, 7.0);
+        assert_eq!((usage.requests, usage.missing, usage.active_days), (3, 2, 2));
+        assert!(serde_json::to_value(usage).unwrap().get("dates").is_none());
     }
 
     #[test]
