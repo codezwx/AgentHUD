@@ -83,11 +83,15 @@ async function run() {
   find(".db-center__stats button").click();
   await pause();
   check(document.querySelectorAll(".db-center__member").length === 2, "agent tree");
+  const tree = find(".db-center__tree").innerText;
+  check(tree.includes("主任务") && tree.includes("子代理 L1") && tree.includes("50.0%") && tree.includes("$1.00"), "member token and cost shares");
+  button("紧凑视图").click();
+  await pause();
   find(".db-main").scrollTop = 55;
   find(".db-main").dispatchEvent(new Event("scroll"));
   render(false); await pause();
   render(true); await pause();
-  check(find('[aria-label="全部效率线索"]').value === "growth" && find(".db-main").scrollTop === 55 &&
+  check(button("详细视图") && find('[aria-label="全部效率线索"]').value === "growth" && find(".db-main").scrollTop === 55 &&
     document.querySelectorAll(".db-center__member").length === 2, "restore task selection and scroll");
   find(".db-plans summary").click();
   button("添加订阅").click();

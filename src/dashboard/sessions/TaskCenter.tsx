@@ -55,7 +55,7 @@ type Signal = typeof states[number];
 type Signals = Record<string, [Signal, number]>;
 export type CenterView = {
   page: number; project: string; source: string; state: string; clue: string; query: string;
-  expanded: string; memberPage: number; top: number; signals: Signals;
+  compact: boolean; expanded: string; memberPage: number; top: number; signals: Signals;
 };
 
 export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>(items: T[], signals: Signals, now: number) {
@@ -72,19 +72,29 @@ export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>
   }).sort((a,b) => a.priority-b.priority || b.minutes-a.minutes || b.group.end-a.group.end);
 }
 
-function MemberList({ group, open, page, setPage }: {
-  group: TaskGroup; open: Props["open"]; page: number; setPage: (n: number) => void;
+function MemberList({ group, currency, missing, open, page, setPage }: {
+  group: TaskGroup; currency: Currency; missing: number; open: Props["open"]; page: number; setPage: (n: number) => void;
 }) {
   const { locale } = useI18n();
+  const zh = locale === "zh";
   const pages = Math.ceil(group.members.length / size);
   const current = Math.min(page, pages - 1);
   return <div className="db-center__tree">
-    {group.members.slice(current*size, (current+1)*size).map(({ session, depth }) =>
-      <button type="button" key={session.session_id} className="db-center__member" onClick={() => open(session)}
-        style={{ paddingInlineStart: 10 + Math.min(depth, 6)*14 }}>
-        <span>{depth ? "↳ " : ""}{targetName(session)}</span>
-        <span>{session.model_id} · {formatTokensLocale(session.total_tokens, locale)} tokens</span>
-      </button>)}
+    {group.members.slice(current*size, (current+1)*size).map(({ session, depth }) => {
+      const amount = currency === "usd" ? session.cost_usd : session.cost_cny;
+      const tokenShare = group.tokens ? session.total_tokens / group.tokens * 100 : null;
+      const costShare = !missing && group[currency] ? amount / group[currency] * 100 : null;
+      const role = depth ? (zh ? "子代理 L" : "Agent L") + depth : group.missing ? copy[locale].missing : zh ? "主任务" : "Root";
+      return <button type="button" key={session.session_id} className="db-center__member" onClick={() => open(session)}
+        title={session.session_id} style={{ paddingInlineStart: 10 + Math.min(depth, 6)*14 }}>
+        <span>{depth ? "↳ " : ""}<b>{role} · {session.session_id.slice(-6)}</b> {targetName(session)}</span>
+        <span>{session.model_id} · {formatTokensLocale(session.total_tokens, locale)} tokens
+          {tokenShare != null && " (" + tokenShare.toFixed(1) + "%)"}
+          {" · "}{estimatedCost(amount, currency, session.unpriced_requests)}
+          {costShare != null && " (" + costShare.toFixed(1) + "%)"}</span>
+        {tokenShare != null && <span className="db-center__bar" aria-hidden="true"><i style={{ width: tokenShare + "%" }} /></span>}
+      </button>;
+    })}
     <SessionPager page={current} pages={pages} onChange={setPage} />
   </div>;
 }
@@ -95,6 +105,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
   const [restored] = useState(() => view?.current);
   const anchor = useRef<HTMLDivElement>(null);
   const [memberPage,setMemberPage] = useState(restored?.memberPage ?? 0);
+  const [compact, setCompact] = useState(restored?.compact ?? false);
   const [page,setPage] = useState(restored?.page ?? 0);
   const [project,setProject] = useState(restored?.project ?? "");
   const [source,setSource] = useState(restored?.source ?? "");
@@ -108,8 +119,8 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
   const [signals,setSignals] = useState<Signals>(restored?.signals ?? {});
   useLayoutEffect(() => {
     if (view) view.current = { page, project, source, state, clue, query, expanded,
-      memberPage, signals, top: view.current?.top ?? 0 };
-  }, [view, page, project, source, state, clue, query, expanded, memberPage, signals]);
+      compact, memberPage, signals, top: view.current?.top ?? 0 };
+  }, [view, page, project, source, state, clue, query, expanded, compact, memberPage, signals]);
   useLayoutEffect(() => {
     const main = anchor.current?.closest(".db-main");
     if (!view || !main) return;
@@ -177,7 +188,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
       <span>{locale === "zh" ? "等待最久的任务优先，其次为出错任务" : "Longest waits first, then errors"}</span>
     </div>
     <p className="db-set-note">{text.signals}</p>
-    <details className="db-set-note"><summary>{text.clues}</summary>{text.criteria}</details>
+    <details className="db-set-note"><summary>{locale === "zh" ? "效率线索说明" : "How signals work"}</summary>{text.criteria}</details>
     <div className="db-ranking__filters db-center__filters" onChange={() => setPage(0)}>
       <select aria-label={t("dashboard.sessions.sourceAll")} value={source} onChange={e => setSource(e.target.value)}>
         <option value="">{t("dashboard.sessions.sourceAll")}</option>
@@ -200,6 +211,9 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
       <input className="db-search" type="search" aria-label={t("dashboard.sessions.search")}
         placeholder={t("dashboard.sessions.search")} value={query} onChange={e => setQuery(e.target.value)} />
       <span>{visible.length} {text.tasks}</span>
+      <button type="button" className="db-linkbtn" aria-pressed={compact} onClick={() => setCompact(!compact)}>
+        {compact ? (locale === "zh" ? "详细视图" : "Show details") : (locale === "zh" ? "紧凑视图" : "Compact view")}
+      </button>
       {filtered && <button type="button" className="db-linkbtn" onClick={() => {
         setSource(""); setProject(""); setState(""); setClue(""); setQuery(""); setPage(0);
       }}>{locale === "zh" ? "清除筛选" : "Clear filters"}</button>}
@@ -208,7 +222,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
     {visible.slice(current*size, (current+1)*size).map(({ group, status, minutes, missing, clues }) => {
       const root = group.root;
       const show = expanded === group.key;
-      return <article className="db-center__row" key={group.key}>
+      return <article data-compact={compact && !show} className="db-center__row" key={group.key}>
         <div className="db-center__head">
           <span data-status={status}>{status === "active" ? t("dashboard.sessions.metricRunning") :
             status === "idle" ? t("dashboard.sessions.stateIdle") : text[status]}
@@ -235,7 +249,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
               c.kind === "agents" ? estimatedCost(c.value, currency) + " · " + ((c.share ?? 0) * 100).toFixed(1) + "%" : c.value}
           </button>)}
         </div>}
-        {show && <MemberList group={group} page={memberPage} setPage={setMemberPage} open={open} />}
+        {show && <MemberList currency={currency} missing={missing} group={group} page={memberPage} setPage={setMemberPage} open={open} />}
       </article>;
     })}
     <SessionPager page={current} pages={pages} onChange={setPage} />

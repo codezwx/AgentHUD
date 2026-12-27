@@ -15,6 +15,13 @@
 .db-center__member { width: 100%; padding: 6px; text-align: start; justify-content: space-between; cursor: pointer; }
 .db-center__member:hover { background: var(--db-hover); }
 .db-center__member span:first-child { color: var(--db-text); }
+.db-center__member b { color:var(--db-accent); font-size:11px; }
+.db-center__bar { flex-basis:100%; height:3px; background:var(--db-row-border); border-radius:3px; }
+.db-center__bar i { display:block; height:100%; background:var(--db-accent); border-radius:inherit; }
+.db-center__row[data-compact=true] { padding-block:7px; }
+.db-center__row[data-compact=true] .db-center__name { margin:2px 0; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.db-center__row[data-compact=true] .db-center__clues,
+.db-center__row[data-compact=true] .db-center__stats > span:first-child { display:none; }
 .db-center__clues { margin-top: 6px; }
 .db-center__attention { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12px; color:var(--db-text-dim); }
 .db-center__attention .db-btn:not(:disabled) { border-color: #c18011; }
