@@ -1,5 +1,18 @@
 import type { SpeedDevice } from "./types";
 
+export function roomActive(room: SpeedDevice) {
+  return room.included && (room.tps > 0 || !!room.models?.some(m => m.tps > 0 || m.streams > 0));
+}
+
+export function roomAttention(devices: SpeedDevice[], id: string) {
+  const rows = remoteTasks(devices).filter(d => (!id || d.id === id) && (d.counts.waiting || d.counts.errors));
+  return {
+    waiting:rows.reduce((n,d) => n+d.counts.waiting,0),
+    errors:rows.reduce((n,d) => n+d.counts.errors,0),
+    target:rows.length === 1 ? rows[0].id : "",
+  };
+}
+
 export function remoteTasks(devices: SpeedDevice[]) {
   return devices.flatMap(d => {
     const c = d.taskCounts;

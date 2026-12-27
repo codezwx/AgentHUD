@@ -7,7 +7,13 @@ const peer = { id:"b", name:"Laptop", included:true, local:false, taskCounts:{ w
 const devices = [peer, { ...peer, id:"local", local:true }, { ...peer, id:"legacy", taskCounts:undefined },
   { ...peer, id:"off", included:false }, { ...peer, id:"invalid", taskCounts:{ ...peer.taskCounts, waiting:32 } },
   { ...peer, id:"c", name:"Desktop", taskCounts:{ ...peer.taskCounts, waiting:3 } }];
-await withDesktopModule("/src/speed/network.ts", ({ remoteTasks, taskText }) => {
+await withDesktopModule("/src/speed/network.ts", ({ remoteTasks, taskText, roomActive, roomAttention }) => {
+  assert.equal(roomActive({...peer,tps:0,models:[]}),false);
+  assert.equal(roomActive({...peer,tps:0,models:[{streams:1}]}),true);
+  assert.equal(roomActive({...peer,tps:12,included:false}),false);
+  assert.deepEqual(roomAttention(devices,""),{waiting:4,errors:4,target:""});
+  assert.deepEqual(roomAttention(devices,"b"),{waiting:1,errors:2,target:"b"});
+  assert.deepEqual(roomAttention(devices,"local"),{waiting:0,errors:0,target:""});
   const rows = remoteTasks(devices);
   assert.deepEqual(rows.map(r => r.id), ["c","b"]);
   assert.equal(taskText(rows[1].counts,true),"等待 1 · 出错 2 · 结束 3 · 中断 0");

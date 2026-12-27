@@ -8,6 +8,7 @@ import { Crew } from "./Crew";
 import { formatTpsCompact } from "./format";
 import { dressSolo, snapshotActive, roster, type Member } from "./roster";
 import { Office } from "./Office";
+import { roomActive } from "./network";
 import { hasOfficeSheets } from "./officeFrames";
 import { City } from "./City";
 import { Race } from "./Race";
@@ -45,10 +46,10 @@ export function Scene({
   useEffect(() => {
     if (!room) switchDevice("");
   }, [room]);
-  const active = snapshotActive(s);
+  const active = room ? roomActive(room) : snapshotActive(s);
   const [sample, setSample] = useState<number | null>(null);
   const [demoWork, setDemoWork] = useState(false);
-  const mayPreview = mode === "office" && !!s && !active && rows.length === 0;
+  const mayPreview = mode === "office" && !room && !!s && !active && rows.length === 0;
   const previewing = mayPreview && sample !== null;
   useEffect(() => {
     if (!mayPreview) setSample(null);

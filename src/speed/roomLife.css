@@ -13,6 +13,13 @@
   color: #212632;
   background: #ffddab;
 }
+.live-office .office-attention {
+  position:absolute; top:54px; left:49%; transform:translateX(-50%); z-index:603;
+  display:flex; gap:11px; padding:4px 12px; background:#131e30f7; border-radius:18px;
+  font-size:13px; color:#ffdb87; border:1px solid #ffdc9f77; white-space:nowrap;
+}
+.live-office .office-attention [data-error] { color:#ff9b99; }
+.live-office .office-attention:hover { background:#2d405d; }
 .live-office .room-panel {
   max-height: calc(100% - 80px);
   overflow-y: auto;

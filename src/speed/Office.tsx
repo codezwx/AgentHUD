@@ -1,6 +1,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { appearance, isWorking, slots, actionLabel, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
+import { roomAttention } from "./network";
 import {
   deskCount,
   linger,
@@ -114,6 +115,7 @@ export function Office({
   const now = ts ?? 0;
   const rows = members.map((m) => ({ ...m, color: characterPaint(appearance(m)?.packId, m.color) }));
   const [decor, changeDecor] = useDecor(roomId);
+  const attention = roomAttention(rooms, roomId);
   const [menu, setMenu] = useState<"decor" | "devices" | null>(null);
   const [layout, setLayout] = useState<OfficeLayout>(() => {
     try {
@@ -358,6 +360,13 @@ export function Office({
           {zh ? "布置" : "Room"}
         </button>
       </div>
+      {!directory && !menu && !!(attention.waiting || attention.errors) &&
+        <button type="button" className="office-attention"
+          title={zh ? "远端任务 · 近 5 分钟 · 查看设备" : "Remote tasks · last 5 min · View devices"}
+          onClick={() => attention.target && attention.target !== roomId ? switchDevice(attention.target) : setMenu("devices")}>
+          {attention.waiting > 0 && <span>{zh ? "等待 " : "Waiting "}{attention.waiting}</span>}
+          {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
+        </button>}
       {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh }} close={() => setMenu(null)} />}
       {menu === "decor" && <RoomMenu {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
