@@ -1,0 +1,126 @@
+import { useState } from "react";
+import { AnalysisSelect } from "../AnalysisSelect";
+import { useI18n } from "../../i18n";
+import type { Currency } from "../../types";
+import { parseCents, receiptFields, validDay, type Detected } from "./planDetection";
+import type { Plan } from "./SubscriptionBook";
+
+type Draft = {
+  amount:string; currency:Currency; renewal:string; annual:boolean; checked:boolean;
+  price:"list" | "receipt" | "manual"; date:"detected" | "receipt" | "manual"; pasteError?:boolean;
+};
+
+function initial(row:Detected, zh:boolean):Draft {
+  return {
+    amount: row.monthly.length === 1 ? row.monthly[0].toFixed(2) : "",
+    currency:row.monthly.length || !zh ? "usd" : "cny", annual:false, renewal:row.renewal, checked:false,
+    price:row.monthly.length === 1 ? "list" : "manual", date:"detected",
+  };
+}
+
+function asPlan(row:Detected, draft:Draft):Plan | null {
+  const cents = parseCents(draft.amount);
+  if (cents == null || !validDay(draft.renewal)) return null;
+  return { id:"", label:row.label, source:row.source, currency:draft.currency, cents, annual:draft.annual,
+    renewal:draft.renewal, remind:false };
+}
+
+export function DetectedPlans({ rows, busy, limit, onSave }: {
+  rows:Detected[]; busy:boolean; limit:number; onSave:(plans:Plan[])=>Promise<boolean>;
+}) {
+  const zh = useI18n().locale === "zh";
+  const [changes, setChanges] = useState<Record<string,Draft>>({});
+  const items = rows.map(row=>{
+    const draft = changes[row.key] ?? initial(row,zh);
+    return { row, draft, plan:asPlan(row,draft) };
+  });
+  const selected = items.flatMap(({draft,plan})=>draft.checked && plan ? [plan] : []);
+  const complete = items.filter(i=>i.plan);
+  const all = complete.length > 0 && complete.length === selected.length;
+  if (!rows.length) return null;
+  return <section className="db-detected">
+    <div className="db-detected__head">
+      <strong>{zh ? "自动识别" : "Detected plans"} · {rows.length}</strong>
+      <button type="button" className="db-linkbtn" disabled={busy || !complete.length}
+        onClick={()=>setChanges(Object.fromEntries(items.map(({row,draft,plan})=>
+          [row.key,{...draft, checked:!!plan && !all}])))}>{all ? (zh ? "取消全选" : "Clear selection")
+          : (zh ? "全选完整项" : "Select complete")}</button>
+    </div>
+    <p className="db-set-note">{zh
+      ? "参考价可能与实付不同。核对金额、周期和续费日后勾选。可在金额栏粘贴账单文字，本机提取实付和日期。"
+      : "Check prices, billing cycles and dates before selecting. Paste receipt text into the amount field to extract payment and renewal locally."}</p>
+    {items.map(({row,draft:d,plan})=>{
+      const patch = (fields:Partial<Draft>) => setChanges(old=>({...old,
+        [row.key]:{...d, checked:false, pasteError:false, ...fields}}));
+      const amounts = d.annual ? (row.yearly ? [row.yearly] : []) : row.monthly;
+      const cycle = d.annual ? "year" : "month";
+      const dateLabel = !d.renewal ? (zh ? "待补日期" : "Date needed")
+        : d.date === "manual" ? (zh ? "续费日" : "Renewal")
+        : d.date === "receipt" ? (zh ? "账单日期" : "From receipt")
+        : row.dateKind === "cycle" ? (zh ? "账期结束 · 待确认" : "Cycle end · verify")
+        : row.dateKind === "expiry" ? (zh ? "套餐到期 · 待确认" : "Expires · verify")
+        : (zh ? "下次扣款" : "Next charge");
+      return <div className="db-detected__row" key={row.key} data-checked={d.checked}>
+        <label className="db-detected__label">
+          <input type="checkbox" checked={d.checked} disabled={!plan || busy}
+            onChange={e=>patch({checked:e.target.checked})} />
+          <span><b>{row.label}</b><small>{row.origin === "login" ? (zh ? "本机登录" : "Local login")
+            : (zh ? "本机额度记录" : "Quota history")}</small></span>
+        </label>
+        <div className="db-detected__amount">
+          <small data-warn={!d.amount || d.price === "list" || d.pasteError}>
+            {d.pasteError ? (zh ? "未识别实付或日期" : "No receipt fields found")
+              : !d.amount && d.currency==="usd" && amounts.length ? (zh ? "选择参考价" : "Choose list price")
+              : !d.amount ? (zh ? "待补金额" : "Amount needed")
+              : d.price === "list" ? (zh ? "参考价 · 待核对" : "List price · verify")
+              : d.price === "receipt" ? (zh ? "账单实付" : "Receipt payment") : (zh ? "每期实付" : "Amount paid")}
+          </small>
+          <div>
+            <AnalysisSelect name={row.label+(zh ? " 币种" : " currency")} disabled={busy} value={d.currency}
+              options={[{value:"cny",label:"CNY"},{value:"usd",label:"USD"}]}
+              onChange={v=>{if (v!==d.currency) patch({currency:v as Currency,price:"manual",amount:""});}} />
+            <input className="db-search" aria-label={row.label+(zh ? " 金额" : " amount")} inputMode="decimal" disabled={busy}
+              value={d.amount} placeholder="0.00" aria-invalid={!!d.amount && parseCents(d.amount)==null}
+              onChange={e=>patch({amount:e.target.value,price:"manual"})}
+              onPaste={e=>{
+                const text = e.clipboardData.getData("text/plain");
+                if (parseCents(text) != null) return;
+                e.preventDefault();
+                const fields = receiptFields(text);
+                if (!fields.amount && !fields.renewal) return patch({pasteError:true});
+                const changed = fields.annual !== undefined && fields.annual !== d.annual;
+                patch({...fields, date:fields.renewal ? "receipt" : d.date,
+                  amount:fields.amount ?? (changed && d.price === "list" ? "" : d.amount), price:fields.amount ? "receipt" : d.price});
+              }} />
+          </div>
+          {!d.amount && d.currency==="usd" && amounts.length>0 && <div>{amounts.map(n=>
+            <button key={n} disabled={busy} type="button" className="db-linkbtn"
+              onClick={()=>patch({amount:n.toFixed(2),price:"list"})}>${n}</button>)}</div>}
+        </div>
+        <div><small>{zh ? "付费周期" : "Cycle"}</small>
+          <AnalysisSelect name={row.label+(zh ? " 周期" : " cycle")} disabled={busy} value={cycle}
+            options={[{value:"month",label:zh ? "月付" : "Monthly"},{value:"year",label:zh ? "年付" : "Yearly"}]}
+            onChange={v=>{
+              if (v===cycle) return;
+              const quote = v==="year" ? row.yearly : row.monthly.length===1 ? row.monthly[0] : undefined;
+              if (d.price !== "list" && d.amount) patch({annual:v==="year"});
+              else patch({annual:v==="year",amount:quote && d.currency==="usd" ? quote.toFixed(2) : "",price:quote ? "list" : "manual"});
+            }} />
+        </div>
+        <label><small data-warn={!d.renewal}>{dateLabel}</small>
+          <input type="date" min="2000-01-01" max="2200-12-31" className="db-search" disabled={busy}
+            aria-label={row.label+(zh ? " 日期" : " date")} value={d.renewal}
+            onChange={e=>patch({renewal:e.target.value,date:"manual"})} />
+        </label>
+      </div>;
+    })}
+    <div className="db-detected__foot">
+      <span>{selected.length > limit ? (zh ? "已超出订阅数量上限" : "Plan limit exceeded")
+        : zh ? "仅勾选项写入本地，默认不开提醒" : "Only selected items are saved. Reminders start off."}</span>
+      <button type="button" className="db-btn" disabled={!selected.length || selected.length > limit || busy}
+        onClick={async()=>{
+          if (await onSave(selected)) setChanges(old=>Object.fromEntries(Object.entries(old).filter(([,d])=>!d.checked)));
+        }}>{zh ? "确认添加" : "Add selected"} ({selected.length})</button>
+    </div>
+  </section>;
+}

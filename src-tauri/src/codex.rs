@@ -2777,6 +2777,10 @@ pub(crate) fn current_quota_account() -> Option<String> {
 /// 读取 auth.json 的 access_token / account_id。
 /// 新版结构在 tokens 嵌套对象里，旧版扁平在顶层，两种都兼容。
 fn load_codex_auth() -> Result<CodexAuth, String> {
+    parse_auth(&read_auth_json()?)
+}
+
+fn read_auth_json() -> Result<serde_json::Value, String> {
     let path = codex_home().join("auth.json");
     if !path.exists() {
         return Err("未找到 Codex 登录凭证（auth.json），请先 codex login".into());
@@ -2785,12 +2789,25 @@ fn load_codex_auth() -> Result<CodexAuth, String> {
         .map_err(|e| format!("读取 auth.json 失败: {e}"))?;
     let v: serde_json::Value =
         serde_json::from_str(&data).map_err(|e| format!("解析 auth.json 失败: {e}"))?;
-    parse_auth(&v)
+    Ok(v)
+}
+
+fn auth_fields(v: &serde_json::Value) -> &serde_json::Value {
+    // Never attach an account ID from a different credential layout.
+    v.get("tokens").filter(|t| t.get("access_token").is_some()).unwrap_or(v)
+}
+
+pub(crate) fn local_subscription_hint(now: i64) -> Option<crate::subscription_hints::SubscriptionHint> {
+    let v = read_auth_json().ok()?;
+    let auth = parse_auth(&v).ok()?;
+    let account = auth.account_id.as_deref()?;
+    let id = auth_fields(&v).get("id_token").and_then(|t| t.as_str());
+    let parse = |token: &str| crate::subscription_hints::codex_claims(token, account, now);
+    id.and_then(parse).or_else(|| parse(&auth.access_token))
 }
 
 fn parse_auth(v: &serde_json::Value) -> Result<CodexAuth, String> {
-    // Never attach an account ID from a different credential layout.
-    let tokens = v.get("tokens").filter(|t| t.get("access_token").is_some()).unwrap_or(v);
+    let tokens = auth_fields(v);
     let field = |name: &str| tokens.get(name)?.as_str().map(str::trim).filter(|s| !s.is_empty());
     Ok(CodexAuth {
         access_token: field("access_token").ok_or("auth.json 中无 access_token")?.into(),

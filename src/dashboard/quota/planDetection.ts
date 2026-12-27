@@ -1,0 +1,122 @@
+import type { Currency } from "../../types";
+import { LOG_SOURCES } from "../logs/model";
+import { sourceLabelOf, type CockpitSeries } from "./model";
+import type { Plan } from "./SubscriptionBook";
+
+export type Reading = Pick<CockpitSeries, "source" | "plan"> &
+  Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName">>;
+export type LocalHint = { source:"codex" | "claude"; plan:string; until:number | null };
+export type Detected = Pick<Plan, "label" | "source"> & {
+  key:string; account?:string; origin:"login" | "quota"; renewal:string;
+  dateKind:"billing" | "cycle" | "expiry" | null;
+  monthly:number[]; yearly?:number;
+};
+
+// USD list prices only. A quoted amount must be confirmed before writing to the book.
+// https://help.openai.com/en/articles/6950777 and https://help.openai.com/en/articles/9793128
+// https://claude.com/pricing and https://prod.cursor.com/help/account-and-billing/pricing
+function listPrice(source:Reading["source"], raw:string): Pick<Detected,"monthly"|"yearly"> {
+  const name = raw.toLowerCase().replace(/^(?:codex|chatgpt|claude|cursor)\s+/,"").replace(/[\s_-]+/g,"");
+  if (source === "codex") {
+    if (name === "plus") return { monthly:[20] };
+    if (name === "pro") return { monthly:[100,200,500] };
+    const tier = /^pro(100|200|500)$/.exec(name);
+    if (tier) return { monthly:[Number(tier[1])] };
+  }
+  if (source === "claude") {
+    if (name === "pro") return { monthly:[20], yearly:200 };
+    if (/^max(5x?)?$/.test(name)) return { monthly:[100] };
+    if (/^(ultra|max20x?)$/.test(name)) return { monthly:[200] };
+  }
+  if (source === "cursor") {
+    if (name === "pro") return { monthly:[20] };
+    if (name === "pro+" || name === "proplus") return { monthly:[60] };
+    if (name === "ultra") return { monthly:[200] };
+  }
+  return { monthly:[] };
+}
+
+function localDate(ms:number) {
+  const d = new Date(ms);
+  return [d.getFullYear(), String(d.getMonth()+1).padStart(2,"0"), String(d.getDate()).padStart(2,"0")].join("-");
+}
+
+function readDate(r:Reading, hint:LocalHint | undefined, now:number): Pick<Detected,"renewal"|"dateKind"> {
+  const missing = { renewal:"", dateKind:null };
+  if (hint?.until && hint.until > now && hint.until < 7289654400000)
+    return {renewal:localDate(hint.until), dateKind:"expiry"};
+  // Only these windows are backed by the provider's billing fields. Weekly,
+  // rolling, token expiry and service balance resets must never supply a date.
+  const keys = r.source === "cursor" ? ["cursor_total","cursor_auto","cursor_api"]
+    : r.source === "kilo" ? ["kilo_pass"] : [];
+  if (!keys.length) return missing;
+  const last = (r.windows ?? []).map(w => ({key:w.key, sample:w.samples[w.samples.length-1]}));
+  const latest = Math.max(0,...last.map(v=>v.sample?.ts ?? 0));
+  const dates = new Set(last.flatMap(({key,sample}) =>
+    keys.includes(key) && sample?.ts === latest && sample.resetAt && sample.resetAt > now &&
+    sample.resetAt < 7289654400000 ? [localDate(sample.resetAt)] : []));
+  if (dates.size !== 1) return missing;
+  return {renewal:[...dates][0], dateKind:r.source === "kilo" ? "billing" : "cycle"};
+}
+
+export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[], now:number) {
+  const rows = [...readings];
+  for (const h of hints) if (!rows.some(r=>r.source === h.source)) rows.push(h);
+  const known = new Set(plans.map(p=>p.label.trim().toLowerCase()));
+  const result:Detected[] = [];
+  for (const r of rows) {
+    const h = hints.find(h=>h.source === r.source);
+    const name = (h?.plan ?? r.plan)?.trim().replace(/\s+/g," ");
+    if (!name || /^(unknown|n\/a|none|未知|—|-|free|free tier|免费版?|hobby)$/i.test(name)) continue;
+    const brand = sourceLabelOf(r.source);
+    const plan = name.replace(/^(plus|pro|max|ultra)\b/i, tier=>tier[0].toUpperCase()+tier.slice(1).toLowerCase());
+    const raw = plan.toLowerCase().startsWith(brand.toLowerCase()) ? plan : brand + " " + plan;
+    const account = r.accountName && rows.some(other=>other !== r && other.source === r.source)
+      ? (r.displayName ?? r.accountName).slice(-17) : undefined;
+    const suffix = account ? " · " + account : "";
+    const label = Array.from(raw).slice(0,48-suffix.length).join("") + suffix;
+    if (known.has(label.toLowerCase())) continue;
+    known.add(label.toLowerCase());
+    const source = LOG_SOURCES.find(id=>id === r.source || (r.source === "minimax" && id === "minimaxcode") ||
+      (r.source === "opencodego" && id === "opencode")) ?? "";
+    const date = readDate(r,h,now);
+    result.push({
+      key: JSON.stringify([r.id ?? r.source,label,date.renewal]), label, source, account,
+      origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),
+    });
+  }
+  return result;
+}
+
+export function validDay(day:string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || day < "2000-01-01" || day > "2200-12-31") return false;
+  const d = new Date(day + "T00:00:00Z");
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10) === day;
+}
+
+export function parseCents(text: string) {
+  if (!/^\d{1,9}(\.\d{1,2})?$/.test(text.trim())) return null;
+  const [whole, fraction = ""] = text.trim().split(".");
+  return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+}
+
+// Only consume explicit receipt lines pasted by the user. Never store raw text.
+export function receiptFields(text:string) {
+  const fields:{amount?:string; currency?:Currency; renewal?:string; annual?:boolean} = {};
+  if (text.length > 16000) return fields;
+  const amounts = [...text.matchAll(/(?:实付(?:金额)?|实际支付|已支付|amount paid|total paid)\s*[:：]?\s*(USD|CNY|RMB|\$|¥|￥)\s*(\d{1,9}(?:\.\d{1,2})?)(?![.,\d])/gi)];
+  if (amounts.length === 1) {
+    fields.amount = amounts[0][2];
+    fields.currency = /^(\$|usd)$/i.test(amounts[0][1]) ? "usd" : "cny";
+  }
+  const dates = [...text.matchAll(/(?:下次续费|续费日期|到期时间|到期日|下次扣款|next billing date|next renewal|renews on|expires on)\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})(?!\d)/gi)];
+  if (dates.length === 1) {
+    const [,y,m,d] = dates[0];
+    const day = [y,m.padStart(2,"0"),d.padStart(2,"0")].join("-");
+    if (validDay(day)) fields.renewal = day;
+  }
+  const annual = /年付|按年支付|billed (annually|yearly)/i.test(text);
+  const monthly = /月付|按月支付|billed monthly/i.test(text);
+  if (annual !== monthly) fields.annual = annual;
+  return fields;
+}

@@ -50,4 +50,27 @@ await withDesktopModule("/src/dashboard/quota/QuotaPace.tsx", ({ quotaPace }) =>
   assert.equal(quotaPace(slow, now).reachesReset, false);
   assert.equal(quotaPace(slow, now).runOut, null);
 });
+await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans, receiptFields, validDay }) => {
+  const now = new Date(2027,1,1).getTime();
+  const next = new Date(2027,2,5,12).getTime();
+  const read = (source, plan, key, resetAt=next) => ({source, plan, windows:[{key,samples:[{ts:now,resetAt}]}]});
+  const series = [read("codex","plus","weekly"),read("claude","Max 20x","hour5"),
+    read("cursor","Pro","cursor_api"),read("kilo","Starter","kilo_pass"),
+    read("synthetic","Core","subscription"),read("codex","free","weekly")];
+  const rows = detectPlans(series,[],[],now);
+  assert.deepEqual(rows.map(r=>r.renewal),["","","2027-03-05","2027-03-05",""]);
+  assert.deepEqual(rows.map(r=>r.dateKind),[null,null,"cycle","billing",null]);
+  assert.deepEqual(rows.map(r=>r.monthly),[[20],[200],[20],[],[]]);
+  assert.equal(detectPlans([read("cursor","Pro","weekly")],[],[],now)[0].renewal,"");
+  assert.equal(detectPlans([read("cursor","Pro","cursor_auto",now-10)],[],[],now)[0].renewal,"");
+  assert.equal(detectPlans([read("codex","plus","weekly")],[{label:"Codex PLUS"}],[],now).length,0);
+  const hint = [{source:"codex",plan:"Pro",until:next}];
+  assert.equal(detectPlans([],[],hint,now)[0].renewal,"2027-03-05");
+  assert.deepEqual(detectPlans([series[0]],[],hint,now)[0].monthly,[100,200,500]);
+  assert.equal(validDay("2027-02-29"),false);
+  assert.deepEqual(receiptFields("Amount paid USD 17.99\nRenews on 2028-02-29\nBilled annually"),
+    {amount:"17.99",currency:"usd",renewal:"2028-02-29",annual:true});
+  assert.deepEqual(receiptFields("Invoice date 2028-01-02 余额 ￥15.00\n额度重置 2028-05-05"),{});
+  assert.deepEqual(receiptFields("实付 ￥3.50 实付 ￥1.00 到期时间 2027-02-30"),{});
+});
 console.log("Local subscriptions, month comparisons, prices, quota pace and calendar tests passed.");

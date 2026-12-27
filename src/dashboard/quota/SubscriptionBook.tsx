@@ -6,7 +6,9 @@ import { useI18n } from "../../i18n";
 import type { Currency, RequestLogSource } from "../../types";
 import { LOG_SOURCES, sourceLabel } from "../logs/model";
 import { PlanComparison } from "./PlanComparison";
-import { sourceLabelOf, type CockpitSeries } from "./model";
+import { DetectedPlans } from "./DetectedPlans";
+import { detectPlans, parseCents, type LocalHint, type Reading } from "./planDetection";
+export { parseCents } from "./planDetection";
 import "./subscriptionBook.css";
 
 const labels = {
@@ -69,31 +71,10 @@ export function planTotals(plans: Plan[]) {
   }));
 }
 
-export function parseCents(text: string) {
-  if (!/^\d{1,9}(\.\d{1,2})?$/.test(text.trim())) return null;
-  const [whole, fraction = ""] = text.trim().split(".");
-  return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
-}
-
-type Reading = Pick<CockpitSeries, "source" | "plan">;
-export function suggestedPlans(series: Reading[], plans: Plan[]) {
-  const known = new Set(plans.map(p => p.label.trim().toLowerCase()));
-  const options: Pick<Plan, "source" | "label">[] = [];
-  for (const reading of series) {
-    const name = reading.plan?.trim().replace(/\s+/g," ");
-    if (!name || /^(unknown|n\/a|none|未知|—|-)$/i.test(name)) continue;
-    const brand = sourceLabelOf(reading.source);
-    const label = (name.toLowerCase().startsWith(brand.toLowerCase()) ? name : brand + " " + name).slice(0,48);
-    if (known.has(label.toLowerCase())) continue;
-    known.add(label.toLowerCase());
-    const source = LOG_SOURCES.find(id => id === reading.source || (reading.source === "minimax" && id === "minimaxcode") ||
-      (reading.source === "opencodego" && id === "opencode")) ?? "";
-    options.push({ label, source });
-  }
-  return options;
-}
-
-export function SubscriptionBook({ now, series = [] }: { now: number; series?: Reading[] }) {
+const EMPTY_SERIES: Reading[] = [];
+export function SubscriptionBook({ now, series = EMPTY_SERIES, codex = false, claude = false }: {
+  now:number; series?:Reading[]; codex?:boolean; claude?:boolean;
+}) {
   const { locale } = useI18n();
   const t = labels[locale];
   const [plans, setPlans] = useState<Plan[]>();
@@ -104,6 +85,16 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
+  const [expanded,setExpanded] = useState(false);
+  const [hints,setHints] = useState<LocalHint[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (!expanded || (!codex && !claude)) { setHints([]); return; }
+    invoke<LocalHint[]>("subscription_hints",{codex,claude}).then(rows=>{
+      if (live && Array.isArray(rows)) setHints(rows);
+    }).catch(()=>{ if (live) setHints([]); }); // Keep the scoped quota history available offline.
+    return () => { live = false; };
+  },[expanded,codex,claude,reload,series]);
   useEffect(() => {
     let live = true;
     invoke<Plan[]>("local_subscriptions").then(p => {
@@ -111,9 +102,9 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
     }, () => { if (live) setError(true); });
     return () => { live = false; };
   }, [reload]);
-  const start = (p?: Plan, suggestion?: Pick<Plan,"source"|"label">) => {
+  const start = (p?: Plan) => {
     setEdit(p ?? { id: "", label: "", currency: locale === "zh" ? "cny" : "usd", annual: false,
-      cents: 0, source: "", renewal: "", remind: false, ...suggestion });
+      cents: 0, source: "", renewal: "", remind: false });
     setPending(undefined);
     setAmount(p ? (p.cents / 100).toFixed(2) : "");
     setRemove("");
@@ -130,13 +121,25 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
     } catch { setError(true); }
     finally { setBusy(false); }
   };
+  const importPlans = async (batch:Plan[]) => {
+    if (busy) return false;
+    setBusy(true);
+    try {
+      const saved = await invoke<Plan[]>("import_subscriptions",{plans:batch,english:locale === "en"});
+      if (!Array.isArray(saved)) throw Error("Invalid response");
+      setPlans(saved); setError(false); setPending(undefined); setRemove("");
+      return true;
+    } catch { setError(true); return false; }
+    finally { setBusy(false); }
+  };
   const cents = parseCents(amount);
   const sorted = [...plans ?? []].sort((a, b) => Number(activePlan(b))-Number(activePlan(a)) || a.renewal.localeCompare(b.renewal));
   const active = sorted.filter(activePlan);
   const summary = renewalSummary(active, now);
-  const suggestions = plans && plans.length < 128 ? suggestedPlans(series, plans) : [];
+  const suggestions = plans && plans.length < 128 ? detectPlans(series, plans,
+    hints.filter(h=>h.source === "codex" ? codex : claude), now) : [];
   const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before };
-  return <details className="db-plans db-analysis-fold">
+  return <details className="db-plans db-analysis-fold" onToggle={e=>{ if (e.target===e.currentTarget) setExpanded(e.currentTarget.open); }}>
     <summary>{t.title} · {sorted.length}
       {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
       {suggestions.length > 0 && <span> · {locale === "zh" ? "可添加套餐" : "Detected plans"} {suggestions.length}</span>}
@@ -148,10 +151,8 @@ export function SubscriptionBook({ now, series = [] }: { now: number; series?: R
       {summary.upcoming.map(([currency, cents]) => <b key={currency}> · {formatCost(cents / 100, currency)}</b>)}
     </p>}
     <p className="db-set-note">{t.help}</p>
-    {!edit && suggestions.length > 0 && <div className="db-plans__suggest">
-      <span>{locale === "zh" ? "从本机额度记录添加" : "From local quota history"}</span>
-      {suggestions.map(p => <button key={p.label} type="button" disabled={busy} className="db-btn"
-        onClick={() => start(undefined,p)}>+ {p.label}</button>)}
+    {plans && <div hidden={!!edit}>
+      <DetectedPlans rows={suggestions} busy={busy} limit={128-plans.length} onSave={importPlans} />
     </div>}
     {error && <p role="alert">{t.error} {!plans && <button type="button" className="db-btn" onClick={() => setReload(r => r+1)}>{t.retry}</button>}</p>}
     {planTotals(active).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}

@@ -1,4 +1,4 @@
-//! Manually recorded local plans. Renewal dates never advance on their own.
+//! User-confirmed local plans. Renewal dates never advance on their own.
 use chrono::{Datelike, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
@@ -117,6 +117,28 @@ impl Book {
         Ok(())
     }
 
+    // Check the entire selection against the latest book before a single atomic write.
+    fn with_imports(&self, plans: Vec<Plan>) -> Result<Self, String> {
+        if plans.is_empty() || plans.len() > 128 {
+            return Err("invalid import".into());
+        }
+        let mut next = self.clone();
+        for mut plan in plans {
+            let label = plan.label.trim().to_lowercase();
+            if !plan.id.is_empty()
+                || next
+                    .plans
+                    .iter()
+                    .any(|p| p.label.trim().to_lowercase() == label)
+            {
+                return Err("duplicate plan".into());
+            }
+            plan.remind = false;
+            next.upsert(plan)?;
+        }
+        Ok(next)
+    }
+
     fn apply(&mut self, id: &str, action: Action, expected: NaiveDate) -> Result<(), String> {
         let p = self
             .plans
@@ -207,6 +229,17 @@ pub fn local_subscriptions() -> Result<Vec<Plan>, String> {
 }
 
 #[tauri::command]
+pub fn import_subscriptions(plans: Vec<Plan>, english: bool) -> Result<Vec<Plan>, String> {
+    access(|book| {
+        let mut next = book.with_imports(plans)?;
+        next.english = english;
+        next.save()?;
+        *book = next;
+        Ok(book.plans.clone())
+    })
+}
+
+#[tauri::command]
 pub fn edit_subscription(
     plan: Option<Plan>,
     remove: Option<String>,
@@ -292,6 +325,24 @@ mod tests {
             anchor: None,
         }
     }
+    #[test]
+    fn import_is_atomic_and_never_replaces_or_enables_reminders() {
+        let book = Book::default();
+        let mut other = plan();
+        other.label = "example".into();
+        assert!(book.with_imports(vec![plan(), other.clone()]).is_err());
+        other.label = "Second".into();
+        other.currency = "bad".into();
+        assert!(book.with_imports(vec![plan(), other.clone()]).is_err());
+        assert!(book.plans.is_empty());
+        other.currency = "cny".into();
+        let saved = book.with_imports(vec![plan(), other]).unwrap();
+        assert_eq!(saved.plans.len(), 2);
+        assert!(saved.plans.iter().all(|p| !p.remind && !p.id.is_empty()));
+        assert!(saved.with_imports(vec![plan()]).is_err());
+        assert!(saved.with_imports(vec![saved.plans[1].clone()]).is_err());
+    }
+
     #[test]
     fn lifecycle_legacy_dates_history_and_reminders() {
         let mut legacy = serde_json::to_value(plan()).unwrap();

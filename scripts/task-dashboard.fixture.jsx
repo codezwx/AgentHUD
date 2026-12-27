@@ -44,6 +44,10 @@ mockIPC((cmd, args) => {
       { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
       { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
     ] };
+    case "subscription_hints": return args.codex ? [{source:"codex",plan:"Plus",until:new Date(2029,3,12,12).getTime()}] : [];
+    case "import_subscriptions":
+      saved = [...saved,...args.plans.map((p,i)=>({...p,id:"bulk"+i}))];
+      return saved;
     case "local_subscriptions": return saved;
     case "subscription_action":
       saved = saved.map(p=>p.id !== args.id ? p : {...p,
@@ -64,7 +68,7 @@ async function run() {
   const root = createRoot(find("#root"));
   const view = { current: null };
   const render = show => root.render(<I18nProvider>
-    <SubscriptionBook now={Date.now()} series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
+    <SubscriptionBook now={new Date(2028,0,1).getTime()} codex series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
     <RemoteTaskBoard direct />
     <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
   </I18nProvider>);
@@ -120,15 +124,32 @@ async function run() {
   check(button("详细视图") && menu("全部效率线索").innerText.includes("上下文增长") && find(".db-main").scrollTop === 55 &&
     document.querySelectorAll(".db-center__member").length === 2, "restore task selection and scroll");
   find(".db-plans summary").click();
-  button("+ Codex Plus").click(); await pause();
-  check(find(".db-plans form input").value==="Codex Plus" &&
-    menu("本机用量来源").innerText.includes("Codex") &&
-    !find(".db-plans form input[inputmode=decimal]").value && !find(".db-plans input[type=date]").value &&
-    !saved.length, "detected draft only");
-  button("取消").click(); await pause();
-  button("+ Cursor Pro").click(); await pause();
-  check(menu("本机用量来源").innerText.includes("不关联"), "unsupported usage stays unlinked");
-  button("取消").click(); await pause();
+  await pause(); await pause();
+  const field = label=>find('.db-detected [aria-label="'+label+'"]');
+  check(document.querySelectorAll(".db-detected__row").length===2, "deduplicate candidates");
+  check(field("Codex Plus 金额").value==="20.00" && field("Codex Plus 日期").value==="2029-04-12" &&
+    find(".db-detected").innerText.includes("参考价") && !saved.length, "detected draft only");
+  check(!field("Cursor Pro 日期").value, "unknown cycle is never guessed");
+  await choose("Cursor Pro 周期","年付");
+  check(!field("Cursor Pro 金额").value,"monthly price cleared for annual plans");
+  const receipt = new DataTransfer();
+  receipt.setData("text/plain","实付金额：￥199.00\n下次续费：2028年11月30日\n年付");
+  field("Cursor Pro 金额").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:receipt}));
+  await pause();
+  check(field("Cursor Pro 金额").value==="199.00" && field("Cursor Pro 日期").value==="2028-11-30" &&
+    menu("Cursor Pro 币种").innerText.includes("CNY"),"local receipt extraction");
+  button("全选完整项").click(); await pause();
+  check(button("确认添加 (2)") && !saved.length,"confirmation required");
+  await setInput(field("Cursor Pro 金额"),"199.50");
+  check(button("确认添加 (1)"),"edits need reconfirmation");
+  button("全选完整项").click(); await pause();
+  button("确认添加 (2)").click(); await pause();
+  check(saved.length===2 && saved[0].source==="codex" && saved[1].source==="" &&
+    saved[1].cents===19950 && saved[1].annual && !saved[1].remind && !find(".db-detected"),"selective import");
+  for (let i=0; i<2; i++) {
+    button("删除").click(); await pause();
+    button("确认删除").click(); await pause();
+  }
   button("添加订阅").click();
   await pause();
   const inputs = find(".db-plans form").querySelectorAll("input");
@@ -155,7 +176,7 @@ async function run() {
   }
   button("编辑").click();
   await pause();
-  find(".db-plans input[type=checkbox]").click();
+  find(".db-plans form input[type=checkbox]").click();
   await pause();
   find(".db-plans button[type=submit]").click();
   await pause();
