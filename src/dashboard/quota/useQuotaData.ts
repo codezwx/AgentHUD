@@ -19,6 +19,7 @@
  * 历史、展示和手动刷新共用设置里开启的来源。凭证型查询前再次检查本机凭证或登录数据。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentQuotaSnapshot, CodexQuotaAnalysis, ProviderQuotaEntry } from "../../types";
 import {
@@ -107,6 +108,27 @@ export function providerRefreshFailed(
         (pctReading || grokAmount || minimaxSynthetic);
     });
   });
+}
+
+// An empty or failed probe must not suppress queries. Only a confirmed absence
+// skips a refresh, even when the cockpit still contains historical samples.
+export async function missingRefreshLogins(
+  scope: QuotaScope,
+  probe = (sources: QuotaCockpitSource[]) =>
+    invoke<Partial<Record<QuotaCockpitSource, string>>>("subscription_login_status", { sources }),
+) {
+  const requested = scope.sources.filter(s => s === "zai" || s === "claude" || s === "kimi");
+  const missing = new Set<QuotaCockpitSource>();
+  if (!requested.length) return missing;
+  try {
+    const status = await probe(requested);
+    for (const source of requested) {
+      if (status?.[source] === "missing") missing.add(source);
+    }
+  } catch {
+    // Keep normal refresh and error reporting if local detection is unavailable.
+  }
+  return missing;
 }
 
 // An unsuccessful sample still permits a retry, but never overrides visibility.
@@ -354,11 +376,13 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
     const hadReading = (source: QuotaCockpitSource) => historySourcesRef.current.has(source);
     const queryProvider = async (source: QuotaCockpitSource, expected: boolean) =>
       !providerRefreshFailed(await fetchProviderQuota(source), expected, source);
-    if (scope.zai) {
+    const missing = await missingRefreshLogins(scope);
+    if (reqId !== loadReqId.current) return;
+    if (scope.zai && !missing.has("zai")) {
       tasks.push({ name: sourceLabelOf("zai"), run: async () => { await fetchQuota(); return true; } });
     }
     for (const source of ["codex", "claude", "kimi"] as const) {
-      if (!scope.cli.includes(source)) continue;
+      if (!scope.cli.includes(source) || missing.has(source)) continue;
       tasks.push({
         name: sourceLabelOf(source),
         run: async () => {
@@ -380,7 +404,7 @@ export function useQuotaData(scope: QuotaScope): QuotaCockpitState {
         run: () => queryProvider("gemini", hadReading("gemini")),
       });
     }
-    // CLI 与 Z.ai 不依赖凭证探测，直接并行启动。凭证型来源仍须先核对权限。
+    // 已确认未登录的平台不进入任务列表。其余来源仍逐个平台报告失败。
     const runTask = async ({ name, run }: typeof tasks[number]) => {
       try {
         if (!await run()) failures.push(name);

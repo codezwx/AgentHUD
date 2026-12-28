@@ -155,6 +155,10 @@ await withDesktopModule("/src/dashboard/quota/SubscriptionDiagnostics.tsx", ({di
   assert.ok(client.ok && client.reason.includes("无需续费") && client.at!=="—" && !client.quote);
   assert.equal(rows[2].tier,"—");
   assert.equal(rows[3].status,"未检测到登录");
+  assert.ok([rows[2],rows[3]].every(row=>row.reason.includes("跳过同步") && !row.ok));
+  const errorRows=diagnosticRows({...props,failures:["Claude"]},{claude:"unverified"},true);
+  assert.ok(errorRows[3].reason.includes("刷新失败") && !errorRows[3].reason.includes("跳过"));
+  assert.ok(diagnosticRows(props,{claude:"missing"},false)[3].reason.includes("skipped"));
   assert.equal(rows[4].tier,"Go");
   assert.equal(rows[4].quote,"参考价 $10/月起");
   assert.ok(rows[4].reason.includes("续费日未提供"));

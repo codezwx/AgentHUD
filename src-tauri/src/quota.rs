@@ -148,6 +148,47 @@ fn is_account_provider_plan_key(name: &str) -> bool {
         && name.ends_with(PLAN_KEY_SUFFIX)
 }
 
+// A signed-out ZCode may retain project locations. Presence checks must never
+// exchange a project token, and an unreadable file must not look like logout.
+pub(crate) fn plan_login_status() -> &'static str {
+    if crate::accounts::current_fingerprint().is_some() {
+        return "local";
+    }
+    let Ok(dir) = zcode_v2_dir() else { return "unverified" };
+    let read = |file: &str| -> Option<serde_json::Value> {
+        match std::fs::read(dir.join(file)) {
+            Ok(raw) => serde_json::from_slice::<serde_json::Value>(&raw).ok().filter(|v| v.is_object()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(serde_json::json!({})),
+            Err(_) => None,
+        }
+    };
+    match (read("credentials.json"), read("config.json")) {
+        (Some(creds), Some(config)) => plan_status_without_identity(&creds, &config),
+        _ => "unverified",
+    }
+}
+
+fn plan_status_without_identity(creds: &serde_json::Value, config: &serde_json::Value) -> &'static str {
+    let Some(fields) = creds.as_object() else { return "unverified" };
+    if fields.contains_key("zcodejwttoken") {
+        return "unverified";
+    }
+    if fields.keys().any(|k| is_account_provider_plan_key(k)) {
+        return "configured";
+    }
+    if fields.keys().any(|k| k.starts_with("project-key-location:v1:")) {
+        // The live lookup also refuses legacy config fallback for project accounts.
+        return if fields.keys().any(|k| matches!(k.as_str(),
+            "oauth:bigmodel:access_token" | "oauth:zai:access_token" | "oauth:linked_bigmodel" | "oauth:linked_zai"
+        )) { "unverified" } else { "missing" };
+    }
+    match config.get("provider") {
+        Some(serde_json::Value::Object(p)) if pick_coding_plan_api_key(p).is_some() => "configured",
+        Some(v) if !v.is_object() => "unverified",
+        _ => "missing",
+    }
+}
+
 /// 从账号级套餐凭证键名中取账号标识（最后一个 `:account:` 之后、`:api-key`
 /// 之前的段：`...:account:29701779269890662:api-key` → `29701779269890662`）。
 /// 该标识与账号指纹（zcode_crypto 从 JWT 取出的 user_id）同源，用于优先
@@ -645,6 +686,18 @@ pub fn fetch_quota() -> Result<QuotaResult, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn signed_out_projects_do_not_revive_an_old_plan() {
+        use super::plan_status_without_identity as probe;
+        use serde_json::json;
+        let legacy = json!({"provider":{"builtin:zai-coding-plan":{"options":{"apiKey":"test"}}}});
+        assert_eq!(probe(&json!({}), &legacy), "configured");
+        assert_eq!(probe(&json!({"project-key-location:v1:demo":"test"}), &legacy), "missing");
+        assert_eq!(probe(&json!({"zcodejwttoken":"invalid"}), &legacy), "unverified");
+        assert_eq!(probe(&json!({"account-provider:coding-plan:demo:api-key":"test"}), &json!({})), "configured");
+        assert_eq!(probe(&json!({}), &json!({})), "missing");
+    }
+
     #[test]
     fn exact_account_key_never_uses_foreign_single_candidate() {
         let creds = serde_json::json!({

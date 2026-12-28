@@ -624,7 +624,7 @@ try {
   const [
     { agentQuotasFrom, overviewLedger, codexQuotaFromRate, overviewQuotaSources, loadOverview, overviewQueryStart },
     { providerQuotaFrom, zaiQuotaFrom, nextProviderQuotaResetAt }, { changedLoginSources }, { buildAgentRows, scopeView, summarize },
-    { reusableLocalTotals, loadLocalTokenTotals }, { matchingCodexAnalysis, providerRefreshFailed, providerRefreshTargets, localizeCockpitSeries }, { codexSampleInfo },
+    { reusableLocalTotals, loadLocalTokenTotals }, { matchingCodexAnalysis, missingRefreshLogins, providerRefreshFailed, providerRefreshTargets, localizeCockpitSeries }, { codexSampleInfo },
   ] = await Promise.all([
     "/src/dashboard/overview/useOverviewData.ts", "/src/dashboard/overview/useAccountQuota.ts",
     "/src/dashboard/useLoginChange.ts", "/src/dashboard/overview/derive.ts", "/src/dashboard/compare/useCompareData.ts",
@@ -5200,6 +5200,18 @@ try {
     assert.deepEqual(only.sources, [id]);
     assert.equal(Number(only.zai) + only.cli.length + only.providers.length, 1);
   }
+  const localScope = visible("zai", "claude", "kimi", "cursor", "codex", "opencodego");
+  const missing = await missingRefreshLogins(localScope, async sources => {
+    assert.deepEqual(sources, ["zai", "claude", "kimi"]);
+    return {zai:"missing", claude:"local", kimi:"configured", cursor:"missing", codex:"missing"};
+  });
+  assert.deepEqual([...missing], ["zai"]);
+  assert.deepEqual([...await missingRefreshLogins(localScope, async () =>
+    ({zai:"unverified", claude:"expired", kimi:"missing"}))], ["kimi"]);
+  assert.equal((await missingRefreshLogins(localScope, async () => { throw Error("probe failed"); })).size, 0);
+  let hiddenProbe = false;
+  await missingRefreshLogins(visible("cursor"), async () => { hiddenProbe = true; return {}; });
+  assert.equal(hiddenProbe, false);
   const probed = [];
   const refresh = await providerRefreshTargets(
     visible("grok", "minimax", "opencodego", "stepfun", "longcat", "mimo", "copilot", "gemini"),

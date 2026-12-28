@@ -36,7 +36,9 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       const live=!!h?.marker;
       const desktop=live && !!h?.cached_status;
       const cached=!live && !!h?.cached_status;
-      const fresh=!!r && freshReading(r,now);
+      const skipped=probe==="missing" && !h && !failures?.includes(title) &&
+        (source==="zai" || source==="claude" || source==="kimi");
+      const fresh=!skipped && !!r && freshReading(r,now);
       const balance=source==="deepseek" && !!r?.platformBalance;
       const monthly=r?.windows?.find(w=>w.key==="monthly")?.samples;
       const sample=monthly?.[monthly.length-1];
@@ -60,7 +62,8 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
         : probe==="local" || probe==="configured" || h ? tr("待验证","Unverified")
         : rows.length ? tr("仅历史记录","History only") : tr("暂无数据","No data");
       let reason="";
-      if (source==="cursor" && live && /^(free|hobby)$/i.test(tier)) reason=tr("免费套餐，无需续费","Free plan, no renewal");
+      if (skipped) reason=tr("未登录时跳过同步","Sync skipped while signed out");
+      else if (source==="cursor" && live && /^(free|hobby)$/i.test(tier)) reason=tr("免费套餐，无需续费","Free plan, no renewal");
       else if (desktop) reason=tr("客户端仅提供套餐，未提供账期","Desktop tier only. No billing date.");
       else if (probe==="unsupported") reason=tr("当前登录格式无法在线验证","Login format unsupported");
       else if (probe==="expired") reason=tr("请在客户端重新登录","Sign in again in the app");

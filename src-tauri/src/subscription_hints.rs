@@ -174,7 +174,38 @@ pub(crate) fn current(sources: &[String]) -> Vec<SubscriptionHint> {
     sources::collect(sources, None)
 }
 
-// Probe only visible sources requested by the expanded diagnostic panel.
+fn claude_status() -> &'static str {
+    match crate::claude::config_root().join(".credentials.json").try_exists() {
+        Ok(true) => "local",
+        // On macOS the live lookup can also use the system Keychain.
+        Ok(false) if !cfg!(target_os = "macos") => "missing",
+        _ => "unverified",
+    }
+}
+
+fn kimi_status() -> &'static str {
+    if crate::kimi::has_local_translation_login() {
+        return "local";
+    }
+    // An expired or unreadable CLI login is a real error. It must not be
+    // silently skipped or replaced with a different saved account.
+    match std::fs::read_dir(crate::kimi::kimi_code_root().join("credentials")) {
+        Ok(mut entries) => {
+            if entries.any(|e| e.map_or(true, |f| f.path().extension().is_some_and(|s| s == "json"))) {
+                return "unverified";
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return "unverified",
+    }
+    match crate::provider_credentials::has_credentials("kimi") {
+        Ok(true) => "configured",
+        Ok(false) => "missing",
+        Err(_) => "unverified",
+    }
+}
+
+// Probe only visible sources requested by diagnostics or a manual refresh.
 // Local presence is not proof that a provider accepted a session.
 #[tauri::command(async)]
 pub fn subscription_login_status(
@@ -192,12 +223,8 @@ pub fn subscription_login_status(
         }
         let present = |ok| if ok { "local" } else { "missing" };
         let status = match source.as_str() {
-            "zai" => present(crate::accounts::current_fingerprint().is_some()),
-            "claude" => present(
-                crate::claude::config_root()
-                    .join(".credentials.json")
-                    .is_file(),
-            ),
+            "zai" => crate::quota::plan_login_status(),
+            "claude" => claude_status(),
             "codex" => present(crate::codex::codex_home().join("auth.json").is_file()),
             "cursor" => match crate::cursor::load_cursor_config()
                 .and_then(|cfg| crate::cursor::resolve_cookie(&cfg))
@@ -208,8 +235,8 @@ pub fn subscription_login_status(
                 Err(e) if e.contains("未找到") => "missing",
                 Err(_) => "unverified",
             },
+            "kimi" => kimi_status(),
             _ if periods.get(&source).is_some_and(|p| !p.is_empty()) => "configured",
-            "kimi" => present(crate::kimi::has_local_translation_login()),
             "minimax" => present(crate::minimax::has_local_translation_login()),
             _ => "unknown",
         };
