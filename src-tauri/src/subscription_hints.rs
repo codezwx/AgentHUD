@@ -1,4 +1,5 @@
 //! Read-only suggestions for the subscription book. Only display metadata crosses IPC.
+pub(crate) mod drafts;
 mod sources;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
@@ -118,8 +119,8 @@ fn local_subscription_availability() {
     for hint in subscription_hints(true, true, None, None) {
         println!(
             "{}: local plan available, expiry available={}",
-            hint.source,
-            hint.until.is_some()
+            hint.hint.source,
+            hint.hint.until.is_some()
         );
     }
 }
@@ -251,7 +252,7 @@ pub fn subscription_hints(
     claude: bool,
     sources: Option<Vec<String>>,
     series_ids: Option<Vec<String>>,
-) -> Vec<SubscriptionHint> {
+) -> Vec<drafts::Preview> {
     let mut requested = sources.unwrap_or_default();
     if codex {
         requested.push("codex".into());
@@ -259,7 +260,7 @@ pub fn subscription_hints(
     if claude {
         requested.push("claude".into());
     }
-    sources::collect(&requested, Some(&series_ids.unwrap_or_default()))
+    drafts::previews(sources::collect(&requested, Some(&series_ids.unwrap_or_default())))
 }
 
 #[test]

@@ -35,6 +35,8 @@ const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:
   { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
 let saved = [], opened, tier = "Plus", marker = "first", multi = false, desktop = "";
 let goHints = [];
+const drafts = new Map();
+let rejectImport = false, rejectDraft = false;
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
@@ -47,7 +49,9 @@ mockIPC((cmd, args) => {
     ] };
     case "subscription_login_status": return {codex:"local",cursor:"unverified",claude:"missing"};
     case "subscription_hints": return [
-      ...(args.sources.includes("opencodego") ? goHints : []),
+      ...(args.sources.includes("opencodego") ? goHints.map(h=>({
+        ...h,draft_id:"slot-"+h.marker,draft:drafts.get("slot-"+h.marker)
+      })) : []),
       ...(args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : []),
       ...(desktop ? [{source:"cursor",plan:desktop,marker:"local-cursor",cached_status:desktop==="Free"?"unpaid":"active",until:null}] : []),
       ...(multi && args.claude && args.sources.includes("cursor") ? [
@@ -55,8 +59,14 @@ mockIPC((cmd, args) => {
         {source:"cursor",plan:"Pro",marker:"cursor-acct",until:new Date(2029,4,5,12).getTime()}
       ] : [])
     ];
+    case "set_subscription_draft":
+      if (rejectDraft) throw Error("draft unavailable");
+      if (args.draft) drafts.set(args.id,structuredClone(args.draft));
+      else drafts.delete(args.id);
+      return null;
     case "import_subscriptions":
-      saved = [...saved,...args.plans.map((p,i)=>({...p,id:"bulk"+i}))];
+      if (rejectImport) throw Error("import unavailable");
+      saved = [...saved,...args.plans.map((p,i)=>({...p,id:"bulk"+(saved.length+i)}))];
       return saved;
     case "local_subscriptions": return saved;
     case "set_subscription_sync":
@@ -304,10 +314,44 @@ async function run() {
   };
   await displayGo(goNow+16*60000);
   const a="OpenCode Go · Alpha ", b="OpenCode Go · Beta ";
+  const reopen = async ()=>{
+    root.render(null); await pause();
+    await displayGo(goNow,[1,0]);
+    find(".db-plans summary").click(); await pause(); await pause();
+  };
   for (const name of [a,b]) {
     check(menu(name+"币种").innerText.includes("USD") && !!menu(name+"套餐档位"),"identified Go keeps USD and tier controls");
     check(!field(name+"金额").value && !field(name+"日期").value,"old samples never supply price or renewal");
   }
+  await choose(a+"套餐档位","Go Plus $40");
+  await choose(b+"套餐档位","Go $10");
+  await choose(a+"周期","年付");
+  const paid = new DataTransfer();
+  paid.setData("text/plain","Invoice private-note\nAmount paid USD 382.50\nRenews on 2029-04-30\nBilled annually");
+  field(a+"金额").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:paid}));
+  await pause();
+  await setInput(field(b+"金额"),"8.");
+  check(drafts.size===2 && drafts.get("slot-account-0").amount==="382.50" &&
+    !/private-note|Alpha|Beta|checked|marker|pasteError/.test(JSON.stringify([...drafts.values()])),
+    "only structured draft fields cross IPC");
+  button("全选完整项").click(); await pause();
+  await reopen();
+  check(field(a+"金额").value==="382.50" && field(a+"日期").value==="2029-04-30" &&
+    menu(a+"周期").innerText.includes("年付") && menu(a+"套餐档位").innerText.includes("Go Plus") &&
+    field(b+"金额").value==="8." && button("确认添加 (0)") && !saved.length &&
+    find(".db-detected").innerText.includes("已恢复草稿"),"remount restores payments without confirmation");
+  field(a+"清除草稿").click(); await pause();
+  check(!field(a+"金额").value && !field(a+"日期").value && drafts.size===1,"clear just one draft");
+  await reopen();
+  check(!field(a+"金额").value && field(b+"金额").value==="8.","cleared draft stays cleared after remount");
+  rejectDraft=true;
+  await setInput(field(b+"金额"),"6.00");
+  check(field(b+"金额").value==="6.00" && drafts.get("slot-account-1").amount==="8." &&
+    find(".db-detected").innerText.includes("草稿未保存"),"failed save retains input with warning");
+  rejectDraft=false;
+  button("重试保存").click(); await pause();
+  check(drafts.get("slot-account-1").amount==="6.00" && !button("重试保存"),"retry saves the failed change");
+  field(b+"清除草稿").click(); await pause();
   await choose(a+"套餐档位","Go Plus $40");
   await choose(b+"套餐档位","Go $10");
   await choose(a+"周期","年付");
@@ -351,7 +395,20 @@ async function run() {
   check(button("确认添加 (0)") && field(a+"日期").value==="2029-05-20" && field(b+"日期").value==="2029-06-15",
     "returning accounts recover draft dates without reviving prior confirmations");
   button("全选完整项").click(); await pause();
+  rejectImport=true;
   button("确认添加 (2)").click(); await pause(); await pause();
+  check(drafts.size===2 && !saved.length && button("确认添加 (2)"),"failed import keeps both drafts");
+  rejectImport=false;
+  field(b+"金额").closest(".db-detected__row").querySelector('input[type="checkbox"]').click();
+  await pause();
+  button("确认添加 (1)").click(); await pause(); await pause();
+  check(saved.length===1 && drafts.size===1 && drafts.get("slot-account-1").amount==="8.75",
+    "only the imported account loses its draft");
+  await reopen();
+  check(field(b+"日期").value==="2029-06-15" && button("确认添加 (0)"),"unimported account survives another restart");
+  button("全选完整项").click(); await pause();
+  button("确认添加 (1)").click(); await pause(); await pause();
+  check(!drafts.size,"successful import removes confirmed drafts");
   const first=saved.find(p=>p.tracking?.marker==="account-0"), second=saved.find(p=>p.tracking?.marker==="account-1");
   check(first?.label==="OpenCode Go Plus · Alpha" && first.annual && first.cents===43200 &&
     first.tracking.tier==="Go" && first.renewal==="2029-05-20","persist Plus name separately from official product");

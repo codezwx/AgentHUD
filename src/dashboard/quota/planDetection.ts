@@ -2,10 +2,15 @@ import type { Currency } from "../../types";
 import { LOG_SOURCES } from "../logs/model";
 import { sourceLabelOf, type CockpitSeries } from "./model";
 import type { Plan } from "./SubscriptionBook";
+import type { Draft } from "./subscriptionDrafts";
 
 export type Reading = Pick<CockpitSeries, "source" | "plan"> &
   Partial<Pick<CockpitSeries, "id" | "windows" | "accountName" | "displayName" | "opencodeOrigin" | "platformBalance">>;
-export type LocalHint = { source:Reading["source"]; plan:string; until:number | null; previous_until?:number; cached_status?:string; observed?:number; marker?:string; row?:number; id?:string };
+export type LocalHint = {
+  source:Reading["source"]; plan:string; until:number | null; previous_until?:number; cached_status?:string;
+  observed?:number; marker?:string; row?:number; id?:string;
+  draft_id?:string; draft?:Draft; draft_error?:boolean;
+};
 
 export function matchesSource(p:Plan, provider:Reading["source"]) {
   const source = provider==="minimax" ? "minimaxcode" : provider==="opencodego" ? "opencode" : provider;
@@ -34,6 +39,7 @@ export function trackingOf(h?:LocalHint) {
   return h?.marker && !freeCursor(h) ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
 }
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
+  draftId?:string; draft?:Draft; draftError?:boolean;
   key:string; account?:string; accountNumber?:number; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
   monthly:number[]; yearly?:number; previousExpiry?:string; monthlyReset?:string; goOptions?:typeof goOptions;
@@ -191,6 +197,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     result.push({
       key: JSON.stringify([r.id ?? r.source,draftLabel,date.renewal,h?.marker]), label, source, account,
       accountNumber:goAccount?.number,
+      draftId:h?.draft_id, draft:h?.draft, draftError:h?.draft_error,
       tracking:trackingOf(h),
       goOptions:chooseGo ? goOptions : undefined,
       monthlyReset:go?.resetAt && go.resetAt>now && go.resetAt<7289654400000 ? localDate(go.resetAt) : undefined,

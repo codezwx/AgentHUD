@@ -9,6 +9,7 @@ import { PlanComparison } from "./PlanComparison";
 import { CodexExpiry } from "./CodexExpiry";
 import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
+import { draftsReady } from "./subscriptionDrafts";
 import { sourceLabelOf } from "./model";
 import { detectPlans, freeCursor, goAccounts, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
 export { parseCents } from "./planDetection";
@@ -111,9 +112,9 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     let live = true;
     if (!expanded || !sources.length) { setHints([]); return; }
     if (refreshing) return;
-    invoke<LocalHint[]>("subscription_hints",{
+    draftsReady().then(()=>invoke<LocalHint[]>("subscription_hints",{
       codex:sources.includes("codex"), claude:sources.includes("claude"), sources, seriesIds:series.map(r=>r.id ?? ""),
-    }).then(rows=>{
+    })).then(rows=>{
       if (!live) return;
       if (!Array.isArray(rows)) throw Error("Invalid subscription hints");
       setHintFailed(false);
@@ -166,6 +167,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     writes.current++;
     setBusy(true);
     try {
+      await draftsReady();
       const saved = await invoke<Plan[]>("import_subscriptions",{plans:batch,english:locale === "en"});
       if (!Array.isArray(saved)) throw Error("Invalid response");
       setPlans(saved); setError(false); setPending(undefined); setRemove("");
