@@ -34,7 +34,7 @@ export function trackingOf(h?:LocalHint) {
   return h?.marker && !freeCursor(h) ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
 }
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
-  key:string; account?:string; origin:"login" | "quota"; renewal:string;
+  key:string; account?:string; accountNumber?:number; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
   monthly:number[]; yearly?:number; previousExpiry?:string; monthlyReset?:string; goOptions?:typeof goOptions;
 };
@@ -50,6 +50,28 @@ export type GoTier = typeof goOptions[number]["name"];
 
 export function goLabel(tier:GoTier, account?:string) {
   return "OpenCode " + tier + (account ? " · " + account : "");
+}
+
+// Number the full set before filtering out linked plans. The ordinal is only
+// for display. Never use it to bind a subscription or expose the login ID.
+export function goAccounts(series:Reading[]) {
+  const names = new Map<string,string>();
+  for (const r of series) {
+    if (r.source!=="opencodego" || r.opencodeOrigin!=="official" || !r.id) continue;
+    const name = r.displayName?.trim() || r.accountName?.trim() || "OpenCode";
+    names.set(r.id,Array.from(name).slice(-17).join("").trim());
+  }
+  const result = new Map<string,{number:number; account:string}>();
+  if (names.size<2) return result;
+  const used = new Set<string>();
+  for (const [id,name] of [...names].sort(([a],[b])=>a.localeCompare(b))) {
+    // Two long aliases can have identical endings, including literal "(2)".
+    let account=name;
+    for (let i=2; used.has(account.toLowerCase()); i++) account=name+" ("+i+")";
+    used.add(account.toLowerCase());
+    result.set(id,{number:result.size+1,account});
+  }
+  return result;
 }
 
 // The linked provider confirms Go, not the purchased tier. Only use a
@@ -133,6 +155,7 @@ function goWindow(r:Reading, now:number) {
 
 export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[], now:number) {
   const rows = [...readings];
+  const accounts = goAccounts(readings);
   for (const h of hints) if (!h.id && !rows.some(r=>r.source === h.source)) rows.push(h);
   const known = new Set(plans.map(p=>p.label.trim().toLowerCase()));
   const result:Detected[] = [];
@@ -150,8 +173,10 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     const plan = name.replace(/^(plus|pro|max|ultra)\b/i, tier=>tier[0].toUpperCase()+tier.slice(1).toLowerCase());
     const raw = plan.toLowerCase().startsWith(brand.toLowerCase()) ? plan : brand + " " + plan;
     const chooseGo = hasGoTiers(r.source,name);
-    const account = (r.accountName || chooseGo) && rows.some(other=>other !== r && other.source === r.source)
-      ? (r.displayName ?? r.accountName ?? brand).slice(-17) : undefined;
+    const goAccount = r.source==="opencodego" && r.id ? accounts.get(r.id) : undefined;
+    const account = chooseGo ? goAccount?.account
+      : r.accountName && rows.some(other=>other !== r && other.source === r.source)
+        ? (r.displayName ?? r.accountName).slice(-17) : undefined;
     const suffix = account ? " · " + account : "";
     const label = chooseGo ? goLabel("Go",account) : Array.from(raw).slice(0,48-suffix.length).join("") + suffix;
     if (known.has(label.toLowerCase())) continue;
@@ -162,6 +187,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     const date = readDate(r,h,now);
     result.push({
       key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
+      accountNumber:goAccount?.number,
       tracking:trackingOf(h),
       goOptions:chooseGo ? goOptions : undefined,
       monthlyReset:go?.resetAt && go.resetAt>now && go.resetAt<7289654400000 ? localDate(go.resetAt) : undefined,

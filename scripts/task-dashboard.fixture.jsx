@@ -13,13 +13,13 @@ const pause = () => new Promise(resolve => setTimeout(resolve, 80));
 const check = (ok, label) => { if (!ok) throw Error(label); };
 const button = label => [...document.querySelectorAll("button")].find(b => b.innerText.trim() === label);
 const menu = name => find('button[aria-haspopup="listbox"][aria-label="' + name + '"]');
-async function choose(name, label) {
+async function choose(name, label, { removed = false } = {}) {
   menu(name).click(); await pause();
   const options = [...document.querySelectorAll('[role="option"]')];
   const choice = options.find(o => o.innerText.trim() === label);
   check(!!choice, "menu " + name + " option " + label);
   choice.click(); await pause();
-  check(menu(name).getAttribute("aria-expanded")==="false", "menu closed");
+  check(removed ? !menu(name) : menu(name)?.getAttribute("aria-expanded")==="false", "menu closed: "+name);
 }
 async function setInput(element, value) {
   const select = element.tagName === "SELECT";
@@ -295,9 +295,10 @@ async function run() {
   const goNow = Math.max(...goSamples.map(s=>s.ts));
   const goRows = goSamples.map((s,i)=>({source:"opencodego",id:"opencodego:"+i,
     opencodeOrigin:"official",displayName:i?"Beta":"Alpha",windows:[{key:"monthly",samples:[s]}]}));
-  goHints = goSamples.map((s,i)=>({source:"opencodego",row:i,marker:"account-"+i,plan:s.plan,until:null})).reverse();
-  const displayGo = async at=>{
-    root.render(<I18nProvider><SubscriptionBook now={at} sources={["opencodego"]} series={goRows} /></I18nProvider>);
+  const displayGo = async (at,reverse=false)=>{
+    const series=reverse ? [...goRows].reverse() : goRows;
+    goHints = goSamples.map((s,i)=>({source:"opencodego",row:series.indexOf(goRows[i]),marker:"account-"+i,plan:s.plan,until:null})).reverse();
+    root.render(<I18nProvider><SubscriptionBook now={at} sources={["opencodego"]} series={series} /></I18nProvider>);
     await pause(); await pause();
   };
   await displayGo(goNow+16*60000);
@@ -309,7 +310,13 @@ async function run() {
   await choose(a+"套餐档位","Go Plus $40");
   await choose(b+"套餐档位","Go $10");
   await choose(a+"周期","年付");
-  await displayGo(goNow);
+  await displayGo(goNow,true);
+  if (!find(".db-subdiag").open) {find(".db-subdiag summary").click(); await pause(); await pause();}
+  const diagnosticNames=[...document.querySelectorAll(".db-subdiag__row b")].map(el=>el.innerText);
+  check(diagnosticNames.join(",")==="OpenCode #2,OpenCode #1","official account numbers survive reversed readings");
+  const badges = selector=>[...document.querySelectorAll(selector+" .db-go-account")].map(el=>el.innerText).join(",");
+  check(badges(".db-detected__row")==="#2,#1","draft numbers match diagnostics");
+  check(!find(".db-subdiag").innerText.match(/Alpha|Beta|account-|opencodego:/),"diagnostics hide account labels and IDs");
   check(field(a+"金额").value==="432.00" && field(b+"金额").value==="10.00","separate tier and cycle per account after refresh");
   check(!field(a+"日期").value && !field(b+"日期").value,"neither reset is a renewal");
   await setInput(field(b+"金额"),"8.75");
@@ -326,6 +333,14 @@ async function run() {
   check(second?.label==="OpenCode Go · Beta" && !second.annual && second.cents===875 &&
     second.renewal==="2029-06-15" && !find(".db-detected__row"),"second account retains manual payment without duplicate suggestions");
   check(saved.every(p=>p.currency==="usd" && !p.remind),"USD drafts and reminders remain opt-in");
+  check(badges(".db-plans__row")==="#1,#2","number follows the linked account after renewal sorting");
+  button("停止同步").click(); await pause();
+  check(button("关联当前 #1 · Alpha · Go"),"single account relink includes its current number");
+  button("停止同步").click(); await pause();
+  await choose("OpenCode Go Plus · Alpha 关联账号","#1 · Alpha · Go",{removed:true});
+  check(saved.find(p=>p.label.endsWith("Alpha")).tracking?.marker==="account-0","relink uses the selected account, not list position");
+  button("关联当前 #2 · Beta · Go").click(); await pause();
+  check(saved.find(p=>p.label.endsWith("Beta")).tracking?.marker==="account-1","second account independently relinked");
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

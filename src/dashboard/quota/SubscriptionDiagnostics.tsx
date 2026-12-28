@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import { sourceLabelOf } from "./model";
-import { goOptions, hasGoTiers, freshReading, latestSample, listPrice, localDate, type LocalHint, type Reading } from "./planDetection";
+import { goAccounts, goOptions, hasGoTiers, freshReading, latestSample, listPrice, localDate, type LocalHint, type Reading } from "./planDetection";
 import type { Plan } from "./SubscriptionBook";
 import "./subscriptionDiagnostics.css";
 
@@ -22,6 +22,7 @@ function timestamp(ms:number) {
 
 export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:Props, probes:Probes, zh:boolean) {
   const tr = (cn:string,en:string)=>zh ? cn : en;
+  const accounts=goAccounts(series);
   return sources.flatMap(source=>{
     const title=sourceLabelOf(source);
     // The same login may be present more than once during a dashboard refresh.
@@ -82,8 +83,13 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       if (failed) reason=tr("读取订阅信息失败，请重试","Unable to read plan data. Retry.");
       else if (lastRefreshFailed) reason+=tr(" · 上次刷新失败"," · Last refresh failed");
       const at=desktop ? h?.observed ?? 0 : cached ? 0 : Math.max(h?.observed ?? 0,r ? latestSample(r) : 0,r?.platformBalance?.sampledAt ?? 0);
+      const number=source==="opencodego" && r?.id ? accounts.get(r.id)?.number : undefined;
+      const suffix=source!=="opencodego" ? (items.length>1 ? " #"+(index+1) : "")
+        : number ? " #"+number
+        : r?.opencodeOrigin==="local" ? tr(" · 本机估算"," · Local estimate")
+        : items.length>1 && r?.opencodeOrigin!=="official" ? tr(" · 历史 "," · History ")+(index+1) : "";
       return {
-        name:title+(items.length>1 ? " #"+(index+1) : ""), status, reason, at:timestamp(at),
+        name:title+suffix, status, reason, at:timestamp(at),
         tier: [tier,cached && h?.cached_status].filter(Boolean).join(" · ") || "—", quote,
         ok:!failed && !lastRefreshFailed && live,
       };

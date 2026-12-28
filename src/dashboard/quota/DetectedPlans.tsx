@@ -91,7 +91,7 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         <label className="db-detected__label">
           <input type="checkbox" checked={d.checked} disabled={!plan || busy}
             onChange={e=>patch({checked:e.target.checked})} />
-          <span><b>{labelFor(row,d)}</b><small>{row.goOptions && row.tracking ? (zh ? "已识别账号 · 档位按账单选择" : "Account found · Choose your billed tier")
+          <span><b>{row.accountNumber && <span className="db-go-account">#{row.accountNumber}</span>}{labelFor(row,d)}</b><small>{row.goOptions && row.tracking ? (zh ? "已识别账号 · 档位按账单选择" : "Account found · Choose your billed tier")
             : row.tracking ? (row.renewal ? (zh ? "同步套餐和日期" : "Sync tier & date") : (zh ? "仅同步套餐" : "Sync tier only"))
             : row.origin === "login" ? (zh ? "本机登录 · 未关联" : "Local login · Unlinked")
             : (zh ? "额度记录 · 未关联" : "Quota history · Unlinked")}</small></span>

@@ -112,6 +112,16 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   const official = accounts.map((r,i)=>({...r,...read("opencodego",null,"monthly",next+i*86400000),
     id:"opencodego:"+i,opencodeOrigin:"official"}));
   const go=detectPlans(official,[],[],now);
+  assert.deepEqual(go.map(r=>r.accountNumber),[1,2]);
+  const conflict=official.map((r,i)=>({...r,displayName:(i?"east":"west")+"-shared-suffix-12345678"}));
+  const repeated=detectPlans([conflict[1],conflict[0],conflict[1]],[],[],now);
+  assert.deepEqual(repeated.map(r=>r.accountNumber),[2,1]);
+  assert.equal(new Set(repeated.map(r=>r.label)).size,2);
+  assert.deepEqual(repeated.map(r=>r.label).reverse(),detectPlans(conflict,[],[],now).map(r=>r.label));
+  assert.ok(repeated.every(r=>!r.label.includes("opencodego:") && r.label.length<=48));
+  const localEstimate={...official[0],opencodeOrigin:"local",id:"opencodego:local"};
+  assert.deepEqual(detectPlans([localEstimate,...official],[],[],now).map(r=>r.accountNumber),[1,2]);
+  assert.equal(detectPlans([localEstimate,official[1]],[],[],now)[0].accountNumber,undefined);
   assert.deepEqual(go.map(r=>[r.monthlyReset,r.renewal,r.source]),[["2027-03-05","","opencode"],["2027-03-06","","opencode"]]);
   assert.deepEqual(go[0].goOptions.map(t=>[t.name,t.month,t.year]),[["Go",10,108],["Go Plus",40,432],["Go Teams",20,null]]);
   assert.ok(go.every(r=>r.label.startsWith("OpenCode Go") && !r.monthly.length));
@@ -119,6 +129,8 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.deepEqual(detectPlans(official,[],[],now+3600000),[]);
   const liveGo=official.map((r,i)=>({source:"opencodego",id:r.id,marker:"owner"+i,plan:"Go",until:null}));
   const older=detectPlans(official,[],[...liveGo].reverse(),now+3600000);
+  const afterLink=detectPlans(official,[{label:"My plan",tracking:{provider:"opencodego",marker:"owner0"}}],liveGo,now);
+  assert.deepEqual(afterLink.map(r=>r.accountNumber),[2]);
   assert.equal(older.length,2);
   assert.deepEqual(older.map(r=>r.tracking.marker),["owner0","owner1"]);
   assert.ok(older.every(r=>r.goOptions?.length===3 && !r.monthlyReset && !r.renewal));
@@ -177,6 +189,11 @@ await withDesktopModule("/src/dashboard/quota/SubscriptionDiagnostics.tsx", ({di
   assert.ok(!staleGo[4].reason.includes("月额度重置") && !staleGo[5].quote);
   assert.ok(rows[4].reason.includes("续费日未提供"));
   assert.ok(rows[4].reason.includes("月额度重置") && rows[4].name!==rows[5].name);
+  const reversed=diagnosticRows({...props,sources:["opencodego"],series:[
+    {...props.series[2],id:"privateLocal",opencodeOrigin:"local"},props.series[3],props.series[2]
+  ]},{},true);
+  assert.deepEqual(reversed.map(r=>r.name),["OpenCode · 本机估算","OpenCode #2","OpenCode #1"]);
+  assert.ok(!JSON.stringify(reversed).includes("private"));
   assert.equal(rows[6].status,"仅余额");
   assert.ok(!JSON.stringify(rows).includes("private"));
   assert.ok(diagnosticRows({...props,failed:true},{},false).every(r=>!r.ok && r.reason.includes("Retry")));

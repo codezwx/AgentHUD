@@ -65,6 +65,11 @@
 .db-detected__row > *, .db-detected__label span { min-width:0; }
 .db-detected__label { display:flex; align-items:center; gap:9px; overflow-wrap:anywhere; }
 .db-detected__label input { flex:none; width:15px; height:15px; accent-color:var(--db-accent); }
+.db-go-account {
+  display:inline-block; margin-inline-end:6px; padding:1px 6px; border-radius:6px;
+  color:var(--db-accent); border:1px solid var(--db-row-border);
+  font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
 .db-detected__row[data-checked=true] b { color:var(--db-accent); }
 .db-detected small { display:block; color:var(--db-text-dim); font-size:12px; margin-bottom:5px; }
 .db-detected__label small { margin:4px 0 0; }

@@ -10,7 +10,7 @@ import { CodexExpiry } from "./CodexExpiry";
 import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
 import { sourceLabelOf } from "./model";
-import { detectPlans, freeCursor, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
+import { detectPlans, freeCursor, goAccounts, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
 export { parseCents } from "./planDetection";
 import "./subscriptionBook.css";
 
@@ -174,6 +174,8 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     finally { setBusy(false); }
   };
   const liveHints = hints.filter(h=>sources.includes(h.source) && (!h.id || series.some(r=>r.id===h.id)));
+  const goRefs = goAccounts(series);
+  const goNumber = (h?:LocalHint) => h?.source==="opencodego" && h.id ? goRefs.get(h.id)?.number : undefined;
   const codex = liveHints.find(h=>h.source==="codex" && h.marker);
   const available = liveHints.filter(h=>trackingOf(h) && !plans?.some(p=>p.tracking?.marker===h.marker));
   const toggleSync = async (p:Plan, chosen?:LocalHint) => {
@@ -268,17 +270,19 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     {sorted.map(p => {
       const days = renewalDays(p.renewal, now);
       const current = p.tracking && liveHints.find(h=>h.marker===p.tracking?.marker && p.tracking?.provider===h.source);
+      const number = goNumber(current);
       const title = p.tracking && sourceLabelOf(p.tracking.provider)+" "+p.tracking.tier;
       const matches = available.filter(h=>matchesSource(p,h.source));
       const choices = matches.length || p.source ? matches : available;
       const linkLabel = (h:LocalHint) => {
         const account=series.find(r=>h.id && r.id===h.id)?.displayName;
-        return (account || sourceLabelOf(h.source))+" · "+h.plan;
+        const n=goNumber(h);
+        return (n ? "#"+n+" · " : "")+(account || sourceLabelOf(h.source))+" · "+h.plan;
       };
       const options: Action[] = activePlan(p) ? (p.review_date ? ["pause","cancel"] : ["renew","pause","cancel"]) : p.status === "paused" ? ["resume","cancel"] : ["resume"];
       const action = pending?.id === p.id ? pending.action : undefined;
       return <div className="db-plans__row" key={p.id}>
-        <b>{p.label}</b>
+        <b>{number && <span className="db-go-account">#{number}</span>}{p.label}</b>
         {p.tracking ? <span className="db-plans__state" data-live={activePlan(p) && p.tracking.marker===current?.marker}>
           {title && !p.label.toLowerCase().startsWith(title.toLowerCase()) && title+" · "}
           {!activePlan(p) ? (zh ? "同步暂停" : "Sync paused")
@@ -306,9 +310,12 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
               <button type="button" className="db-linkbtn" disabled={busy || refreshing}
                 onClick={()=>void toggleSync(p,matches[0])}>{(zh ? "关联当前 " : "Link current ")+linkLabel(matches[0])}</button>
               : <AnalysisSelect name={p.label+(zh ? " 关联账号" : " Link account")} value="" disabled={busy || refreshing}
-                options={[{value:"",label:zh ? "关联账号" : "Link account"},...choices.map((h,i)=>({
-                  value:String(i),label:linkLabel(h)}))]}
-                onChange={v=>{if (v) void toggleSync(p,choices[Number(v)]);}} />))}
+                options={[{value:"",label:zh ? "关联账号" : "Link account"},...choices.map(h=>({
+                  value:h.marker!,label:linkLabel(h)}))]}
+                onChange={v=>{
+                  const selected=choices.find(h=>h.marker===v);
+                  if (selected) void toggleSync(p,selected);
+                }} />))}
           {remove !== p.id && options.map(kind => <button type="button" className="db-linkbtn" key={kind}
             disabled={busy || (kind === "renew" && nextDate(p) > "2200-12-31")}
             onClick={() => { setRemove(""); setPending({id:p.id,action:kind}); }}>{actions[kind]}</button>)}
