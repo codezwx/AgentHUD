@@ -128,6 +128,14 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.deepEqual(detectPlans([{...official[0],opencodeOrigin:"local"}],[],[],now),[]);
   assert.deepEqual(detectPlans(official,[],[],now+3600000),[]);
   const liveGo=official.map((r,i)=>({source:"opencodego",id:r.id,marker:"owner"+i,plan:"Go",until:null}));
+  const drafts=detectPlans(official,[],liveGo,now);
+  const renamed=detectPlans([{...official[0],displayName:"renamed"},official[1]],[],liveGo,now);
+  assert.notEqual(renamed[0].label,drafts[0].label);
+  assert.equal(renamed[0].key,drafts[0].key);
+  assert.equal(detectPlans([official[1]],[],liveGo,now)[0].key,drafts[1].key);
+  assert.notEqual(drafts[0].key,drafts[1].key);
+  assert.notEqual(detectPlans([official[1]],[],[{...liveGo[1],marker:"replacement"}],now)[0].key,drafts[1].key);
+  assert.notEqual(detectPlans([official[1]],[],[],now)[0].key,drafts[1].key);
   const older=detectPlans(official,[],[...liveGo].reverse(),now+3600000);
   const afterLink=detectPlans(official,[{label:"My plan",tracking:{provider:"opencodego",marker:"owner0"}}],liveGo,now);
   assert.deepEqual(afterLink.map(r=>r.accountNumber),[2]);

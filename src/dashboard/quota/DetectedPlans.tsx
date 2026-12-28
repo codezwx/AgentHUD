@@ -7,14 +7,14 @@ import type { Plan } from "./SubscriptionBook";
 
 type Draft = {
   goTier?:GoTier;
-  amount:string; currency:Currency; renewal:string; annual:boolean; checked:boolean;
+  amount:string; currency:Currency; renewal:string; annual:boolean;
   price:"list" | "receipt" | "manual"; date:"detected" | "receipt" | "manual"; pasteError?:boolean;
 };
 
 function initial(row:Detected, zh:boolean):Draft {
   return {
     amount: row.monthly.length === 1 ? row.monthly[0].toFixed(2) : "",
-    currency:row.monthly.length || row.goOptions || !zh ? "usd" : "cny", annual:false, renewal:row.renewal, checked:false,
+    currency:row.monthly.length || row.goOptions || !zh ? "usd" : "cny", annual:false, renewal:row.renewal,
     price:row.monthly.length === 1 ? "list" : "manual", date:"detected",
   };
 }
@@ -48,20 +48,24 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
 }) {
   const zh = useI18n().locale === "zh";
   const [changes, setChanges] = useState<Record<string,Draft>>({});
+  const [checked, setChecked] = useState<string[]>([]);
   const items = rows.map(row=>{
     const draft = changes[row.key] ?? initial(row,zh);
-    return { row, draft, plan:asPlan(row,draft) };
+    // Confirmation is for the visible name and number, not just the login.
+    const checkKey = JSON.stringify([row.key,row.label,row.accountNumber]);
+    return { row, draft, checkKey, plan:asPlan(row,draft) };
   });
-  const selected = items.flatMap(({draft,plan})=>draft.checked && plan ? [plan] : []);
-  const complete = items.filter(i=>i.plan);
+  const complete = items.flatMap(({row,checkKey,plan})=>plan ? [{row,checkKey,plan}] : []);
+  const selected = complete.filter(i=>checked.includes(i.checkKey));
+  // Forget confirmations as soon as a row disappears, even if it returns later.
+  if (selected.length !== checked.length) setChecked(selected.map(i=>i.checkKey));
   const all = complete.length > 0 && complete.length === selected.length;
   if (!rows.length) return null;
   return <section className="db-detected">
     <div className="db-detected__head">
       <strong>{zh ? "自动识别" : "Detected plans"} · {rows.length}</strong>
       <button type="button" className="db-linkbtn" disabled={busy || !complete.length}
-        onClick={()=>setChanges(Object.fromEntries(items.map(({row,draft,plan})=>
-          [row.key,{...draft, checked:!!plan && !all}])))}>{all ? (zh ? "取消全选" : "Clear selection")
+        onClick={()=>setChecked(all ? [] : complete.map(i=>i.checkKey))}>{all ? (zh ? "取消全选" : "Clear selection")
           : (zh ? "全选完整项" : "Select complete")}</button>
     </div>
     <p className="db-set-note">{zh
@@ -70,9 +74,12 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
     {rows.some(row=>row.goOptions) && <p className="db-set-note">{zh
       ? "OpenCode 只返回额度。请按账单选择档位和周期，团队价为单人价。多月预付期间额度也会每月重置。"
       : "OpenCode reports quota only. Check your tier and term. Teams prices are per seat. Quota resets monthly even on prepaid terms."}</p>}
-    {items.map(({row,draft:d,plan})=>{
-      const patch = (fields:Partial<Draft>) => setChanges(old=>({...old,
-        [row.key]:{...d, checked:false, pasteError:false, ...fields}}));
+    {items.map(({row,draft:d,plan,checkKey})=>{
+      const uncheck = () => setChecked(old=>old.filter(key=>key!==checkKey));
+      const patch = (fields:Partial<Draft>) => {
+        uncheck();
+        setChanges(old=>({...old,[row.key]:{...d, pasteError:false, ...fields}}));
+      };
       const amounts = d.annual ? (row.yearly ? [row.yearly] : []) : row.monthly;
       const go = (row.goOptions ?? []).map(t=>{
         const price=d.annual ? t.year : t.month;
@@ -87,10 +94,11 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         : row.dateKind === "cycle" ? (zh ? "账期结束 · 待确认" : "Cycle end · verify")
         : row.dateKind === "expiry" ? (zh ? "套餐到期 · 待确认" : "Expires · verify")
         : (zh ? "下次扣款" : "Next charge");
-      return <div className="db-detected__row" key={row.key} data-checked={d.checked}>
+      const isChecked = checked.includes(checkKey);
+      return <div className="db-detected__row" key={row.key} data-checked={isChecked}>
         <label className="db-detected__label">
-          <input type="checkbox" checked={d.checked} disabled={!plan || busy}
-            onChange={e=>patch({checked:e.target.checked})} />
+          <input type="checkbox" checked={isChecked} disabled={!plan || busy}
+            onChange={e=>e.target.checked ? setChecked(old=>[...old,checkKey]) : uncheck()} />
           <span><b>{row.accountNumber && <span className="db-go-account">#{row.accountNumber}</span>}{labelFor(row,d)}</b><small>{row.goOptions && row.tracking ? (zh ? "已识别账号 · 档位按账单选择" : "Account found · Choose your billed tier")
             : row.tracking ? (row.renewal ? (zh ? "同步套餐和日期" : "Sync tier & date") : (zh ? "仅同步套餐" : "Sync tier only"))
             : row.origin === "login" ? (zh ? "本机登录 · 未关联" : "Local login · Unlinked")
@@ -164,7 +172,14 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         : zh ? "仅勾选项写入本地，默认不开提醒" : "Only selected items are saved. Reminders start off."}</span>
       <button type="button" className="db-btn" disabled={!selected.length || selected.length > limit || busy}
         onClick={async()=>{
-          if (await onSave(selected)) setChanges(old=>Object.fromEntries(Object.entries(old).filter(([,d])=>!d.checked)));
+          if (await onSave(selected.map(i=>i.plan))) {
+            setChecked([]);
+            setChanges(old=>{
+              const remaining = {...old};
+              for (const {row} of selected) delete remaining[row.key];
+              return remaining;
+            });
+          }
         }}>{zh ? "确认添加" : "Add selected"} ({selected.length})</button>
     </div>
   </section>;

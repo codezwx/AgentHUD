@@ -295,9 +295,10 @@ async function run() {
   const goNow = Math.max(...goSamples.map(s=>s.ts));
   const goRows = goSamples.map((s,i)=>({source:"opencodego",id:"opencodego:"+i,
     opencodeOrigin:"official",displayName:i?"Beta":"Alpha",windows:[{key:"monthly",samples:[s]}]}));
-  const displayGo = async (at,reverse=false)=>{
-    const series=reverse ? [...goRows].reverse() : goRows;
-    goHints = goSamples.map((s,i)=>({source:"opencodego",row:series.indexOf(goRows[i]),marker:"account-"+i,plan:s.plan,until:null})).reverse();
+  const displayGo = async (at,order=[0,1],aliases={},markers={})=>{
+    const series=order.map(i=>aliases[i] ? {...goRows[i],displayName:aliases[i]} : goRows[i]);
+    goHints = goSamples.flatMap((s,i)=>order.includes(i) ? [{source:"opencodego",row:order.indexOf(i),
+      marker:markers[i] ?? "account-"+i,plan:s.plan,until:null}] : []).reverse();
     root.render(<I18nProvider><SubscriptionBook now={at} sources={["opencodego"]} series={series} /></I18nProvider>);
     await pause(); await pause();
   };
@@ -310,7 +311,7 @@ async function run() {
   await choose(a+"套餐档位","Go Plus $40");
   await choose(b+"套餐档位","Go $10");
   await choose(a+"周期","年付");
-  await displayGo(goNow,true);
+  await displayGo(goNow,[1,0]);
   if (!find(".db-subdiag").open) {find(".db-subdiag summary").click(); await pause(); await pause();}
   const diagnosticNames=[...document.querySelectorAll(".db-subdiag__row b")].map(el=>el.innerText);
   check(diagnosticNames.join(",")==="OpenCode #2,OpenCode #1","official account numbers survive reversed readings");
@@ -325,6 +326,30 @@ async function run() {
   await choose(b+"周期","月付");
   await setInput(field(a+"日期"),"2029-05-20");
   await setInput(field(b+"日期"),"2029-06-15");
+  button("全选完整项").click(); await pause();
+  await displayGo(goNow);
+  check(button("确认添加 (2)"),"reordering alone preserves both confirmations");
+  await displayGo(goNow,[0,1],{0:"Renamed"});
+  const renamed="OpenCode Go · Renamed ";
+  check(field(renamed+"金额").value==="432.00" && field(renamed+"日期").value==="2029-05-20" &&
+    menu(renamed+"套餐档位").innerText.includes("Go Plus") && menu(renamed+"周期").innerText.includes("年付"),
+    "same account keeps its draft when renamed");
+  check(button("确认添加 (1)") && field(b+"金额").value==="8.75","reconfirm renamed account only");
+  await displayGo(goNow,[1]);
+  check(field("OpenCode Go 金额").value==="8.75" && field("OpenCode Go 日期").value==="2029-06-15" &&
+    button("确认添加 (0)"),"single visible account keeps its payment but requires confirmation");
+  button("全选完整项").click(); await pause();
+  await displayGo(goNow,[1,0],{},{1:"replacement"});
+  check(!field(b+"金额").value && !field(b+"日期").value && button("确认添加 (0)"),"different login never inherits a draft");
+  await displayGo(goNow,[1,0]);
+  check(field(a+"金额").value==="432.00" && field(b+"金额").value==="8.75" && button("确认添加 (0)"),
+    "both drafts survive partial refresh and select-all without restoring stale confirmations");
+  button("全选完整项").click(); await pause();
+  await displayGo(goNow,[]);
+  check(!find(".db-detected") && !saved.length,"empty refresh never writes the book");
+  await displayGo(goNow,[1,0]);
+  check(button("确认添加 (0)") && field(a+"日期").value==="2029-05-20" && field(b+"日期").value==="2029-06-15",
+    "returning accounts recover draft dates without reviving prior confirmations");
   button("全选完整项").click(); await pause();
   button("确认添加 (2)").click(); await pause(); await pause();
   const first=saved.find(p=>p.tracking?.marker==="account-0"), second=saved.find(p=>p.tracking?.marker==="account-1");

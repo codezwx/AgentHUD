@@ -185,8 +185,11 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     const source = LOG_SOURCES.find(id=>id === r.source || (r.source === "minimax" && id === "minimaxcode") ||
       (r.source === "opencodego" && id === "opencode")) ?? "";
     const date = readDate(r,h,now);
+    // An official Go series ID identifies the login period. Its display name
+    // can change or disappear when only one of several accounts is visible.
+    const draftLabel = chooseGo && r.id && r.opencodeOrigin==="official" ? goLabel("Go") : label;
     result.push({
-      key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
+      key: JSON.stringify([r.id ?? r.source,draftLabel,date.renewal,h?.marker]), label, source, account,
       accountNumber:goAccount?.number,
       tracking:trackingOf(h),
       goOptions:chooseGo ? goOptions : undefined,
