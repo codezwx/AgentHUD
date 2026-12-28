@@ -258,6 +258,50 @@ mod tests {
     }
 
     #[test]
+    fn opencode_import_keeps_user_tiers_when_the_provider_only_reports_go() {
+        let account = |owner: &str| {
+            let mut h = hint(owner, "Go", 1, 10);
+            h.source = "opencodego".into();
+            h.until = None;
+            h
+        };
+        let a = account("a");
+        let b = account("b");
+        let draft = |h: &SubscriptionHint, label: &str, cents: u64, annual: bool| {
+            let mut p = plan();
+            p.source = "opencode".into();
+            p.currency = "usd".into();
+            p.label = label.into();
+            p.cents = cents;
+            p.annual = annual;
+            p.tracking = Some(request(h));
+            p
+        };
+        let rows = vec![
+            draft(&a, "OpenCode Go Plus · Alpha", 43200, true),
+            draft(&b, "OpenCode Go Teams · Beta", 2000, false),
+        ];
+        let book = Book::default().with_imports(rows, &[b, a]).unwrap();
+        let mut loaded: Book = serde_json::from_slice(&serde_json::to_vec(&book).unwrap()).unwrap();
+        for owner in ["b", "a"] {
+            let mut later = account(owner);
+            later.observed += 1;
+            assert!(!loaded.observe(&later));
+        }
+        let plans = loaded.public_plans();
+        assert_eq!(plans[0].label, "OpenCode Go Plus · Alpha");
+        assert_eq!(plans[1].label, "OpenCode Go Teams · Beta");
+        assert!(plans[0].annual && !plans[1].annual);
+        assert_eq!((plans[0].cents, plans[1].cents), (43200, 2000));
+        for (p, owner) in plans.iter().zip(["a", "b"]) {
+            let link = p.tracking.as_ref().unwrap();
+            assert_eq!(link.marker, marker(owner));
+            assert_eq!(link.tier, "Go");
+            assert!(!p.review_price && !p.review_date && !p.remind);
+        }
+    }
+
+    #[test]
     fn mixed_imports_update_only_the_matching_account_without_a_log_source() {
         let make = |provider: &str, account: &str, tier: &str, month, observed| {
             let mut item = hint(account, tier, month, observed);

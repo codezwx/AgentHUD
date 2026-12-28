@@ -117,6 +117,15 @@ await withDesktopModule("/src/dashboard/quota/planDetection.ts", ({ detectPlans,
   assert.ok(go.every(r=>r.label.startsWith("OpenCode Go") && !r.monthly.length));
   assert.deepEqual(detectPlans([{...official[0],opencodeOrigin:"local"}],[],[],now),[]);
   assert.deepEqual(detectPlans(official,[],[],now+3600000),[]);
+  const liveGo=official.map((r,i)=>({source:"opencodego",id:r.id,marker:"owner"+i,plan:"Go",until:null}));
+  const older=detectPlans(official,[],[...liveGo].reverse(),now+3600000);
+  assert.equal(older.length,2);
+  assert.deepEqual(older.map(r=>r.tracking.marker),["owner0","owner1"]);
+  assert.ok(older.every(r=>r.goOptions?.length===3 && !r.monthlyReset && !r.renewal));
+  assert.deepEqual(detectPlans([{...official[0],opencodeOrigin:"local"}],[],liveGo,now),[]);
+  assert.deepEqual(detectPlans(official,[{label:"OpenCode Go Plus · left"}],[],now).map(r=>r.account),["right"]);
+  const noQuota=detectPlans([],[],[{source:"opencodego",plan:"Go",marker:"current",until:null}],now);
+  assert.equal(noQuota[0].goOptions[1].year,432);
   const cursor=detectPlans([series[2]],[],[{source:"cursor",marker:"u",plan:"Ultra",until:null}],now)[0];
   assert.equal(cursor.renewal,"");
   assert.equal(cursor.tracking.provider,"cursor");
@@ -161,6 +170,11 @@ await withDesktopModule("/src/dashboard/quota/SubscriptionDiagnostics.tsx", ({di
   assert.ok(diagnosticRows(props,{claude:"missing"},false)[3].reason.includes("skipped"));
   assert.equal(rows[4].tier,"Go");
   assert.equal(rows[4].quote,"参考价 $10/月起");
+  const staleGo=diagnosticRows({...props,now:now+3600000,hints:[
+    {source:"opencodego",id:"private1",marker:"current",plan:"Go",until:null}
+  ]},{},true);
+  assert.equal(staleGo[4].quote,"参考价 $10/月起");
+  assert.ok(!staleGo[4].reason.includes("月额度重置") && !staleGo[5].quote);
   assert.ok(rows[4].reason.includes("续费日未提供"));
   assert.ok(rows[4].reason.includes("月额度重置") && rows[4].name!==rows[5].name);
   assert.equal(rows[6].status,"仅余额");

@@ -46,6 +46,17 @@ export const goOptions = [
   {name:"Go Plus",month:40,year:432},
   {name:"Go Teams",month:20,year:null},
 ] as const;
+export type GoTier = typeof goOptions[number]["name"];
+
+export function goLabel(tier:GoTier, account?:string) {
+  return "OpenCode " + tier + (account ? " · " + account : "");
+}
+
+// The linked provider confirms Go, not the purchased tier. Only use a
+// current monthly sample for the reset date, never to gate the tier menu.
+export function hasGoTiers(source:Reading["source"], plan:string) {
+  return source==="opencodego" && /^(opencode )?go$/i.test(plan.trim());
+}
 
 // USD list prices only. A quoted amount must be confirmed before writing to the book.
 // https://help.openai.com/en/articles/6950777 and https://help.openai.com/en/articles/9793128
@@ -132,17 +143,19 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     if (!h && r.windows && !freshReading(r,now)) continue;
     if (plans.some(p=>p.tracking && (h?.marker ? p.tracking.marker === h.marker : p.tracking.provider === r.source))) continue;
     const go = goWindow(r,now);
-    if (r.source==="opencodego" && !go && !h?.marker) continue;
+    if (r.source==="opencodego" && (r.opencodeOrigin==="local" || (!go && !h?.marker))) continue;
     const name = (h?.plan ?? r.plan ?? (go ? "Go" : null))?.trim().replace(/\s+/g," ");
     if (!name || /^(unknown|n\/a|none|未知|—|-|free|free tier|免费版?|hobby)$/i.test(name)) continue;
     const brand = sourceLabelOf(r.source);
     const plan = name.replace(/^(plus|pro|max|ultra)\b/i, tier=>tier[0].toUpperCase()+tier.slice(1).toLowerCase());
     const raw = plan.toLowerCase().startsWith(brand.toLowerCase()) ? plan : brand + " " + plan;
-    const account = (r.accountName || go) && rows.some(other=>other !== r && other.source === r.source)
+    const chooseGo = hasGoTiers(r.source,name);
+    const account = (r.accountName || chooseGo) && rows.some(other=>other !== r && other.source === r.source)
       ? (r.displayName ?? r.accountName ?? brand).slice(-17) : undefined;
     const suffix = account ? " · " + account : "";
-    const label = Array.from(raw).slice(0,48-suffix.length).join("") + suffix;
+    const label = chooseGo ? goLabel("Go",account) : Array.from(raw).slice(0,48-suffix.length).join("") + suffix;
     if (known.has(label.toLowerCase())) continue;
+    if (chooseGo && goOptions.some(t=>known.has(goLabel(t.name,account).toLowerCase()))) continue;
     known.add(label.toLowerCase());
     const source = LOG_SOURCES.find(id=>id === r.source || (r.source === "minimax" && id === "minimaxcode") ||
       (r.source === "opencodego" && id === "opencode")) ?? "";
@@ -150,7 +163,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     result.push({
       key: JSON.stringify([r.id ?? r.source,label,date.renewal,h?.marker]), label, source, account,
       tracking:trackingOf(h),
-      goOptions:go && /^(opencode )?go$/i.test(name) ? goOptions : undefined,
+      goOptions:chooseGo ? goOptions : undefined,
       monthlyReset:go?.resetAt && go.resetAt>now && go.resetAt<7289654400000 ? localDate(go.resetAt) : undefined,
       previousExpiry:!date.renewal && h?.previous_until && h.previous_until>now ? localDate(h.previous_until) : undefined,
       origin:h ? "login" : "quota", ...date, ...listPrice(r.source,name),

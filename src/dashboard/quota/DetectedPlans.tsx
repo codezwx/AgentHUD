@@ -2,10 +2,11 @@ import { useState } from "react";
 import { AnalysisSelect } from "../AnalysisSelect";
 import { useI18n } from "../../i18n";
 import type { Currency } from "../../types";
-import { parseCents, receiptFields, validDay, type Detected } from "./planDetection";
+import { goLabel, parseCents, receiptFields, validDay, type Detected, type GoTier } from "./planDetection";
 import type { Plan } from "./SubscriptionBook";
 
 type Draft = {
+  goTier?:GoTier;
   amount:string; currency:Currency; renewal:string; annual:boolean; checked:boolean;
   price:"list" | "receipt" | "manual"; date:"detected" | "receipt" | "manual"; pasteError?:boolean;
 };
@@ -18,10 +19,27 @@ function initial(row:Detected, zh:boolean):Draft {
   };
 }
 
+function labelFor(row:Detected, draft:Draft) {
+  return row.goOptions && draft.goTier ? goLabel(draft.goTier,row.account) : row.label;
+}
+
+// Only replace an automatic quote. A separate tier is needed for discounts,
+// non-USD payments and terms with no published price.
+function quoteFor(row:Detected, draft:Draft):Partial<Draft> {
+  if (draft.price!=="list" && draft.amount) return {};
+  const tier=row.goOptions?.find(t=>t.name===draft.goTier);
+  const quote = row.goOptions ? (draft.annual ? tier?.year : tier?.month)
+    : draft.annual ? row.yearly : row.monthly.length===1 ? row.monthly[0] : undefined;
+  return quote && draft.currency==="usd"
+    ? {amount:quote.toFixed(2),price:"list"} : {amount:"",price:"manual"};
+}
+
 function asPlan(row:Detected, draft:Draft):Plan | null {
   const cents = parseCents(draft.amount);
   if (cents == null || !validDay(draft.renewal)) return null;
-  return { id:"", label:row.label, source:row.source, currency:draft.currency, cents, annual:draft.annual,
+  // The local label reflects the user's selection. The server still verifies
+  // the original account marker and the product name returned by OpenCode.
+  return { id:"", label:labelFor(row,draft), source:row.source, currency:draft.currency, cents, annual:draft.annual,
     renewal:draft.renewal, remind:false, tracking:row.tracking };
 }
 
@@ -56,11 +74,11 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
       const patch = (fields:Partial<Draft>) => setChanges(old=>({...old,
         [row.key]:{...d, checked:false, pasteError:false, ...fields}}));
       const amounts = d.annual ? (row.yearly ? [row.yearly] : []) : row.monthly;
-      const go = (row.goOptions ?? []).flatMap(t=>{
+      const go = (row.goOptions ?? []).map(t=>{
         const price=d.annual ? t.year : t.month;
-        if (!price) return [];
         const unit=t.name==="Go Teams" ? (zh ? "/人" : "/seat") : "";
-        return [{value:String(price),label:t.name+" $"+price+unit}];
+        const quote=price ? " $"+price+unit : (zh ? " · 待填金额" : " · Enter payment");
+        return {value:t.name,label:t.name+(d.currency==="usd" ? quote : "")};
       });
       const cycle = d.annual ? "year" : "month";
       const dateLabel = !d.renewal ? (zh ? "待补日期" : "Date needed")
@@ -73,14 +91,15 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
         <label className="db-detected__label">
           <input type="checkbox" checked={d.checked} disabled={!plan || busy}
             onChange={e=>patch({checked:e.target.checked})} />
-          <span><b>{row.label}</b><small>{row.tracking ? (row.renewal ? (zh ? "同步套餐和日期" : "Sync tier & date") : (zh ? "仅同步套餐" : "Sync tier only"))
+          <span><b>{labelFor(row,d)}</b><small>{row.goOptions && row.tracking ? (zh ? "已识别账号 · 档位按账单选择" : "Account found · Choose your billed tier")
+            : row.tracking ? (row.renewal ? (zh ? "同步套餐和日期" : "Sync tier & date") : (zh ? "仅同步套餐" : "Sync tier only"))
             : row.origin === "login" ? (zh ? "本机登录 · 未关联" : "Local login · Unlinked")
             : (zh ? "额度记录 · 未关联" : "Quota history · Unlinked")}</small></span>
         </label>
         <div className="db-detected__amount">
           <small data-warn={!d.amount || d.price === "list" || d.pasteError}>
             {d.pasteError ? (zh ? "未识别实付或日期" : "No receipt fields found")
-              : !d.amount && d.currency==="usd" && (amounts.length || go.length) ? (zh ? "选择参考价" : "Choose list price")
+              : !d.amount && d.currency==="usd" && (amounts.length || (go.length && !d.goTier)) ? (zh ? "选择参考价" : "Choose list price")
               : !d.amount ? (zh ? "待补金额" : "Amount needed")
               : d.price === "list" ? (zh ? "参考价 · 待核对" : "List price · verify")
               : d.price === "receipt" ? (zh ? "账单实付" : "Receipt payment") : (zh ? "每期实付" : "Amount paid")}
@@ -88,7 +107,11 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
           <div>
             <AnalysisSelect name={row.label+(zh ? " 币种" : " currency")} disabled={busy} value={d.currency}
               options={[{value:"cny",label:"CNY"},{value:"usd",label:"USD"}]}
-              onChange={v=>{if (v!==d.currency) patch({currency:v as Currency,price:"manual",amount:""});}} />
+              onChange={v=>{
+                if (v===d.currency) return;
+                const reset={currency:v as Currency,price:"manual" as const,amount:""};
+                patch(row.goOptions ? {...reset,...quoteFor(row,{...d,...reset})} : reset);
+              }} />
             <input className="db-search" aria-label={row.label+(zh ? " 金额" : " amount")} inputMode="decimal" disabled={busy}
               value={d.amount} placeholder="0.00" aria-invalid={!!d.amount && parseCents(d.amount)==null}
               onChange={e=>patch({amount:e.target.value,price:"manual"})}
@@ -99,15 +122,20 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
                 const fields = receiptFields(text);
                 if (!fields.amount && !fields.renewal) return patch({pasteError:true});
                 const changed = fields.annual !== undefined && fields.annual !== d.annual;
+                const recalculated=changed && !fields.amount && d.price==="list"
+                  ? (row.goOptions ? quoteFor(row,{...d,...fields}) : {amount:""}) : {};
                 patch({...fields, date:fields.renewal ? "receipt" : d.date,
-                  amount:fields.amount ?? (changed && d.price === "list" ? "" : d.amount), price:fields.amount ? "receipt" : d.price});
+                  price:fields.amount ? "receipt" : d.price, ...recalculated});
               }} />
           </div>
-          {!!go.length && d.currency==="usd" && <div className="db-detected__go">
-            <AnalysisSelect name={row.label+(zh ? " 分档参考价" : " Tier list price")}
-              value={d.price==="list" && d.amount ? String(Number(d.amount)) : ""} disabled={busy}
-              options={[{value:"",label:zh ? "选择官方参考价" : "Choose list price"},...go]}
-              onChange={v=>{if (v) patch({amount:Number(v).toFixed(2),price:"list"});}} />
+          {!!go.length && <div className="db-detected__go">
+            <AnalysisSelect name={row.label+(zh ? " 套餐档位" : " Plan tier")}
+              value={d.goTier ?? ""} disabled={busy}
+              options={[{value:"",label:zh ? "选择套餐档位" : "Choose tier"},...go]}
+              onChange={v=>{
+                const goTier=row.goOptions?.find(t=>t.name===v)?.name;
+                patch({goTier,...quoteFor(row,{...d,goTier})});
+              }} />
           </div>}
           {!d.amount && d.currency==="usd" && amounts.length>0 && <div>{amounts.map(n=>
             <button key={n} disabled={busy} type="button" className="db-linkbtn"
@@ -118,9 +146,8 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
             options={[{value:"month",label:zh ? "月付" : "Monthly"},{value:"year",label:zh ? "年付" : "Yearly"}]}
             onChange={v=>{
               if (v===cycle) return;
-              const quote = v==="year" ? row.yearly : row.monthly.length===1 ? row.monthly[0] : undefined;
-              if (d.price !== "list" && d.amount) patch({annual:v==="year"});
-              else patch({annual:v==="year",amount:quote && d.currency==="usd" ? quote.toFixed(2) : "",price:quote ? "list" : "manual"});
+              const annual=v==="year";
+              patch({annual,...quoteFor(row,{...d,annual})});
             }} />
         </div>
         <label><small data-warn={!d.renewal}>{dateLabel}</small>

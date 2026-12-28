@@ -34,6 +34,7 @@ const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:
   insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
   { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
 let saved = [], opened, tier = "Plus", marker = "first", multi = false, desktop = "";
+let goHints = [];
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
@@ -46,6 +47,7 @@ mockIPC((cmd, args) => {
     ] };
     case "subscription_login_status": return {codex:"local",cursor:"unverified",claude:"missing"};
     case "subscription_hints": return [
+      ...(args.sources.includes("opencodego") ? goHints : []),
       ...(args.codex ? [{source:"codex",plan:tier,marker,until:new Date(2029,3,12,12).getTime()}] : []),
       ...(desktop ? [{source:"cursor",plan:desktop,marker:"local-cursor",cached_status:desktop==="Free"?"unpaid":"active",until:null}] : []),
       ...(multi && args.claude && args.sources.includes("cursor") ? [
@@ -267,12 +269,63 @@ async function run() {
   await pause(); await pause();
   if (!find(".db-plans").open) { find(".db-plans summary").click(); await pause(); }
   check(!field("OpenCode Go 金额").value && !field("OpenCode Go 日期").value,"no inferred payment or renewal");
-  await choose("OpenCode Go 分档参考价","Go Plus $40");
+  await choose("OpenCode Go 套餐档位","Go Plus $40");
   check(field("OpenCode Go 金额").value==="40.00","Go Plus monthly list price");
   await choose("OpenCode Go 周期","年付");
-  check(!field("OpenCode Go 金额").value,"no monthly price carried over");
-  await choose("OpenCode Go 分档参考价","Go $108");
+  check(field("OpenCode Go 金额").value==="432.00" && menu("OpenCode Go 套餐档位").innerText.includes("Go Plus"),"retain annual Go Plus tier");
+  await choose("OpenCode Go 套餐档位","Go $108");
   check(field("OpenCode Go 金额").value==="108.00" && !field("OpenCode Go 日期").value && !saved.length,"Go annual price with no reset used as renewal");
+  await choose("OpenCode Go 套餐档位","Go Teams · 待填金额");
+  check(!field("OpenCode Go 金额").value,"no invented Teams annual quote");
+  await choose("OpenCode Go 周期","月付");
+  check(field("OpenCode Go 金额").value==="20.00","Teams per seat monthly quote");
+  await choose("OpenCode Go 币种","CNY");
+  check(!field("OpenCode Go 金额").value && menu("OpenCode Go 套餐档位").innerText.includes("Go Teams"),"do not convert dollar quote to yuan");
+  await choose("OpenCode Go 套餐档位","Go Plus");
+  await choose("OpenCode Go 币种","USD");
+  check(field("OpenCode Go 金额").value==="40.00","restore USD tier quote");
+  const bill = new DataTransfer();
+  bill.setData("text/plain","Amount paid USD 390.00\nBilled annually\nRenews on 2029-05-20");
+  field("OpenCode Go 金额").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:bill}));
+  await pause();
+  check(field("OpenCode Go 金额").value==="390.00" && menu("OpenCode Go 套餐档位").innerText.includes("Go Plus"),"discount receipt keeps selected tier");
+
+  // Exercise the same two official accounts with and without fresh monthly data.
+  const goSamples = [1,2].map(i=>({ts:now,resetAt:now+i*86400000,plan:"Go"}));
+  const goNow = Math.max(...goSamples.map(s=>s.ts));
+  const goRows = goSamples.map((s,i)=>({source:"opencodego",id:"opencodego:"+i,
+    opencodeOrigin:"official",displayName:i?"Beta":"Alpha",windows:[{key:"monthly",samples:[s]}]}));
+  goHints = goSamples.map((s,i)=>({source:"opencodego",row:i,marker:"account-"+i,plan:s.plan,until:null})).reverse();
+  const displayGo = async at=>{
+    root.render(<I18nProvider><SubscriptionBook now={at} sources={["opencodego"]} series={goRows} /></I18nProvider>);
+    await pause(); await pause();
+  };
+  await displayGo(goNow+16*60000);
+  const a="OpenCode Go · Alpha ", b="OpenCode Go · Beta ";
+  for (const name of [a,b]) {
+    check(menu(name+"币种").innerText.includes("USD") && !!menu(name+"套餐档位"),"identified Go keeps USD and tier controls");
+    check(!field(name+"金额").value && !field(name+"日期").value,"old samples never supply price or renewal");
+  }
+  await choose(a+"套餐档位","Go Plus $40");
+  await choose(b+"套餐档位","Go $10");
+  await choose(a+"周期","年付");
+  await displayGo(goNow);
+  check(field(a+"金额").value==="432.00" && field(b+"金额").value==="10.00","separate tier and cycle per account after refresh");
+  check(!field(a+"日期").value && !field(b+"日期").value,"neither reset is a renewal");
+  await setInput(field(b+"金额"),"8.75");
+  await choose(b+"周期","年付");
+  check(field(b+"金额").value==="8.75","manual amount survives cycle switch");
+  await choose(b+"周期","月付");
+  await setInput(field(a+"日期"),"2029-05-20");
+  await setInput(field(b+"日期"),"2029-06-15");
+  button("全选完整项").click(); await pause();
+  button("确认添加 (2)").click(); await pause(); await pause();
+  const first=saved.find(p=>p.tracking?.marker==="account-0"), second=saved.find(p=>p.tracking?.marker==="account-1");
+  check(first?.label==="OpenCode Go Plus · Alpha" && first.annual && first.cents===43200 &&
+    first.tracking.tier==="Go" && first.renewal==="2029-05-20","persist Plus name separately from official product");
+  check(second?.label==="OpenCode Go · Beta" && !second.annual && second.cents===875 &&
+    second.renewal==="2029-06-15" && !find(".db-detected__row"),"second account retains manual payment without duplicate suggestions");
+  check(saved.every(p=>p.currency==="usd" && !p.remind),"USD drafts and reminders remain opt-in");
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

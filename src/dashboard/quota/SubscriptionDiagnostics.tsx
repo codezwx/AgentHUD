@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../../i18n";
 import { sourceLabelOf } from "./model";
-import { goOptions, freshReading, latestSample, listPrice, localDate, type LocalHint, type Reading } from "./planDetection";
+import { goOptions, hasGoTiers, freshReading, latestSample, listPrice, localDate, type LocalHint, type Reading } from "./planDetection";
 import type { Plan } from "./SubscriptionBook";
 import "./subscriptionDiagnostics.css";
 
@@ -42,10 +42,11 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
       const balance=source==="deepseek" && !!r?.platformBalance;
       const monthly=r?.windows?.find(w=>w.key==="monthly")?.samples;
       const sample=monthly?.[monthly.length-1];
-      const go=r?.opencodeOrigin==="official" && fresh && !!sample && sample.ts>=now-900000;
+      const go=source==="opencodego" && r?.opencodeOrigin==="official" && fresh && !!sample &&
+        sample.ts>=now-900000 && sample.ts<=now+60000;
       const tier=h?.plan || (fresh ? r?.plan : "") || (go ? "Go" : "");
       const price=tier && !cached ? listPrice(source,tier).monthly : [];
-      const quote=go && /^(opencode )?go$/i.test(tier)
+      const quote=(go || live) && hasGoTiers(source,tier)
         ? tr("参考价 $","From $")+goOptions[0].month+tr("/月起","/mo")
         : price.length===1 ? tr("参考价 $","List $")+price[0]+tr("/月","/mo") : "";
       const linked=live && plans.some(p=>p.tracking?.marker===h?.marker);
