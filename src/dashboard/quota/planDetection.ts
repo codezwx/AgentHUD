@@ -39,7 +39,7 @@ export function trackingOf(h?:LocalHint) {
   return h?.marker && !freeCursor(h) ? {marker:h.marker,tier:h.plan,provider:h.source} : undefined;
 }
 export type Detected = Pick<Plan, "label" | "source" | "tracking"> & {
-  draftId?:string; draft?:Draft; draftError?:boolean;
+  provider:Reading['source']; draftId?:string; draft?:Draft; draftError?:boolean;
   key:string; account?:string; accountNumber?:number; origin:"login" | "quota"; renewal:string;
   dateKind:"billing" | "cycle" | "expiry" | null;
   monthly:number[]; yearly?:number; previousExpiry?:string; monthlyReset?:string; goOptions?:typeof goOptions;
@@ -197,7 +197,7 @@ export function detectPlans(readings:Reading[], plans:Plan[], hints:LocalHint[],
     result.push({
       key: JSON.stringify([r.id ?? r.source,draftLabel,date.renewal,h?.marker]), label, source, account,
       accountNumber:goAccount?.number,
-      draftId:h?.draft_id, draft:h?.draft, draftError:h?.draft_error,
+      provider:r.source,draftId:h?.draft_id, draft:h?.draft, draftError:h?.draft_error,
       tracking:trackingOf(h),
       goOptions:chooseGo ? goOptions : undefined,
       monthlyReset:go?.resetAt && go.resetAt>now && go.resetAt<7289654400000 ? localDate(go.resetAt) : undefined,
@@ -220,23 +220,40 @@ export function parseCents(text: string) {
   return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
 }
 
-// Only consume explicit receipt lines pasted by the user. Never store raw text.
+// Keep payment, discount and renewal independent. Never use invoice dates,
+// payment deadlines, inferred exchange rates or quota resets as renewals.
 export function receiptFields(text:string) {
   const fields:{amount?:string; currency?:Currency; renewal?:string; annual?:boolean} = {};
   if (text.length > 16000) return fields;
-  const amounts = [...text.matchAll(/(?:实付(?:金额)?|实际支付|已支付|amount paid|total paid)\s*[:：]?\s*(USD|CNY|RMB|\$|¥|￥)\s*(\d{1,9}(?:\.\d{1,2})?)(?![.,\d])/gi)];
-  if (amounts.length === 1) {
-    fields.amount = amounts[0][2];
-    fields.currency = /^(\$|usd)$/i.test(amounts[0][1]) ? "usd" : "cny";
+  text = normalizeBill(text);
+  const paid = receiptMoney(text,"实付(?:金额)?|实际支付|已支付|实收金额|amount paid|total paid|payment received|you paid");
+  if (paid) Object.assign(fields,paid);
+  const dates = [...text.matchAll(/(?:下次续费(?:日期|时间)?|续费日期|到期时间|到期日|下次扣款(?:日期)?|next billing date|next renewal(?: date)?|next payment(?: date)?|renews on|expires on)\s*[:：]?\s*(?:(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})(?!\d)|([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})\b)/gi)];
+  if (dates.length===1) {
+    const [,y,m,d,month,day,year] = dates[0];
+    const names = "january february march april may june july august september october november december".split(" ");
+    const index = month && names.findIndex(n=>n===month.toLowerCase() || n.slice(0,3)===month.toLowerCase())+1;
+    const value = [y??year,(m??String(index)).padStart(2,"0"),(d??day).padStart(2,"0")].join("-");
+    if (validDay(value)) fields.renewal = value;
   }
-  const dates = [...text.matchAll(/(?:下次续费|续费日期|到期时间|到期日|下次扣款|next billing date|next renewal|renews on|expires on)\s*[:：]?\s*(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})(?!\d)/gi)];
-  if (dates.length === 1) {
-    const [,y,m,d] = dates[0];
-    const day = [y,m.padStart(2,"0"),d.padStart(2,"0")].join("-");
-    if (validDay(day)) fields.renewal = day;
-  }
-  const annual = /年付|按年支付|billed (annually|yearly)/i.test(text);
-  const monthly = /月付|按月支付|billed monthly/i.test(text);
+  const annual = /年付|按年支付|包年|\b(?:annual(?:ly)?|yearly)\b|\/year\b/i.test(text);
+  const monthly = /月付|按月支付|包月|\bmonthly\b|\/month\b/i.test(text);
   if (annual !== monthly) fields.annual = annual;
   return fields;
+}
+
+export function normalizeBill(text:string) {
+  return text.normalize("NFKC").replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu,"")
+    .replace(/\bUS\$/gi,"USD").replace(/\b(USD|RMB|CNY)\s*[$¥]/gi,"$1 ");
+}
+
+export function receiptMoney(text:string,labels:string) {
+  const pattern=new RegExp("(?:^|[^a-z])(?:"+labels+")\\s*[:：]?\\s*(?:(USD|CNY|RMB|\\$|¥)\\s*([\\d,.]+)|([\\d,.]+)\\s*(USD|CNY|RMB|元))","gi");
+  const hits=[...text.matchAll(pattern)];
+  if (hits.length!==1) return;
+  const [,before,left,right,after]=hits[0];
+  const raw=left??right;
+  if (!/^(?:\d{1,9}|\d{1,3}(?:,\d{3}){1,2})(?:\.\d{1,2})?$/.test(raw)) return;
+  const currency:Currency=/^(usd|\$)$/i.test(before??after) ? "usd":"cny";
+  return {amount:raw.replace(/,/g,""),currency};
 }

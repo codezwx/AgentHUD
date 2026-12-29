@@ -314,6 +314,30 @@ async function run() {
   };
   await displayGo(goNow+16*60000);
   const a="OpenCode Go · Alpha ", b="OpenCode Go · Beta ";
+  const pasteBill=async()=>{
+    button("导入账单").click(); await pause();
+    const receipt=new DataTransfer();
+    receipt.setData("text/plain","OpenCode Go Plus\nList price $432\nDiscount -$42\nAmount paid $390.00\nBilled annually\nNext renewal: Mar 31, 2029");
+    find(".db-receipt textarea").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:receipt}));
+    await pause();
+    check(find(".db-receipt").innerText.includes("$390.00") && find(".db-receipt").innerText.includes("$42") &&
+      menu("账单归属").innerText.includes("请选择"),"payment preview requires a choice between two accounts");
+  };
+  await pasteBill();
+  check(!drafts.size && !saved.length,"preview writes nothing");
+  button("重新识别").click(); await pause();
+  const namedReceipt=new DataTransfer();
+  namedReceipt.setData("text/plain","OpenCode Go\nAccount: Beta\nAmount paid $10.00");
+  find(".db-receipt textarea").dispatchEvent(new ClipboardEvent("paste",{bubbles:true,cancelable:true,clipboardData:namedReceipt}));
+  await pause();
+  check(menu("账单归属").innerText.includes("Beta") && !drafts.size,"explicit unique account alias only preselects");
+  button("收起账单识别").click(); await pause();
+  await pasteBill();
+  await choose("账单归属","草稿 · #1 · OpenCode Go · Alpha");
+  button("填入草稿").click();await pause();
+  check(field(a+"金额").value==="390.00" && field(a+"日期").value==="2029-03-31" &&
+    menu(a+"套餐档位").innerText.includes("Go Plus") && !field(b+"金额").value && !saved.length,"fill chosen account only");
+  field(a+"清除草稿").click(); await pause();
   const reopen = async ()=>{
     root.render(null); await pause();
     await displayGo(goNow,[1,0]);
@@ -423,6 +447,12 @@ async function run() {
   check(saved.find(p=>p.label.endsWith("Alpha")).tracking?.marker==="account-0","relink uses the selected account, not list position");
   button("关联当前 #2 · Beta · Go").click(); await pause();
   check(saved.find(p=>p.label.endsWith("Beta")).tracking?.marker==="account-1","second account independently relinked");
+  await pasteBill();
+  await choose("账单归属","更新 · OpenCode Go Plus · Alpha");
+  button("填入编辑表单").click(); await pause();
+  check(find(".db-plan-fields input[inputmode=decimal]").value==="390.00" &&
+    find(".db-plan-fields input[type=date]").value==="2029-03-31" && saved[0].cents===43200,"existing record awaits confirmation");
+  find(".db-plan-actions .db-linkbtn").click(); await pause();
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

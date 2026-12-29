@@ -22,6 +22,7 @@ const bundle = buildSync({
   entryPoints: [surface === "island" ? "scripts/island-memory.fixture.js"
     : surface === "task-dashboard" ? "scripts/task-dashboard.fixture.jsx" : "scripts/window-memory.fixture.js"],
   conditions: ["style"],
+  external:["pdfjs-dist","pdfjs-dist/*"],
   bundle:true,write:false,format:"iife",minify:true,outdir:"out",jsx:"automatic",
   define:{TEST_SURFACE:JSON.stringify(surface),TEST_TICKS:String(ticks),TEST_SOAK:String(soak),"process.env.NODE_ENV":'"production"',"import.meta.env.DEV":"false"},
   loader:{".png":"dataurl",".svg":"dataurl",".woff2":"dataurl",".webp":"dataurl"},

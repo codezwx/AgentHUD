@@ -263,7 +263,18 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
       </p>
     )}
     {plans && <div hidden={!!edit}>
-      <DetectedPlans rows={suggestions} busy={busy || !!refreshing} limit={128-plans.length} onSave={importPlans} />
+      <DetectedPlans rows={suggestions} busy={busy || !!refreshing} limit={128-plans.length} onSave={importPlans} plans={sorted}
+        onBill={(p,bill)=>{
+          const {fields,provider,tier}=bill;
+          const name=provider ? [sourceLabelOf(provider),tier].filter(Boolean).join(" ") : "";
+          const label=p && bill.goTier && /^OpenCode Go(?: Plus| Teams)?(?: · |$)/.test(p.label)
+            ? p.label.replace(/^OpenCode Go(?: Plus| Teams)?/,name) : p?.label??name;
+          start(p);
+          setEdit(prev=>prev && {...prev,label,
+            currency:fields.currency??prev.currency,annual:fields.annual??prev.annual,renewal:fields.renewal??prev.renewal});
+          if(fields.amount) setAmount(fields.amount);
+          requestAnimationFrame(()=>document.querySelector(".db-plan-fields")?.scrollIntoView({block:"nearest"}));
+        }} />
     </div>}
     {error && <p role="alert">{t.error} <button type="button" className="db-btn" onClick={() => {setError(false);setReload(r => r+1);}}>{t.retry}</button></p>}
     {conflict && <p role="alert">{zh ? "记录已更新，请重新打开编辑后保存。" : "This plan changed. Reopen the editor before saving."}</p>}

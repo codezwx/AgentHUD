@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import { withDesktopModule } from "./desktop-ssr-loader.mjs";
 
+await withDesktopModule("/src/dashboard/quota/receipt.ts",({readBill})=>{
+  const go=readBill("OpenCode Go Plus\nList price: $432\nDiscount: -$42\nAmount paid: USD 390.00\nBilled annually\nInvoice date 2028-02-01\nNext billing date: February 28, 2029");
+  assert.deepEqual(go.fields,{amount:"390.00",currency:"usd",annual:true,renewal:"2029-02-28"});
+  assert.deepEqual([go.provider,go.goTier,go.original.amount,go.discount.amount],["opencodego","Go Plus","432","42"]);
+  const cn=readBill("OpenCode Go Teams\n实 付 金 额：1,299.99元\n下次续费日期：2029年3月2日\n月付");
+  assert.deepEqual(cn.fields,{amount:"1299.99",currency:"cny",annual:false,renewal:"2029-03-02"});
+  assert.equal(cn.goTier,"Go Teams");
+  assert.equal(readBill("Amount due $50\nInvoice date 2028-03-02\n月额度重置 2029-01-01"),undefined);
+  assert.equal(readBill("Cursor Pro\nClaude Max\nAmount paid $10"),undefined);
+  assert.equal(readBill("实付 ¥1.20\n实付 ¥2.50"),undefined);
+  assert.equal(readBill("实付 -¥3.50"),undefined);
+  assert.equal(readBill("Claude Pro\nAmount paid USD 28.01\nRenews on 2028-02-30").fields.renewal,undefined);
+});
+
 await withDesktopModule("/src/dashboard/quota/SubscriptionBook.tsx", ({ parseCents, renewalDays, planTotals, renewalSummary, nextDate, activePlan }) => {
   assert.equal(nextDate({renewal:"2028-01-31"}),"2028-02-29");
   assert.equal(nextDate({renewal:"2028-02-29",anchor:31}),"2028-03-31");

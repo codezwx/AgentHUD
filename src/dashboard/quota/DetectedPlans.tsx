@@ -1,8 +1,10 @@
+import { ReceiptImport } from "./ReceiptImport";
+import { readBill, type Bill } from "./receipt";
 import { useState } from "react";
 import { AnalysisSelect } from "../AnalysisSelect";
 import { useI18n } from "../../i18n";
 import type { Currency } from "../../types";
-import { goLabel, parseCents, receiptFields, validDay, type Detected } from "./planDetection";
+import { goLabel, parseCents, validDay, type Detected } from "./planDetection";
 import type { Plan } from "./SubscriptionBook";
 import { writeDraft, type Draft } from "./subscriptionDrafts";
 
@@ -40,7 +42,8 @@ function asPlan(row:Detected, draft:Draft):Plan | null {
     renewal:draft.renewal, remind:false, tracking:row.tracking };
 }
 
-export function DetectedPlans({ rows, busy, limit, onSave }: {
+export function DetectedPlans({ rows, busy, limit, onSave, plans, onBill }: {
+  plans:Plan[];onBill:(plan:Plan|undefined,bill:Bill)=>void;
   rows:Detected[]; busy:boolean; limit:number; onSave:(plans:Plan[])=>Promise<boolean>;
 }) {
   const zh = useI18n().locale === "zh";
@@ -56,7 +59,19 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
     const draft = saved ? {...saved,renewal:saved.date==="detected" ? row.renewal : saved.renewal} : initial(row,zh);
     // Confirmation is for the visible name and number, not just the login.
     const checkKey = JSON.stringify([row.key,row.label,row.accountNumber]);
-    return { row, key, draft, saved, change, checkKey, plan:asPlan(row,draft) };
+    const uncheck = () => setChecked(old=>old.filter(key=>key!==checkKey));
+    const update = (value:Draft | null) => {
+      uncheck();
+      setPasteError(undefined);
+      const next = {value,saving:!!row.draftId};
+      setChanges(old=>({...old,[key]:next}));
+      if (!row.draftId) return;
+      const finish = (failed?:Change["failed"]) => setChanges(old=>old[key]!==next ? old : {
+        ...old,[key]:{value:failed==="clear" ? draft : value,failed},
+      });
+      void writeDraft(row.draftId,value).then(()=>finish(),()=>finish(value ? "save" : "clear"));
+    };
+    return { row, key, draft, saved, change, checkKey, plan:asPlan(row,draft),uncheck,update };
   });
   const complete = items.flatMap(({row,checkKey,plan})=>plan ? [{row,checkKey,plan}] : []);
   const selected = complete.filter(i=>checked.includes(i.checkKey));
@@ -65,8 +80,19 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
   const all = complete.length > 0 && complete.length === selected.length;
   const warning = cleanupFailed && <p role="alert" className="db-set-note">{zh
     ? "订阅已添加，但本机草稿清理失败。" : "Plans added, but local drafts could not be removed."}</p>;
-  if (!rows.length) return warning || null;
-  return <section className="db-detected">
+  const fill = (row:Detected,bill:Bill) => {
+    const item=items.find(i=>i.row===row);
+    if(!item) return;
+    const {draft:d,update}=item, {fields}=bill;
+    const next:Draft={...d,...fields,goTier:row.goOptions ? bill.goTier??d.goTier : undefined,
+      price:fields.amount?"receipt":d.price,date:fields.renewal?"receipt":d.date};
+    if (!fields.amount && d.price==="list" && (next.goTier!==d.goTier || next.annual!==d.annual))
+      Object.assign(next,quoteFor(row,next));
+    update(next);
+  };
+  const importer=<ReceiptImport rows={rows} plans={plans} busy={busy} fill={fill} edit={onBill}/>;
+  if (!rows.length) return <>{importer}{warning}</>;
+  return <>{importer}<section className="db-detected">
     {warning}
     <div className="db-detected__head">
       <strong>{zh ? "自动识别" : "Detected plans"} · {rows.length}</strong>
@@ -80,19 +106,7 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
     {rows.some(row=>row.goOptions) && <p className="db-set-note">{zh
       ? "OpenCode 只返回额度。请按账单选择档位和周期，团队价为单人价。多月预付期间额度也会每月重置。"
       : "OpenCode reports quota only. Check your tier and term. Teams prices are per seat. Quota resets monthly even on prepaid terms."}</p>}
-    {items.map(({row,key,draft:d,saved,change,plan,checkKey})=>{
-      const uncheck = () => setChecked(old=>old.filter(key=>key!==checkKey));
-      const update = (value:Draft | null) => {
-        uncheck();
-        setPasteError(undefined);
-        const next = {value,saving:!!row.draftId};
-        setChanges(old=>({...old,[key]:next}));
-        if (!row.draftId) return;
-        const finish = (failed?:Change["failed"]) => setChanges(old=>old[key]!==next ? old : {
-          ...old,[key]:{value:failed==="clear" ? d : value,failed},
-        });
-        void writeDraft(row.draftId,value).then(()=>finish(),()=>finish(value ? "save" : "clear"));
-      };
+    {items.map(({row,key,draft:d,saved,change,plan,checkKey,uncheck,update})=>{
       const patch = (fields:Partial<Draft>) => update({...d,...fields});
       const amounts = d.annual ? (row.yearly ? [row.yearly] : []) : row.monthly;
       const go = (row.goOptions ?? []).map(t=>{
@@ -159,13 +173,9 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
                 const text = e.clipboardData.getData("text/plain");
                 if (parseCents(text) != null) return;
                 e.preventDefault();
-                const fields = receiptFields(text);
-                if (!fields.amount && !fields.renewal) { uncheck(); setPasteError(key); return; }
-                const changed = fields.annual !== undefined && fields.annual !== d.annual;
-                const recalculated=changed && !fields.amount && d.price==="list"
-                  ? (row.goOptions ? quoteFor(row,{...d,...fields}) : {amount:""}) : {};
-                patch({...fields, date:fields.renewal ? "receipt" : d.date,
-                  price:fields.amount ? "receipt" : d.price, ...recalculated});
+                const bill=readBill(text);
+                if (!bill || bill.provider && bill.provider!==row.provider) { uncheck(); setPasteError(key); return; }
+                fill(row,bill);
               }} />
           </div>
           {!!go.length && <div className="db-detected__go">
@@ -217,5 +227,5 @@ export function DetectedPlans({ rows, busy, limit, onSave }: {
           }
         }}>{zh ? "确认添加" : "Add selected"} ({selected.length})</button>
     </div>
-  </section>;
+  </section></>;
 }

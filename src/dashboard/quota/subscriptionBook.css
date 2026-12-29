@@ -49,6 +49,15 @@
 .db-plan-compare__track { flex-basis:100%; height:6px; border-radius:4px; background:var(--db-row-border); }
 .db-plan-compare__track i { display:block; height:100%; border-radius:inherit; background:var(--db-accent); }
 
+.db-receipt { margin-bottom:12px; }
+.db-receipt__body { display:flex; gap:10px; align-items:center; flex-wrap:wrap; background:var(--db-hover); border-radius:12px; padding:14px; }
+.db-receipt textarea { width:100%; padding:16px; background:transparent; color:var(--db-text); border:1px dashed var(--db-accent); border-radius:8px; resize:vertical; }
+.db-receipt__body dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:10px; width:100%; margin:0; }
+.db-receipt__body dd { margin:4px 0; font-variant-numeric:tabular-nums; font-weight:600; }
+.db-receipt__body :is(small,dt) { font-size:12px; color:var(--db-text-dim); }
+.db-receipt__body small { flex-basis:100%; }
+.db-receipt__body .db-analysis-select { max-width:100%; min-width:min(210px,100%); }
+
 .db-detected {
   background:var(--db-hover); padding:14px; border:1px solid var(--db-row-border);
   border-radius:12px; margin-bottom:12px;
