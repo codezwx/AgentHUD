@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import {readFileSync,readdirSync} from "node:fs";
+import {gunzipSync} from "node:zlib";
 import { withDesktopModule } from "./desktop-ssr-loader.mjs";
 
 await withDesktopModule("/src/speed/officeSky.ts", ({officeSky})=>{
@@ -40,7 +42,7 @@ await withDesktopModule("/src/speed/Upstairs.tsx",({occupants,areas})=>{
   assert.notEqual(occupants(all,3,0).length,occupants(all,3,60000).length);
 });
 console.log("Office upstairs passed");
-await withDesktopModule("/src/speed/outfit.ts",({garment,dyes,look,saveLook,customLook})=>{
+await withDesktopModule("/src/speed/outfit.ts",({garment,dyes,look,saveLook,customLook,suit,defaultLook})=>{
   assert.equal(garment("topwear","idle"),1);
   assert.equal(garment("portrait","seated"),2);
   for(const part of ["face","eyelids","neck","front hair","irides.left"]) assert.equal(garment(part,"idle"),0);
@@ -52,6 +54,45 @@ await withDesktopModule("/src/speed/outfit.ts",({garment,dyes,look,saveLook,cust
     assert.equal(customLook("gpt",[]),undefined);
     assert.equal(customLook("gpt",[{origin:"extra",dir:"dir",id:"local"}]).id,"local");
     assert.equal(look("claude").extra,"");
+    assert.equal(suit("gpt"),0);
+    globalThis.localStorage.getItem=()=>JSON.stringify({extra:"",color:4});
+    assert.equal(look("kimi").color,4);
+    assert.equal(suit("kimi"),0);
+    for(const style of [1,2,3]){
+      saveLook("gpt",{extra:"",color:2,style});
+      assert.equal(suit("gpt"),style);
+      assert.equal(suit("claude"),0);
+    }
+    saveLook("gpt",{extra:"dir",color:0,style:2});
+    assert.equal(suit("gpt"),0);
+    saveLook("gpt",{style:9,extra:"",color:0});
+    assert.equal(suit("gpt"),0);
+    saveLook("gpt",defaultLook);
+    assert.equal(suit("gpt"),0);
   } finally {delete globalThis.localStorage;}
 });
 console.log("Wardrobe passed");
+await withDesktopModule("/src/speed/rig/costume.ts",({dressMesh,fittings})=>{
+  const root=new URL("../public/office-rig/",import.meta.url);
+  const files=readdirSync(root).filter(file=>file.endsWith(".rig"));
+  assert.equal(files.length,17);
+  for(const file of files){
+    const id=file.split("-")[0];
+    const rig=JSON.parse(gunzipSync(readFileSync(new URL(file,root))));
+    const original=rig.parts.map(p=>p.name);
+    const mesh=dressMesh(rig,id);
+    assert.ok(mesh && fittings[id],id);
+    assert.deepEqual(rig.parts.map(p=>p.name),original);
+    assert.ok(mesh.vertices.every(Number.isFinite));
+    assert.ok(mesh.triangles.every(n=>n<mesh.vertexCount));
+    assert.ok(mesh.uv.every(n=>n>=0 && n<=1));
+    assert.ok(mesh.bones.every(n=>n<rig.bones.length));
+    for(let i=0;i<mesh.vertexCount;i++){
+      const row=mesh.weights.slice(i*4,i*4+4);
+      assert.ok(row.every(w=>w>=0));
+      assert.ok(Math.abs(row.reduce((a,b)=>a+b,0)-1)<1e-6);
+    }
+  }
+  assert.equal(dressMesh({landmarks:{}},"gpt"),undefined);
+});
+console.log("17 office garment meshes passed");

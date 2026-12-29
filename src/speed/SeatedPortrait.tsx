@@ -4,6 +4,30 @@ import { RigPlayer } from "./rig/RigPlayer";
 import { typingAdapter, TypingMotion } from "./rig/typingPose";
 import { intensityForTps } from "./speedModel";
 import "./typing.css";
+import { suit } from "./outfit";
+import { fabricPattern, patternSource, seatedPattern } from "./rig/costume";
+
+// Static typing portraits use the same cell and offsets as the animated mesh.
+export function StillCostume({team}:{team:CharacterId}) {
+  const canvas=useRef<HTMLCanvasElement>(null);
+  const style=suit(team);
+  useLayoutEffect(()=>{
+    if(!style) return;
+    const source=patternSource();
+    const paint=()=>{
+      const image=fabricPattern(style);
+      const ctx=canvas.current?.getContext("2d");
+      if(image && ctx) {
+        ctx.clearRect(0,0,627,627);
+        ctx.drawImage(seatedPattern(image,team),0,0);
+      }
+    };
+    if(source.complete) paint();
+    else source.addEventListener("load",paint);
+    return ()=>source.removeEventListener("load",paint);
+  },[style,team]);
+  return style ? <canvas width={627} height={627} ref={canvas} style={{width:"100%",height:"100%"}}/> : null;
+}
 
 export function SeatedPortrait({
   team,

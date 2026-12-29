@@ -364,7 +364,9 @@ export function Office({
           {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
         </button>}
       {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh, onSplit }} close={closeDevices} />}
-      {menu === "wardrobe" && <Wardrobe {...{zh,packs,adapter,reduced}} close={()=>setMenu(null)} />}
+      {menu === "wardrobe" && <Wardrobe {...{zh,packs,adapter,reduced}}
+        initial={selected ? appearance(selected)?.packId : seats[0] ? appearance(seats[0])?.packId : undefined}
+        back={()=>setMenu("decor")} close={()=>setMenu(null)} />}
       {menu === "decor" && <RoomMenu dress={()=>setMenu("wardrobe")} go={n=>{setArea(n);setMenu(null);select("");}} sky={sky} {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
         <div

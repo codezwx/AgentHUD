@@ -68,6 +68,7 @@ export function Portrait({
       canvas,
       motion: pack?.motion,
       office: true,
+      externalPack: pack?.origin === "extra",
       onStatus: (s) => {
         if (s.phase === "ready") {
           set("ready");
