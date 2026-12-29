@@ -7,6 +7,7 @@ import { ProjectWorkload } from "../src/dashboard/sessions/ProjectWorkload";
 import { TaskHistory } from "../src/dashboard/sessions/TaskHistory";
 import { useSessionsFeed } from "../src/dashboard/sessions/useSessionsData";
 import { TaskCenter } from "../src/dashboard/sessions/TaskCenter";
+import { SyncDiagnostics, compatibility } from "../src/dashboard/SyncDiagnostics";
 import { LiveSpeedSettings } from "../src/dashboard/settings/LiveSpeedSettings";
 import { RemoteTaskBoard } from "../src/dashboard/sessions/RemoteTaskBoard";
 
@@ -46,9 +47,19 @@ function FeedProbe({ paused }) {
   return null;
 }
 let rejectImport = false, rejectDraft = false;
+const features = {serverRevision:1,syncProtocol:15,liveProtocol:1,websocket:true,taskCounts:true,taskRows:true};
+let diagnostic = {status:"unreported",knownRevision:1,capabilities:null}, probes=0, snapshots=0;
+let liveMode="ws", showPeers=true;
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
+    case "sync_server_diagnostics": probes++; return diagnostic;
+    case "sync_live_diagnostics":
+      snapshots++;
+      return {status:liveMode,ageMs:1250,sharing:true,details:false,peers:showPeers?[
+        {id:"other",protocol:1,included:true,counts:true,details:false},
+        {id:"unknown",protocol:null,included:false,counts:false,details:false}
+      ]:[]};
     case "get_live_sessions": {
       calls++;
       if(calls===2) throw Error("offline");
@@ -540,6 +551,29 @@ async function run() {
   check(calls===2,"archive pauses live requests");
   root.render(<FeedProbe paused={false}/>);await pause();
   check(calls===3 && !feedState.error && !!feedState.feed,"refresh recovers after archive");
+  const renderCheck = paused => root.render(<I18nProvider><SyncDiagnostics
+    localId="here" paused={paused} devices={[{device_id:"here",record_count:2},{device_id:"other",device_name:"Studio"}]}/>
+  </I18nProvider>);
+  renderCheck(true); await pause();
+  check(!probes && !snapshots,"paused diagnostics do not run");
+  renderCheck(false); await pause();
+  const cardText=()=>find(".db-diagnostic").textContent;
+  check(cardText().includes("未上报版本") && cardText().includes("已连接") &&
+    cardText().includes("未确认") && !cardText().includes("不支持"),"legacy server keeps live evidence");
+  check(["Studio","客户端兼容","已收到计数","客户端版本未上报","未纳入范围"].every(x=>cardText().includes(x)),"device scope and protocol");
+  check(cardText().includes("已有本机同步记录"),"legacy sync evidence");
+  diagnostic={status:"ok",knownRevision:1,capabilities:features};
+  liveMode="http"; showPeers=false;
+  button("重新检测").click(); await pause();
+  check(probes===2 && cardText().includes("协议兼容") && cardText().includes("R1") &&
+    cardText().includes("v15") && cardText().includes("本机未开启"),"retry and separate local consent");
+  check(cardText().includes("回退到 HTTP") && cardText().includes("暂无其他实时在线设备"),"proxy fallback and no peers");
+  for(const delta of [{websocket:false},{liveProtocol:2},{taskRows:null},{taskCounts:false,taskRows:false},{syncProtocol:14}]){
+    check(compatibility({...diagnostic,capabilities:{...features,...delta}},false)[0]==="warn","partial upgrade");
+  }
+  diagnostic={status:"identity",knownRevision:1,capabilities:null};
+  button("重新检测").click(); await pause();
+  check(cardText().includes("设备身份不一致") && !cardText().includes("协议兼容"),"reject mismatched report");
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

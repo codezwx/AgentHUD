@@ -81,7 +81,7 @@ class SharedPort(unittest.TestCase):
         sock, ws, events = self.websocket(a["device_token"])
         self.assertIsInstance(next(events), AcceptConnection)
         counts = dict(waiting=2, errors=0, done=1, interrupted=1)
-        frame = dict(models=[], sessions=1, sessionKeys=["a"*32], streams=0, samples=0, latencySum=0,
+        frame = dict(models=[], sessions=1, sessionKeys=["a"*32], streams=0, samples=0, latencySum=0, officeProtocol=1,
                      taskCounts=dict(counts, title="discard"))
         update = dict(deviceId=a["device_id"], run="test", seq=1, frame=frame)
         sock.sendall(ws.send(TextMessage(data=json.dumps(update))))
@@ -117,4 +117,5 @@ class SharedPort(unittest.TestCase):
         self.assertEqual(peers[0]["frame"]["streamKeys"], ["b"*32])
         self.assertEqual(result["peers"][0]["frame"]["sessionKeys"], ["a"*32])
         self.assertEqual(result["peers"][0]["frame"]["taskCounts"], counts)
+        self.assertEqual(result["peers"][0]["frame"]["officeProtocol"], 1)
         self.assertEqual(peers[0]["frame"]["taskCounts"], counts)

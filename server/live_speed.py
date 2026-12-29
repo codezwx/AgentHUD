@@ -12,6 +12,7 @@ from auth import hash_token
 MAX_BYTES = 64 * 1024
 ACTIVE_TTL = 4
 IDLE_TTL = 15
+OFFICE_FEATURES = frozenset(("counts", "rows"))
 
 
 def number(value, maximum=1e9):
@@ -109,6 +110,10 @@ def clean(frame):
                 samples=count(frame.get("samples")), latencySum=number(frame.get("latencySum"), 1e12),
                 latencyMin=number(frame["latencyMin"]) if frame.get("latencyMin") is not None else None,
                 cost=number(frame["cost"]) if frame.get("cost") is not None else None)
+    # Client feature level is independent of the opt-in for counts and details.
+    protocol = frame.get("officeProtocol")
+    if type(protocol) is int and 0 < protocol <= 65535:
+        result["officeProtocol"] = protocol
     if "taskCounts" in frame:
         counts = frame["taskCounts"]
         if not isinstance(counts, dict):

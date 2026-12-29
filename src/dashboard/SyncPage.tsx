@@ -27,6 +27,7 @@ import { useI18n, type TFn } from "../i18n";
 import { AlertBanner } from "../layout";
 import { DropdownMenu } from "../DropdownMenu";
 import { Card, PageTitleWithDesc, Skeleton } from "./primitives";
+import { SyncDiagnostics } from "./SyncDiagnostics";
 import { RefreshIcon } from "./icons";
 import { clearSyncConfigCache, subscribeSyncConfigInvalidated } from "./syncConfig";
 import { clearRemoteDevicesCache } from "./remoteDevices";
@@ -146,6 +147,7 @@ export function SyncPage() {
   const lastLocalRead = useRef(0);
   const [ping, setPing] = useState<SyncPingResult | null>(null);
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
+  const [diagnosticRefresh, setDiagnosticRefresh] = useState(0);
   const [devicesError, setDevicesError] = useState<string | null>(null);
   const [cleanupStatus, setCleanupStatus] = useState<CleanupStatus | null>(
     null
@@ -232,6 +234,7 @@ export function SyncPage() {
   }
 
   async function fetchAttached(reqId: number) {
+    setDiagnosticRefresh(reqId);
     const current = () => reqId === loadReqId.current;
     lastLocalRead.current = Date.now();
     void readPending(current);
@@ -992,6 +995,13 @@ export function SyncPage() {
               </button>
             </div>
           </Card>
+
+          <SyncDiagnostics
+            key={diagnosticRefresh}
+            localId={config!.device_id}
+            devices={devices}
+            paused={paused}
+          />
 
           {/* ---- 区块②：服务端设备表（改名 / 合并 / 删数据的说明收进
               标题旁问号，操作按钮各自 title 与确认弹层保持原样） ---- */}

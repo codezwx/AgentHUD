@@ -28,6 +28,35 @@ class Realtime(unittest.TestCase):
             "master_token": "fixture", "device_name": name
         }).json for name in ("PC", "Laptop", "Spare")]
 
+    def test_read_only_capabilities(self):
+        path = "/sync/capabilities"
+        self.assertEqual(self.client.get(path).status_code, 401)
+        d = self.devices[0]
+        headers = {"Authorization": "Bearer " + d["device_token"]}
+        response = self.client.get(path, headers=headers)
+        info = response.get_json()
+        self.assertTrue(response.cache_control.no_store)
+        self.assertEqual(info, dict(deviceId=d["device_id"], serverRevision=1,
+                         syncProtocol=app._sync_protocol(), liveProtocol=1,
+                         websocket=False, taskCounts=True, taskRows=True))
+        self.assertNotIn(d["device_token"], response.get_data(as_text=True))
+        with patch.object(live_speed, "OFFICE_FEATURES", None):
+            legacy = self.client.get(path, headers=headers).get_json()
+            self.assertIsNone(legacy["taskRows"])
+            self.assertIsNone(legacy["taskCounts"])
+        with patch.object(live_speed, "rates", None):
+            self.assertEqual(self.client.get(path, headers=headers).get_json()["liveProtocol"], 0)
+        self.assertFalse(live_speed.rates.entries)
+
+    def test_client_feature_level_is_not_consent(self):
+        base = dict(models=[], sessions=0, streams=0, samples=0, latencySum=0)
+        cleaned = live_speed.clean(dict(base, officeProtocol=1))
+        self.assertEqual(cleaned["officeProtocol"], 1)
+        self.assertNotIn("taskCounts", cleaned)
+        self.assertNotIn("taskRows", cleaned)
+        for v in (True, -1, 0, 65536, "private"):
+            self.assertNotIn("officeProtocol", live_speed.clean(dict(base, officeProtocol=v)))
+
     def test_office_details_require_both_sides(self):
         a, b, c = [d["device_id"] for d in self.devices]
         base = dict(models=[], sessions=0, streams=0, samples=0, latencySum=0)

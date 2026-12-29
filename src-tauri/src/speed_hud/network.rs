@@ -1,5 +1,6 @@
 //! In-memory live speed exchange. Only local_snapshot() may feed the wire.
 pub(crate) mod office;
+pub(crate) mod diagnostics;
 mod task_counts;
 mod task_alerts;
 use task_counts::Counts;
@@ -200,6 +201,9 @@ struct Rate {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Frame {
+    // A compatibility marker only. It does not disclose which sharing settings are on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    office_protocol: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     task_rows: Option<Vec<office::Row>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +252,7 @@ impl Frame {
         }
         let p = &snapshot.performance;
         Self {
+            office_protocol: Some(diagnostics::OFFICE_PROTOCOL),
             task_rows: None,
             task_counts: None,
             // Keep the wire payload bounded. Counts retain the overflow and
@@ -950,6 +955,7 @@ mod tests {
             name: "remote".into(),
             ttl_ms: 1000,
             frame: Frame {
+                office_protocol: None,
                 task_rows: None,
                 task_counts: None,
                 session_keys: vec![],

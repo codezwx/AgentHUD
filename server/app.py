@@ -245,6 +245,60 @@ def register():
     )
 
 
+# This is an independent server revision, not a desktop release or a wire protocol.
+SERVER_REVISION = 1
+
+
+def _sync_protocol():
+    return (
+        (_quota_protocol()
+         if callable(getattr(db, "_migrate_usage_records_service_tier", None))
+         else (10 if _timing_fields_available() else (9 if hasattr(db, "_speed_evidence") else 8)))
+        if _speed_fields_available()
+        else (
+            7
+            if _provider_quota_sync_available()
+            else (
+                6
+                if _usage_records_query_available()
+                else (
+                    5
+                    if _session_project_available()
+                    else (
+                        4
+                        if _quota_account_available()
+                        else (3 if _agent_quota_storage_available() else 2)
+                    )
+                )
+            )
+        )
+    )
+
+
+@app.get("/sync/capabilities")
+def sync_capabilities():
+    """Read the running modules, never infer live features from the desktop version."""
+    err, device = require_device_token()
+    if err:
+        return err
+    try:
+        import live_speed
+    except ImportError:
+        live_speed = None
+    live = callable(getattr(getattr(live_speed, "rates", None), "snapshot", None))
+    # None means an older live module did not advertise this feature.
+    features = getattr(live_speed, "OFFICE_FEATURES", None) if live else ()
+    result = jsonify(
+        deviceId=device, serverRevision=SERVER_REVISION, syncProtocol=_sync_protocol(),
+        liveProtocol=1 if live else 0,
+        websocket=bool(live and request.environ.get("agenthud.websocket")),
+        taskCounts=None if features is None else "counts" in features,
+        taskRows=None if features is None else "rows" in features,
+    )
+    result.headers["Cache-Control"] = "private, no-store"
+    return result
+
+
 @app.post("/sync")
 def sync():
     """增量上传明细 + 额度快照。
@@ -371,29 +425,7 @@ def sync():
         # 客户端据此探测——旧版服务端（无 source 列）会把 codex 记录按
         # (device_id, local_rowid) 撞键静默丢弃，客户端发现 proto < 2 时
         # 不会推进 codex 游标，升级服务端后自动恢复，数据不丢。
-        "proto": (
-            (_quota_protocol()
-             if callable(getattr(db, "_migrate_usage_records_service_tier", None))
-             else (10 if _timing_fields_available() else (9 if hasattr(db, "_speed_evidence") else 8)))
-            if _speed_fields_available()
-            else (
-                7
-                if _provider_quota_sync_available()
-                else (
-                    6
-                    if _usage_records_query_available()
-                    else (
-                        5
-                        if _session_project_available()
-                        else (
-                            4
-                            if _quota_account_available()
-                            else (3 if _agent_quota_storage_available() else 2)
-                        )
-                    )
-                )
-            )
-        ),
+        "proto": _sync_protocol(),
     })
 
 

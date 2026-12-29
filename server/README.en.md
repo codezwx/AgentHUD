@@ -137,6 +137,7 @@ PORT=8080 python3 app.py
 | Endpoint | Auth | Purpose |
 |----------|------|---------|
 | `POST /register` | Master Token | Register a device, returns Device Token |
+| `GET /sync/capabilities` | Device Token | Read the device identity, server revision, sync protocol and live sharing capabilities |
 | `POST /sync` | Device Token | Incremental upload of usage records (each record may carry source, defaults to zcode) |
 | `GET /usage` | Device Token | Aggregated query (overall + by_model + trend, optional source filter) |
 | `GET /usage_records` | Device Token | Per-record usage query (total + rows + by_model; powers the request-logs page "all devices" scope) |
@@ -294,6 +295,14 @@ Update both `app.py` and `db.py` and restart the server. The existing table stor
 Update both `app.py` and `db.py` and restart the server. The existing snapshot table accepts `codex_30d` for fixed 30-day Codex quotas and `cursor_total` for total-only Cursor plans. Older servers continue to receive existing windows. After an upgrade the next successful sync uploads retained samples for the new windows. Historical weekly records keep their original labels.
 
 From the server directory, install the dependencies and run `python -m unittest discover -s tests -v` to test upgrades and retries with a temporary database.
+
+## Server revision and compatibility
+
+Use **Sync & devices → Sync server & compatibility → Check again**. R1 is the server revision. It is tracked separately from the desktop release and both wire protocols. The reference revision ships with the client. The check only reads from the registered server and the local live cache. It never contacts an external release service, uploads records or enables sharing.
+
+A 404 or 405 leaves the revision unknown. On the preceding server with task detail support, replace `app.py` and `live_speed.py` from the same commit and restart, preserving configuration and data. On older deployments update the complete server and dependencies. Mixed modules can leave individual capabilities unknown. A reverse proxy must forward the GET route, authorization header and WebSocket upgrades.
+
+The `websocket` flag reports support in the running service. The actual transport also depends on the network and proxy. Online peers exclude this device and expired frames. The optional `officeProtocol` field indicates the client's office protocol level. Older clients or relays may omit it. Task counts and project details still require both devices to opt in and the receiver to include the peer.
 
 ## Live speed across devices
 
