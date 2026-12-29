@@ -10,6 +10,7 @@ import { CodexExpiry } from "./CodexExpiry";
 import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
 import { SubscriptionChanges } from "./SubscriptionChanges";
+import { RenewalCalendar } from "./RenewalCalendar";
 import { draftsReady } from "./subscriptionDrafts";
 import { sourceLabelOf } from "./model";
 import { detectPlans, freeCursor, goAccounts, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
@@ -37,6 +38,7 @@ const labels = {
 type Action = "renew" | "pause" | "cancel" | "resume";
 type Change = Pick<Plan,"renewal" | "label" | "currency" | "cents" | "annual" | "review_price" | "review_date"> & { action: Action | "edit" | "sync"; date: string };
 export type Plan = {
+  remind_days?:1|3|7; expiry_only?:boolean;
   tracking?: {provider:Reading["source"]; marker:string; tier:string}; revision?:number; review_price?:boolean; review_date?:boolean;
   status?: "active" | "paused" | "cancelled"; history?: Change[]; anchor?: number | null;
   id: string; label: string; currency: Currency; annual: boolean; cents: number;
@@ -63,6 +65,7 @@ export function renewalSummary(plans: Plan[], now: number) {
     if (p.review_date) continue;
     const days = renewalDays(p.renewal, now);
     if (days < 0) { overdue++; continue; }
+    if (p.expiry_only) continue;
     if (days <= 3) due++;
     if (!p.review_price && days < 30) upcoming.set(p.currency, (upcoming.get(p.currency) ?? 0) + p.cents);
   }
@@ -71,7 +74,7 @@ export function renewalSummary(plans: Plan[], now: number) {
 
 export function planTotals(plans: Plan[]) {
   const totals = new Map<Currency, number>();
-  for (const plan of plans) if (!plan.review_price) totals.set(plan.currency,
+  for (const plan of plans) if (!plan.review_price && !plan.expiry_only) totals.set(plan.currency,
     (totals.get(plan.currency) ?? 0) + plan.cents * (plan.annual ? 1 : 12));
   return [...totals].map(([currency, cents]) => ({
     currency, monthly: cents / 1200, yearly: cents / 100,
@@ -221,6 +224,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
         <span>{label}</span><strong className="num">{plans ? value : "—"}</strong>
       </div>)}
   </section>}
+  {standalone && <RenewalCalendar plans={sorted} now={now}/>}
   <details className="db-plans db-analysis-fold" open={expanded} onToggle={e=>{ if (e.target===e.currentTarget) setExpanded(e.currentTarget.open); }}>
     <summary>{t.title} · {sorted.length}
       {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
@@ -332,7 +336,8 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
         {!activePlan(p) ? <span>{p.status === "paused" ? t.paused : t.cancelled}</span> :
           p.review_date ? <span data-due="soon">{zh ? "新到期日待确认" : "Awaiting new expiry"}</span> :
           <span data-due={days < 0 ? "past" : days <= 3 ? "soon" : undefined}>{p.renewal} {days < 0 ? t.overdue :
-            days === 0 ? (locale === "zh" ? "今天续费" : "Due today") : days <= 3 ? t.due : ""} {p.remind && " · " + t.reminder}</span>}
+            p.expiry_only ? (zh?"到期不续":"Expires") :
+            days === 0 ? (locale === "zh" ? "今天续费" : "Due today") : days <= 3 ? t.due : ""} {p.remind && (zh?" · 提前 "+(p.remind_days??3)+" 天提醒":" · Alert "+(p.remind_days??3)+" days ahead")}</span>}
         {!edit && (action ? <div>
           <span>{actions[action]} · {p.renewal}{action === "renew" && " → " + nextDate(p)}</span>
           <button type="button" className="db-btn" disabled={busy} onClick={() => void save(p,null,action)}>{t.yes}</button>
@@ -411,7 +416,12 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
         <label>{t.renewal}<input className="db-search" type="date" min="2000-01-01" max="2200-12-31"
           required value={edit.renewal} onChange={e => setEdit({ ...edit, renewal: e.target.value })} /></label>
         <div className="db-plan-actions">
-          <label><input type="checkbox" checked={edit.remind} onChange={e => setEdit({ ...edit, remind: e.target.checked })} /> {t.reminder}</label>
+          <label><input type="checkbox" checked={edit.remind} onChange={e => setEdit({ ...edit, remind: e.target.checked })} /> {zh?"桌面提醒":"Reminder"}</label>
+          {edit.remind && <AnalysisSelect name={zh?"提前提醒":"Notify before"} value={String(edit.remind_days??3)}
+            options={[1,3,7].map(n=>({value:String(n),label:zh?"提前 "+n+" 天":n+" days before"}))}
+            onChange={v=>setEdit({...edit,remind_days:Number(v) as 1|3|7})}/>}
+          <label><input type="checkbox" checked={!!edit.expiry_only} onChange={e=>setEdit({...edit,expiry_only:e.target.checked})}/>
+            {zh?"到期不续（仅本机记录）":"Expires without renewal (local only)"}</label>
           <button type="submit" className="db-btn" disabled={cents == null || !edit.label.trim()}>{t.save}</button>
           <button type="button" className="db-linkbtn" onClick={() => {setEdit(null); setConflict(false);}}>{t.cancel}</button>
         </div>

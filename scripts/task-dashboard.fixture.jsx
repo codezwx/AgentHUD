@@ -257,9 +257,10 @@ async function run() {
   await pause();
   find(".db-plans form input[type=checkbox]").click();
   await pause();
+  await choose("提前提醒","提前 7 天");
   find(".db-plans button[type=submit]").click();
   await pause();
-  check(saved[0].remind, "renewal opt-in");
+  check(saved[0].remind && saved[0].remind_days===7, "renewal opt-in and lead time");
   for (const label of ["已续费","暂停","标记取消","恢复"]) {
     button(label).click(); await pause();
     if (label==="已续费") check(find(".db-plans").innerText.includes("2028-03-29"),"renewal preview");
@@ -464,6 +465,10 @@ async function run() {
   check(find(".db-plans").open && find(".db-subscription-stats").innerText.includes("$44.75") &&
     find(".db-subscription-stats").innerText.includes("$537.00") && badges(".db-plans__row")==="#1,#2","manager totals and linked identities");
   const actual=saved;
+  find(".db-calendar summary").click(); await pause();
+  check(find(".db-calendar-grid").children.length>=35,"monthly calendar days");
+  button("下月").click();await pause();
+  check(find(".db-calendar summary").innerText.includes("-"+String((new Date(goNow).getMonth()+1)%12+1).padStart(2,"0")),"calendar month navigation");
   saved=[{...saved[0],review_price:true,history:[{...saved[0],action:"sync",label:"Old tier",date:"2028-01-01",renewal:"2029-04-20"}]},saved[1]];
   let retries=0;
   root.render(<I18nProvider><SubscriptionBook key="full" standalone now={goNow} series={[...goRows].reverse()}

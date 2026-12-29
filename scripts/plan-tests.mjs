@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
 import { withDesktopModule } from "./desktop-ssr-loader.mjs";
+await withDesktopModule("/src/dashboard/quota/RenewalCalendar.tsx",({calendarEntries})=>{
+  const p={label:"Go",renewal:"2028-02-29",currency:"usd",cents:4000};
+  const entries=calendarEntries([p,{...p,expiry_only:true},{...p,review_date:true},{...p,status:"paused"},
+    {...p,status:"cancelled",history:[{...p,action:"renew",date:"2028-01-31"}]}]);
+  assert.deepEqual(entries.map(e=>[e.kind,e.amount]),[["paid",4000],["next",4000],["expiry",null]]);
+});
 
 await withDesktopModule("/src/dashboard/quota/receipt.ts",({readBill})=>{
   const go=readBill("OpenCode Go Plus\nList price: $432\nDiscount: -$42\nAmount paid: USD 390.00\nBilled annually\nInvoice date 2028-02-01\nNext billing date: February 28, 2029");

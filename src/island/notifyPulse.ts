@@ -48,6 +48,7 @@ export const NOTIFY_LIGHT_COLORS: Record<string, string> = {
   codex: "#7de7c5",
   claude: "#ffb397",
   budget: "#58d7b9",
+  subscriptions: "#74affa",
 };
 
 /** 一波新消息：首条到达时间固定成呼吸灯的相位起点，续期只改 latestAt。 */

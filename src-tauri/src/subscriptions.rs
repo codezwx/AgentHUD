@@ -51,6 +51,10 @@ pub struct Plan {
     annual: bool,
     renewal: NaiveDate,
     remind: bool,
+    #[serde(default = "default_lead")]
+    remind_days: u8,
+    #[serde(default)]
+    expiry_only: bool,
     #[serde(default)]
     status: Status,
     #[serde(default)]
@@ -67,6 +71,8 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tracking: Option<Tracking>,
 }
+
+fn default_lead() -> u8 { 3 }
 
 impl Plan {
     fn record(&mut self, action: Action) {
@@ -92,6 +98,7 @@ impl Plan {
                 || crate::request_logs::SOURCES.contains(&self.source.as_str()))
             && matches!(self.currency.as_str(), "usd" | "cny")
             && self.cents <= 99_999_999_999
+            && matches!(self.remind_days, 1 | 3 | 7)
             && (2000..=2200).contains(&chrono::Datelike::year(&self.renewal))
     }
 }
@@ -194,6 +201,7 @@ impl Book {
                     .ok_or("date out of range")?;
                 p.record(action);
                 p.review_date = false;
+                p.expiry_only = false;
                 p.anchor = Some(anchor);
                 // Restore the original billing day after a shorter month.
                 p.renewal = next.with_day(anchor).unwrap_or(next);
@@ -215,7 +223,7 @@ impl Book {
             if plan.status == Status::Active
                 && !plan.review_date
                 && plan.remind
-                && (0..=3).contains(&(plan.renewal - today).num_days())
+                && (0..=i64::from(plan.remind_days)).contains(&(plan.renewal - today).num_days())
                 && self.sent.get(&plan.id) != Some(&plan.renewal)
             {
                 self.sent.insert(plan.id.clone(), plan.renewal);
@@ -373,16 +381,20 @@ pub fn tick() {
             book.sent = previous;
             return Err(e);
         }
-        Ok(Some((book.english, dates.len(), dates[0])))
+        let expiring = book.plans.iter().filter(|p| p.expiry_only &&
+            previous.get(&p.id) != book.sent.get(&p.id)).count();
+        Ok(Some((book.english, dates.len()-expiring, expiring, dates[0])))
     });
-    if let Ok(Some((english, count, date))) = result {
+    if let Ok(Some((english, count, expiring, date))) = result {
         // Lock screen notifications omit user labels, accounts and amounts.
         let body = if english {
-            format!("Upcoming renewals · {count} · Earliest {date}. See Quota for details.")
+            format!("Renewals {count} · Expirations {expiring} · Earliest {date}. See Subscriptions.")
         } else {
-            format!("{count} 项订阅即将续费，最近日期 {date}。请在额度页核对。")
+            format!("即将续费 {count} 项，到期不续 {expiring} 项。最近日期 {date}，请在订阅管理核对。")
         };
-        crate::notify("AgentHUD".into(), body);
+        let title = if english { "Subscription reminder" } else { "订阅提醒" };
+        crate::island::notify::subscription_alert(title, &body);
+        crate::notify(format!("AgentHUD · {title}"), body);
     }
 }
 
@@ -399,6 +411,8 @@ mod tests {
             annual: false,
             renewal: "2028-02-29".parse().unwrap(),
             remind: true,
+            remind_days: default_lead(),
+            expiry_only: false,
             status: Status::Active,
             history: Vec::new(),
             anchor: None,
@@ -406,6 +420,21 @@ mod tests {
             review_price: false,
             review_date: false,
             tracking: None,
+        }
+    }
+    #[test]
+    fn renewal_lead_time_is_per_plan_and_deduplicated() {
+        for days in [1,3,7] {
+            let mut book = Book::default();
+            let mut p = plan();
+            p.remind_days = days;
+            p.expiry_only = true;
+            let date = p.renewal;
+            book.upsert(p).unwrap();
+            let start = date - chrono::Duration::days(i64::from(days));
+            assert!(book.due(start.pred_opt().unwrap()).is_empty());
+            assert_eq!(book.due(start), vec![date]);
+            assert!(book.due(date).is_empty());
         }
     }
     #[test]

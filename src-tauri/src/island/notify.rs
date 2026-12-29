@@ -109,6 +109,9 @@ struct NotifyInbox {
 impl NotifyInbox {
     fn task_destination(&self, source: &str, item_id: i64) -> crate::main_window::Destination {
         let item = self.items.iter().find(|i| i.id == item_id && i.kind == source);
+        if source == "subscriptions" {
+            return crate::main_window::Destination::Page("subscriptions".into());
+        }
         if source == "budget" {
             return crate::main_window::Destination::Budget {
                 budget_key: item.and_then(|i| i.task_key.clone()),
@@ -263,12 +266,20 @@ pub(super) fn mail_settings_changed() {
 
 /// 预算通知只把进程内定位键留在收件箱，前端通过消息 ID 回到项目。
 pub(crate) fn budget_alert(key: String, title: &str, body: &str) {
+    local_alert("budget", Some(key), title, body);
+}
+
+pub(crate) fn subscription_alert(title: &str, body: &str) {
+    local_alert("subscriptions", None, title, body);
+}
+
+fn local_alert(kind: &str, key: Option<String>, title: &str, body: &str) {
     if STOP.load(Ordering::SeqCst) { return; }
     let Some(app) = app_slot().lock().ok().and_then(|slot| slot.clone()) else { return };
     let item = NotifyItem {
-        task_key: Some(key),
+        task_key: key,
         id: SYNTH_ID.fetch_sub(1, Ordering::Relaxed),
-        kind: "budget".into(),
+        kind: kind.into(),
         name: "AgentHUD".into(),
         sender: title.trim_start_matches("AgentHUD · ").into(),
         body: body.into(),
@@ -900,6 +911,7 @@ pub async fn island_notify_open(
         let destination = match item_id {
             Some(id) => INBOX.lock().map_err(|_| "无法读取任务提醒")?.task_destination(&kind, id),
             None if kind == "budget" => crate::main_window::Destination::Budget { budget_key: None },
+            None if kind == "subscriptions" => crate::main_window::Destination::Page(kind.clone()),
             None => crate::main_window::Destination::Page("tasks".into()),
         };
         crate::main_window::open_destination(app, Some(destination)).await?;
@@ -2196,6 +2208,7 @@ mod tests {
         assert_eq!(destination(&inbox, "codex", -2)["task_key"], "second");
         assert!(destination(&inbox, "claude", -2)["task_key"].is_null());
         let mut budget = item("budget", false);
+        assert_eq!(destination(&inbox, "subscriptions", -1), "subscriptions");
         budget.task_key = Some("private-budget-key".into());
         assert!(!serde_json::to_string(&budget).unwrap().contains("private-budget-key"));
         inbox.push(budget);

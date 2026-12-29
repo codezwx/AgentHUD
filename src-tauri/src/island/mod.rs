@@ -1897,12 +1897,13 @@ fn default_tab_key() -> String {
 }
 
 /// 消息模块 kind 全集（顺序 = 前端消息页磁贴顺序）。
-pub const NOTIFY_KINDS: [&str; 9] = [
+pub const NOTIFY_KINDS: [&str; 10] = [
     "qq", "wechat", "mail", "feishu", "dingtalk", "dsh", "codex", "claude", "budget",
+    "subscriptions",
 ];
 
 pub(super) fn task_module(kind: &str) -> bool {
-    matches!(kind, "codex" | "claude" | "budget")
+    matches!(kind, "codex" | "claude" | "budget" | "subscriptions")
 }
 
 /// 归一化消息模块列表：trim + 小写、白名单过滤、去重，按 `NOTIFY_KINDS`
