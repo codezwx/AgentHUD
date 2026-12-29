@@ -1,0 +1,19 @@
+.tool-page .tool-switch { flex-wrap:wrap; }
+.tool-page .tool-switch button { white-space:nowrap; padding-inline:5px; }
+.dev-tools { display:grid; gap:8px; font-size:calc(11px * var(--fs-scale,1)); }
+.dev-tools nav,.dev-actions { display:flex; gap:4px; flex-wrap:wrap; }
+.dev-tools button { color:var(--text-soft); background:var(--panel); border:1px solid var(--hairline); border-radius:7px; font-size:inherit; cursor:pointer; padding:5px 8px; }
+.dev-tools button:hover,.dev-tools button[aria-pressed=true],.dev-actions button:first-child { background:var(--accent); color:var(--bg,#101724); }
+.dev-tools button:disabled { opacity:.55; cursor:default; }
+.dev-work { display:flex; gap:8px; min-height:112px; }
+.dev-work > div { display:flex; flex-direction:column; flex:1; min-width:0; gap:5px; }
+.dev-tools textarea,.dev-tools input,.dev-markdown { font:inherit; font-family:Consolas,monospace; background:var(--input); color:var(--text); border:1px solid var(--hairline); border-radius:8px; line-height:1.5; padding:7px; user-select:text; min-width:0; resize:none; }
+.dev-tools textarea { flex:1; min-height:48px; }
+.dev-result { position:relative; }
+.dev-result i { position:absolute; right:12px; bottom:12px; width:23px; height:23px; border-radius:6px; box-shadow:0 0 0 1px var(--hairline); }
+.dev-result p { color:var(--text); overflow-wrap:anywhere; }
+.dev-markdown { max-height:130px; overflow:auto; overflow-wrap:anywhere; }
+.dev-markdown strong { display:block; font-size:1.3em; }
+.dev-markdown code { background:var(--panel-strong); }
+.dev-markdown blockquote { margin:5px 0; padding-left:6px; border-left:2px solid var(--accent); }
+.dev-actions span { flex:1; }

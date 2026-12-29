@@ -26,6 +26,7 @@ import {
 } from "./api";
 import type { ToolboxImageInfo, ToolboxImageOut, ToolboxQrPng, TabKey } from "./types";
 import { Icon, SectionHead } from "./ui";
+import { DeveloperTools } from "./DeveloperTools";
 import { SnippetsPanel } from "./SnippetsPanel";
 import { LauncherPanel } from "./LauncherPanel";
 import { MeetingPanel } from "./MeetingPanel";
@@ -137,7 +138,7 @@ export function ToolboxPage({
   /** 启动器打开项目目录 */
   onOpenPath: (path: string) => void;
 }) {
-  const [mode, setMode] = useState<"qr" | "img" | "snip" | "launch" | "meeting">("qr");
+  const [mode, setMode] = useState<"qr" | "img" | "snip" | "launch" | "meeting" | "developer">("qr");
   // ---- 会议录音指示（UI-5）----
   // 轮询后端会话状态（轻量：读一次进程内会话槽），录音进行时在「会议」标签
   // 上显示红点、提示行常驻提醒；挂载后的第一次查询若发现活跃会话，直接切
@@ -292,6 +293,7 @@ export function ToolboxPage({
         hint={
           meetingActive && mode !== "meeting"
             ? "● 会议录音进行中 · 「会议」子页可查看"
+            : mode === "developer" ? "开发工具 · 本机处理，不保存输入"
             : mode === "qr"
               ? "二维码生成 · 全部本机处理"
               : mode === "img"
@@ -356,9 +358,11 @@ export function ToolboxPage({
           会议
           {meetingActive ? <span className="meet-tab-live" title="录音进行中" /> : null}
         </button>
+        <button type="button" role="tab" aria-selected={mode==="developer"}
+          className={mode==="developer"?"active":""} onClick={()=>setMode("developer")}>开发</button>
       </div>
 
-      {mode === "meeting" ? (
+      {mode === "developer" ? <DeveloperTools onToast={onToast}/> : mode === "meeting" ? (
         <MeetingPanel onToast={onToast} />
       ) : mode === "snip" ? (
         <SnippetsPanel onToast={onToast} />
