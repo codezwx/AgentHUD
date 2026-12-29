@@ -29,6 +29,7 @@ import {
 import { filterSessions, nearestContextPoint } from "./sessionList";
 
 const DailyReport = lazy(() => import("./DailyReport").then(m => ({ default: m.DailyReport })));
+const ProjectWorkload = lazy(() => import("./ProjectWorkload").then(m=>({default:m.ProjectWorkload})));
 const TaskCenter = lazy(() => import("./TaskCenter").then(m => ({ default: m.TaskCenter })));
 const RemoteTaskBoard = lazy(() => import("./RemoteTaskBoard").then(m => ({ default: m.RemoteTaskBoard })));
 const TaskTimeline = lazy(() => import("./TaskTimelinePanel").then(m => ({ default: m.TaskTimeline })));
@@ -770,6 +771,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         ))}
       </div>
 
+      {tab === "center" && !archive && <Suspense fallback={null}><ProjectWorkload currency={currency}/></Suspense>}
       {tab === "center" && <TaskHistory value={archive} onChange={v=>{setHistory(v);setLanding(undefined);}} />}
       {error && (
         <AlertBanner type="error">

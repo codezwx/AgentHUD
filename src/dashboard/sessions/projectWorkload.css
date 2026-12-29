@@ -1,0 +1,12 @@
+.db-work { padding:14px; border-radius:12px; border:1px solid var(--db-row-border); overflow-wrap:anywhere; }
+.db-work [aria-pressed=true], .db-work strong { color: var(--db-accent); }
+.db-work-scroll { overflow:auto; max-height:300px; }
+.db-work table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.db-work :is(td,th) { text-align:right; padding:9px; white-space:nowrap; border-bottom:1px solid var(--db-row-border); }
+.db-work :is(td,th):first-child { text-align:left; min-width:145px; white-space:normal; }
+.db-work td button { text-align:left; overflow-wrap:anywhere; }
+.db-work [data-selected=true] { background:color-mix(in srgb,var(--db-accent) 9%,transparent); color:var(--db-text); }
+.db-work-chart { display:flex; align-items:end; height:74px; gap:3px; margin:12px 0 4px; }
+.db-work-chart span { flex:1; max-width:42px; border-radius:4px 4px 0 0; background:var(--db-accent); opacity:.76; }
+.db-work-chart span:hover { opacity:1; }
+.db-work li { list-style:decimal inside; margin:4px 0; }

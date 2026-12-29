@@ -72,6 +72,13 @@ fn period(
     include_days: bool,
     replay: bool,
 ) -> Result<Period, String> {
+    period_with_minutes(from, to, prices, fx, include_days, replay, None)
+}
+
+fn period_with_minutes(
+    from: i64, to: i64, prices: &mut SessionPrices<'_>, fx: f64,
+    include_days: bool, replay: bool, mut active: Option<&mut Vec<Vec<i64>>>,
+) -> Result<Period, String> {
     // Resolve local day boundaries once for all sessions, including DST transitions.
     let calendar = if include_days {
         days(from, to)?
@@ -107,6 +114,11 @@ fn period(
             }
             if rows.is_empty() {
                 continue;
+            }
+            if let Some(minutes) = active.as_mut() {
+                let mut ticks: Vec<_> = rows.iter().map(|row| row.started_at / 60_000).collect();
+                ticks.dedup();
+                minutes.push(ticks);
             }
             let mut bins = calendar.clone();
             let mut session = aggregate_with_days(
@@ -168,6 +180,62 @@ pub async fn get_project_trends(window_hours: i64, end_ms: i64) -> Result<[Perio
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+pub(crate) struct Workload {
+    period: Period,
+    minutes: Vec<Vec<i64>>,
+}
+
+fn workload(span: u32, now: i64) -> Result<[Workload; 2], String> {
+    use crate::local_day::local_day_start_days_ago;
+    let (count, offset) = match span {
+        0 => (1, 1), // yesterday
+        1 | 7 | 30 => (span, 0),
+        _ => return Err("Invalid workload period".into()),
+    };
+    let start = |n| local_day_start_days_ago(now, n);
+    let middle = start(count + offset - 1);
+    let end = if offset == 1 { start(0) } else { now };
+    let pricing = crate::load_pricing()?;
+    let mut prices = SessionPrices::new(&pricing.usd);
+    let fx = crate::load_fx_rate();
+    let mut read = |from, to, current| -> Result<Workload, String> {
+        let mut minutes = Vec::new();
+        let mut period = period_with_minutes(from, to, &mut prices, fx, current, false,
+            current.then_some(&mut minutes))?;
+        compact_budget_days(&mut period.daily);
+        for session in &mut period.sessions {
+            session.title = None;
+            if !current { session.task_models.clear(); }
+        }
+        Ok(Workload { period, minutes })
+    };
+    Ok([read(start(2 * count + offset - 1), middle, false)?, read(middle, end, true)?])
+}
+
+#[tauri::command]
+pub(crate) async fn get_project_workload(span: u32) -> Result<[Workload; 2], String> {
+    tauri::async_runtime::spawn_blocking(move || workload(span, now_ms()))
+        .await.map_err(|_| "workload unavailable")?
+}
+
+#[test]
+#[ignore = "read-only local project totals"]
+fn local_workload_totals() {
+    for span in [0, 1, 7, 30] {
+        let [previous, current] = workload(span, now_ms()).unwrap();
+        let p = current.period;
+        assert_eq!(previous.period.to, p.from);
+        assert_eq!(p.sessions.len(), current.minutes.len());
+        assert_eq!(p.days.len(), span.max(1) as usize);
+        for ((s, days), minutes) in p.sessions.iter().zip(&p.daily).zip(&current.minutes) {
+            assert_eq!(s.requests, days.iter().map(|d| d.requests).sum::<i64>());
+            assert!(minutes.windows(2).all(|a| a[0] < a[1]));
+        }
+        println!("WORKLOAD {} {} {}", span, p.sessions.len(), p.sessions.iter().map(|s| s.requests).sum::<i64>());
+    }
 }
 
 fn budget_start(now: i64, monthly: bool) -> Result<i64, String> {

@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { I18nProvider } from "../src/i18n";
 import { SubscriptionBook } from "../src/dashboard/quota/SubscriptionBook";
+import { ProjectWorkload } from "../src/dashboard/sessions/ProjectWorkload";
 import { TaskHistory } from "../src/dashboard/sessions/TaskHistory";
 import { TaskCenter } from "../src/dashboard/sessions/TaskCenter";
 import { LiveSpeedSettings } from "../src/dashboard/settings/LiveSpeedSettings";
@@ -34,6 +35,7 @@ const base = { source: "codex", session_id:"main", task_key:"key", project:"/pro
 const sessions = [base, { ...base, title:"Worker", task_key:"child", session_id:"child", parent_session_id:"main",
   insights:{ phases:[{ mean_prompt:8000, cache_ratio:.8, samples:3 },{ mean_prompt:20000, cache_ratio:.2, samples:3 }] } },
   { ...base, source:"pi", title:"Other", project:"/other", session_id:"pi", task_key:undefined }];
+let reportText;
 let saved = [], opened, tier = "Plus", marker = "first", multi = false, desktop = "";
 let goHints = [];
 const drafts = new Map();
@@ -43,6 +45,12 @@ mockIPC((cmd, args) => {
   switch (cmd) {
     case "get_sync_config": return { enabled:false };
     case "get_speed_hud_snapshot": return { network:{ status:"ws", devices:[] } };
+    case "save_report": reportText=args.content;return "sample";
+    case "get_project_workload": {
+      const day={start:100,end:6000,requests:0,missing:0,usd:0,cny:0};
+      return [1,2].map(n=>({minutes:[[1,2],[2,3]].slice(0,n),period:{from:100,to:6000,days:[day],
+        daily:sessions.slice(0,n).map(()=>[{...day,usd:1,cny:7,requests:2}]),sessions:sessions.slice(0,n).map(s=>({...s,task_models:[s]}))}}));
+    }
     case "get_task_history": return {feed:{sessions},matches:["child"],partial:true};
     case "get_task_signals": return { key:["waiting", 6000] };
     case "task_alert_preferences": return args.update;
@@ -96,6 +104,7 @@ async function run() {
   let history;
   const render = show => root.render(<I18nProvider>
     <SubscriptionBook now={new Date(2028,0,1).getTime()} sources={["codex","cursor","claude"]} series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
+    <ProjectWorkload currency="usd" />
     <TaskHistory value={history} onChange={v=>{ history=v;render(true); }} />
     <RemoteTaskBoard direct />
     <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter archive={history} view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
@@ -123,7 +132,12 @@ async function run() {
   check(find(".db-task-alerts small").innerText.endsWith("1"),"mute a project without enabling");
   find(".db-task-alerts summary").click();await pause();
   check(metrics()[2] === "6", "all requests");
-  find(".db-archive summary").click();
+  find(".db-work summary").click(); await pause();
+  check(find(".db-work").innerText.includes("0h 3m") && find(".db-work").innerText.includes("+100.0%"),"dedup minutes + previous period");
+  button("近 7 天").click();await pause();button("导出项目周报").click();await pause();
+  check(reportText?.includes("2000 tokens") && reportText.includes("model"),"weekly report and model");
+  find(".db-work summary").click();
+  find(".db-archive:not(.db-work) summary").click();
   await setInput(find(".db-archive input[type=search]"),"text");
   button("查询当天").click();await pause();
   check(metrics()[2]==="4" && find("#root").innerText.includes("部分日志"),"history match keeps parent and partial notice");

@@ -4362,6 +4362,7 @@ pub fn run() {
             // 主窗口「会话」页：近 N 小时实时会话账本 + 单会话上下文水位序列
             session_inspect::get_live_sessions,
             session_inspect::trends::get_project_trends,
+            session_inspect::trends::get_project_workload,
             session_inspect::trends::get_project_budgets,
             session_inspect::center::get_task_signals,
             session_inspect::center::history::get_task_history,
