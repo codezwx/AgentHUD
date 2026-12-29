@@ -757,7 +757,7 @@ pub fn collect_live_sessions(
     collect_at(window_hours, include_tasks, today, include_points, None)
 }
 
-fn collect_at(window_hours: Option<i64>, include_tasks: bool, today: bool, include_points: bool, archive: Option<i64>) -> Result<SessionFeed, String> {
+pub(crate) fn collect_at(window_hours: Option<i64>, include_tasks: bool, today: bool, include_points: bool, archive: Option<i64>) -> Result<SessionFeed, String> {
     let now = archive.unwrap_or_else(now_ms);
     let hours = clamp_window(window_hours);
     let from = session_start(now, hours, today);

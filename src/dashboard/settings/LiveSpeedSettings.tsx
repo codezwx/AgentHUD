@@ -72,7 +72,7 @@ export function LiveSpeedSettings({config, disabled, update, onOpenRemoteTasks}:
         {!enabled && <p className="db-set-row__desc">{diagnosis}</p>}
       </div>
       <ToggleSwitch checked={enabled} disabled={disabled} title={t("speedHud.live")}
-        onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false,liveTaskAlerts:null})}/>
+        onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false,liveTaskDetails:false,liveTaskAlerts:null})}/>
     </section>
     {enabled && <section className="db-set-row">
       <div className="db-set-row__text">
@@ -89,7 +89,15 @@ export function LiveSpeedSettings({config, disabled, update, onOpenRemoteTasks}:
         </p>
       </div>
       <ToggleSwitch checked={!!config.liveTasks} disabled={disabled} title={t("speedHud.liveTasks")}
-        onChange={liveTasks=>void update(liveTasks ? {liveTasks} : {liveTasks,liveTaskAlerts:null})}/>
+        onChange={liveTasks=>void update(liveTasks ? {liveTasks} : {liveTasks,liveTaskDetails:false,liveTaskAlerts:null})}/>
+    </section>}
+    {enabled && config.liveTasks && <section className="db-set-row">
+      <div>
+        <h2 className="db-set-row__title">{zh?"共享办公室项目明细":"Share office project details"}</h2>
+        <p className="db-set-row__desc">{zh?"额外向自托管同步服务器发送近期项目文件夹名、平台、状态和时长。同一服务器上双方都开启此项的设备可查看，统计范围只限制接收。需要更新服务端，关闭悬浮窗仍会共享。":"Adds recent project folder names, platforms, state and duration to the self-hosted exchange. Both devices must opt in. Scope only controls reception. Update the server. Sharing continues with the HUD closed."}</p>
+      </div>
+      <ToggleSwitch checked={!!config.liveTaskDetails} disabled={disabled} title={zh?"共享办公室项目明细":"Share office project details"}
+        onChange={liveTaskDetails=>void update({liveTaskDetails})}/>
     </section>}
     {enabled && config.liveTasks && <section className="db-set-row">
       <div className="db-set-row__text">

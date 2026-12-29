@@ -530,3 +530,13 @@
 .room-tile form { display:flex; padding:6px; gap:6px; }
 .room-tile input { min-width:0; flex:1; color:#fff; background:#09192d; border:1px solid #ffffff35; border-radius:8px; padding-inline:8px; }
 .live-office .room-tile form button { color:#95e7d4; font-size:14px; }
+.room-board { overflow:auto; scrollbar-width:thin; font-size:13px; }
+.room-board section { padding:10px; margin-top:6px; background:#98b8ff10; border-radius:11px; overflow-wrap:anywhere; }
+.room-board section b { float:right; color:#89efd9; }
+.room-board small { display:block; clear:both; margin-top:5px; font-size:12px; color:#b3c8de; }
+.room-board section div { display:grid; grid-template-columns:74px 1fr 48px 84px; gap:5px; margin-top:7px; padding-top:7px; border-top:1px solid #d8eaff20; }
+.room-board div span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.room-board div span:nth-child(n+3) { text-align:right; }
+.room-board [data-state="waiting"] { color:#ffd398; }
+.room-board [data-state="error"] { color:#ffafb6; }
+.live-office .room-board button { color:#9aebdf; font-size:13px; padding:5px 9px; border-radius:8px; }

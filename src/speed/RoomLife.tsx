@@ -1,3 +1,4 @@
+import { OfficeBoard } from "./OfficeBoard";
 import { roomTitle, roomLabel, type RoomLabel } from "./roomDirectory";
 import { appearance, isWorking } from "./roster";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
@@ -107,6 +108,7 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
   const online = rooms.filter(d=>!d.lastSeen);
   const multiple = online.length > 1;
   const [labels,setLabels] = useState(()=>new Map(rooms.map(d=>[d.id,roomLabel(d.id)])));
+  const [board,showBoard] = useState(false);
   const [sort,order] = useState(false);
   const [editing,edit] = useState("");
   const [failed,error] = useState(false);
@@ -140,15 +142,16 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
     }}>
     <div className="device-panel-head">
       <strong>{title} · {online.length}</strong>
-      {multiple && <button type="button" onClick={()=>order(!sort)}>{sort?(zh?"速度 ↓":"Speed ↓"):(zh?"名称 ↑":"Name ↑")}</button>}
-      {rooms.length>1 && onSplit && <button type="button" className="device-split" onClick={onSplit}>
+      <button type="button" className="device-split" onClick={()=>showBoard(!board)}>{board?(zh?"返回房间":"Rooms"):(zh?"任务看板":"Tasks")}</button>
+      {!board && multiple && <button type="button" onClick={()=>order(!sort)}>{sort?(zh?"速度 ↓":"Speed ↓"):(zh?"名称 ↑":"Name ↑")}</button>}
+      {!board && rooms.length>1 && onSplit && <button type="button" className="device-split" onClick={onSplit}>
         <DeviceIcon kind="split" />{zh ? "分屏查看" : "Split view"}
       </button>}
       <button type="button" className="device-close" aria-label={zh ? "关闭" : "Close"} onClick={close}>
         <DeviceIcon kind="close" />
       </button>
     </div>
-    <div className="device-list">
+    {board ? <OfficeBoard rooms={ordered} zh={zh}/> : <><div className="device-list">
       {multiple && <button type="button" autoFocus={!roomId} aria-pressed={!roomId} onClick={() => select("")}>
         <DeviceIcon kind="group" />
         <span>{zh ? "全部设备" : "All devices"}</span><span>{online.length}</span>
@@ -192,7 +195,7 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
     </div>
     <p>{summaries.size ? (zh ? "远端任务 · 近 5 分钟" : "Remote tasks · Last 5 min")
       : (!multiple && rooms[0]?.local) ? (zh ? "当前仅本机，接入其他设备后可分屏" : "Local only. Connect another device for split view.")
-      : (zh ? "尚未收到远端任务摘要" : "No remote task summaries yet")}</p>
+      : (zh ? "尚未收到远端任务摘要" : "No remote task summaries yet")}</p></>}
   </section>;
 }
 

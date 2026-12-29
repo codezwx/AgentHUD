@@ -78,6 +78,15 @@ await withDesktopModule("/src/speed/Office.tsx", ({ Office }) => {
   assert.match(active,/class="signal-hand"/);
   assert.match(active,/data-motion="work"/);
 });
+await withDesktopModule("/src/speed/OfficeBoard.tsx", ({OfficeBoard})=>{
+  const task={source:"codex",project:"Project A",seconds:125,status:"waiting"};
+  const board=(...rooms)=>renderToStaticMarkup(createElement(OfficeBoard,{rooms,zh:true}));
+  const shared={...peer,tps:42,taskRows:[task]};
+  assert.match(board(shared),/Project A[\s\S]+2:05[\s\S]+等待确认/);
+  assert.doesNotMatch(board({...shared,included:false}),/Project A/);
+  assert.doesNotMatch(board({...shared,lastSeen:1}),/Project A/);
+  assert.doesNotMatch(board({...shared,taskCounts:undefined}),/Project A/);
+});
 await withDesktopModule("/src/speed/TaskSignal.tsx", ({ TaskSignal }) => {
   const icon = (waiting, errors) => renderToStaticMarkup(createElement(TaskSignal, {waiting, errors}));
   assert.equal(icon(0,0),"");

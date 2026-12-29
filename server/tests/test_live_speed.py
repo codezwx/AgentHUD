@@ -28,6 +28,27 @@ class Realtime(unittest.TestCase):
             "master_token": "fixture", "device_name": name
         }).json for name in ("PC", "Laptop", "Spare")]
 
+    def test_office_details_require_both_sides(self):
+        a, b, c = [d["device_id"] for d in self.devices]
+        base = dict(models=[], sessions=0, streams=0, samples=0, latencySum=0)
+        counts = dict(base, taskCounts=dict(waiting=1, errors=0, done=0, interrupted=0))
+        row = dict(source="codex", project="Example", seconds=8, status="waiting", text="PRIVATE")
+        def publish(device, seq, frame):
+            live_speed.rates.update(device, dict(deviceId=device, run="test", seq=seq, frame=frame))
+        publish(a, 1, dict(counts, taskRows=[row]))
+        publish(b, 1, counts)
+        self.assertNotIn("Example", str(live_speed.rates.snapshot(b)))
+        self.assertNotIn("taskRows", str(live_speed.rates.snapshot(c)))
+        publish(b, 2, dict(counts, taskRows=[]))
+        peer = live_speed.rates.snapshot(b)["peers"][0]["frame"]
+        self.assertEqual(peer["taskRows"][0]["project"], "Example")
+        self.assertNotIn("PRIVATE", str(peer))
+        publish(b, 3, counts)
+        self.assertNotIn("Example", str(live_speed.rates.snapshot(b)))
+        for invalid in (dict(row, project="/home/user"), dict(row, seconds=3601), dict(row, source="bad")):
+            with self.assertRaises(ValueError):
+                live_speed.clean(dict(counts, taskRows=[invalid]))
+
     def send(self, i, seq, speed=0, device=None, remove=False):
         d = self.devices[i]
         frame = {

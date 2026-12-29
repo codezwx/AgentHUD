@@ -118,6 +118,24 @@ def clean(frame):
         if sum(summary.values()) > 32:
             raise ValueError("too many tasks")
         result["taskCounts"] = summary
+        if "taskRows" in frame:
+            rows = frame["taskRows"]
+            if not isinstance(rows, list) or len(rows) > 12:
+                raise ValueError("invalid office tasks")
+            result["taskRows"] = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError("invalid office row")
+                project = row.get("project")
+                source, status = row.get("source"), row.get("status")
+                seconds = count(row.get("seconds"))
+                if (not isinstance(project, str) or len(project) > 48 or project in (".", "..")
+                        or not all(c.isprintable() and c not in "/\\:@" for c in project)
+                        or source not in ("codex", "claude", "opencode", "cursor", "kimi", "gemini", "pi")
+                        or status not in ("active", "idle", "waiting", "error", "done", "interrupted")
+                        or seconds > 3600):
+                    raise ValueError("invalid office data")
+                result["taskRows"].append(dict(source=source, project=project, status=status, seconds=seconds))
     return result
 
 
@@ -165,6 +183,7 @@ class LiveRates:
             own = self.entries.get(device)
             show_tasks = (device in names and own and own[2] > now and own[3]
                           and "taskCounts" in own[3])
+            show_details = show_tasks and "taskRows" in own[3]
             for key, (_, _, until, _) in list(self.watermarks.items()):
                 if until <= now or key not in names:
                     del self.watermarks[key]
@@ -173,7 +192,9 @@ class LiveRates:
                     del self.entries[key]
                 elif key != device and frame is not None:
                     if not show_tasks and "taskCounts" in frame:
-                        frame = {k: v for k, v in frame.items() if k != "taskCounts"}
+                        frame = {k: v for k, v in frame.items() if k not in ("taskCounts", "taskRows")}
+                    elif not show_details and "taskRows" in frame:
+                        frame = {k: v for k, v in frame.items() if k != "taskRows"}
                     peers.append(dict(id=key, name=names[key][:96], frame=frame,
                                       ttlMs=int((expires - now)*1000)))
             return dict(version=1, deviceId=device, websocket=False, peers=peers)

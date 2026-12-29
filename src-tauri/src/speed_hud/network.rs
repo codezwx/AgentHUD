@@ -1,4 +1,5 @@
 //! In-memory live speed exchange. Only local_snapshot() may feed the wire.
+pub(crate) mod office;
 mod task_counts;
 mod task_alerts;
 use task_counts::Counts;
@@ -200,6 +201,8 @@ struct Rate {
 #[serde(rename_all = "camelCase")]
 struct Frame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_rows: Option<Vec<office::Row>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     task_counts: Option<Counts>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     session_keys: Vec<String>,
@@ -245,6 +248,7 @@ impl Frame {
         }
         let p = &snapshot.performance;
         Self {
+            task_rows: None,
             task_counts: None,
             // Keep the wire payload bounded. Counts retain the overflow and
             // allow v1 peers that only exchange totals to participate.
@@ -308,6 +312,8 @@ struct RoomModel {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Device {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_rows: Option<Vec<office::Row>>,
     sessions: usize,
     streams: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -486,6 +492,7 @@ fn combine(
     let mut add = |id: &str, name: &str, own: bool, frame: &Frame| {
         let included = included(id);
         network.devices.push(Device {
+            task_rows: office::receive(&frame.task_rows, cfg.live_sync && cfg.live_tasks && cfg.live_task_details && included && !own && frame.task_counts.is_some_and(|v|v.valid())),
             sessions: if included { frame.sessions } else { 0 },
             streams: if included { frame.streams } else { 0 },
             task_counts: frame.task_counts.filter(|c| cfg.live_tasks && cfg.live_sync && included && !own && c.valid()),
@@ -762,6 +769,8 @@ fn worker() {
     let mut retry_ws = Instant::now();
     let mut next_http = Instant::now();
     let mut last_idle = false;
+    let mut details = office::Probe::default();
+    let mut previous_details = false;
     let mut probe = task_counts::Probe::default();
     let mut previous_counts = None;
     let mut alerts = task_alerts::Alerts::default();
@@ -770,6 +779,7 @@ fn worker() {
         let cfg = super::load_speed_hud_config();
         let owner = cfg.live_sync.then(identity).flatten();
         if owner != previous {
+            details = office::Probe::default();
             probe = task_counts::Probe::default();
             previous_counts = None;
             alerts = task_alerts::Alerts::default();
@@ -806,8 +816,11 @@ fn worker() {
         }
         let mut frame = Frame::local(&snapshot);
         frame.task_counts = probe.sample(cfg.live_tasks, start);
+        frame.task_rows = details.read(cfg.live_task_details && frame.task_counts.is_some(), start);
+        let changed = previous_details != frame.task_rows.is_some();
+        previous_details = frame.task_rows.is_some();
         let idle = frame.models.is_empty() && frame.sessions == 0 && frame.streams == 0;
-        let send = !idle || !last_idle || start >= next_http || previous_counts != frame.task_counts;
+        let send = changed || !idle || !last_idle || start >= next_http || previous_counts != frame.task_counts;
         previous_counts = frame.task_counts;
         last_idle = idle;
         seq += 1;
@@ -937,6 +950,7 @@ mod tests {
             name: "remote".into(),
             ttl_ms: 1000,
             frame: Frame {
+                task_rows: None,
                 task_counts: None,
                 session_keys: vec![],
                 stream_keys: vec![],

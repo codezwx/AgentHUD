@@ -13,6 +13,7 @@ export interface SpeedHudConfig {
   hideFullscreen: boolean;
   liveSync?: boolean;
   liveTasks?: boolean;
+  liveTaskDetails?: boolean;
   liveTaskAlerts?: "zh" | "en" | null;
   speedScope?: "local" | "all" | "selected";
   speedDevices?: string[];
@@ -126,7 +127,14 @@ export interface QuotaUsage {
   agents: QuotaAgent[];
 }
 
+export interface OfficeTask {
+  project:string;
+  source:string;
+  seconds:number;
+  status:"active"|"idle"|"done"|"waiting"|"error"|"interrupted";
+}
 export interface SpeedDevice {
+  taskRows?: OfficeTask[];
   sessions?: number;
   streams?: number;
   lastSeen?: number;
