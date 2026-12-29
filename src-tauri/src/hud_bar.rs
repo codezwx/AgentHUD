@@ -2098,7 +2098,7 @@ pub fn ensure_hud_bar_window(app: &AppHandle) -> Result<(), String> {
     let edge = cfg.edge_of();
     set_current_metrics(cfg.scale, cfg.stretch);
     if let Some(win) = app.get_webview_window(HUD_BAR_WINDOW_LABEL) {
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
         push_layout(app, edge);
         ensure_hud_card_window(app)?;
         return Ok(());
@@ -2155,9 +2155,11 @@ pub fn ensure_hud_bar_window(app: &AppHandle) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let win = builder
+            .visible(false)
             .build()
             .map_err(|e| format!("创建停靠条窗口失败: {e}"))?;
         let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        let _ = crate::clean_desktop::show(&win);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2166,7 +2168,7 @@ pub fn ensure_hud_bar_window(app: &AppHandle) -> Result<(), String> {
             .build()
             .map_err(|e| format!("创建停靠条窗口失败: {e}"))?;
         let _ = win.set_size(LogicalSize::new(w, h));
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
     }
     if let Ok(mut guard) = snap_pos_slot().lock() {
         *guard = Some((x, y));

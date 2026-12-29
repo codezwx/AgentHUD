@@ -707,7 +707,7 @@ pub async fn notify_popup_resize(
             return Ok(());
         }
         let cfg_now = super::load_config();
-        if !cfg_now.enabled || !cfg_now.notify_popup_enabled {
+        if !cfg_now.enabled || !cfg_now.notify_popup_enabled || crate::clean_desktop::active() {
             return Ok(());
         }
         let win = ensure_window_on_main(&app_main)?;

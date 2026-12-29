@@ -9,6 +9,7 @@ mod alibaba;
 mod alibabatoken;
 mod cindy;
 mod claude;
+mod clean_desktop;
 mod cli_quota;
 mod codex;
 mod copilot;
@@ -499,7 +500,9 @@ fn set_shortcut_config(
         return Err(e);
     }
     // 应用成功才保存，避免非法配置落盘
-    shortcut::save_shortcut(&config)
+    shortcut::save_shortcut(&config).inspect_err(|_| {
+        let _ = apply_shortcut(&app, &old);
+    })
 }
 
 /// 注销当前快捷键（设置关闭时用）。
@@ -3329,6 +3332,25 @@ fn apply_shortcut(app: &AppHandle, cfg: &shortcut::ShortcutConfig) -> Result<(),
     // 尝试注册岛的热键，所以放在 panel_result 之后而不是 ? 提前返回。
     island::register_hotkeys(app);
     island::screenshot::register_hotkeys(app);
+    let key = cfg.clean_accelerator.trim();
+    if !key.is_empty() {
+        let binding = clean_desktop::parse_shortcut(key)?;
+        if gs.is_registered(binding) {
+            return Err("清爽模式与现有快捷键冲突".into());
+        }
+        gs.on_shortcut(binding, move |app, _, event| {
+            if !matches!(event.state(), tauri_plugin_global_shortcut::ShortcutState::Pressed) {
+                return;
+            }
+            let main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Err(err) = clean_desktop::toggle(&main) {
+                    eprintln!("[clean-desktop] {err}");
+                }
+            });
+        })
+        .map_err(|e| format!("清爽模式快捷键注册失败: {e}"))?;
+    }
     panel_result
 }
 

@@ -129,6 +129,9 @@ static SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static FULLSCREEN_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN_HIDDEN: AtomicBool = AtomicBool::new(false);
+pub(crate) fn fullscreen_hidden() -> bool {
+    FULLSCREEN_HIDDEN.load(Ordering::Relaxed)
+}
 static LAST_EXPANDED: AtomicBool = AtomicBool::new(false);
 /// 收起态胶囊的悬停热区（CSS px，相对 webview 左上角），由前端上报。
 /// macOS 的悬停展开判定、Windows 的透明留白穿透都按这块矩形算。
@@ -2965,16 +2968,17 @@ pub fn ensure_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         // 的底层背景置成全透明；CSS 玻璃才有正确的透明底。
         let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
         let _ = win.set_size(LogicalSize::new(start_w, start_h));
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
         win
     };
     #[cfg(not(target_os = "windows"))]
     let win = {
         let win = builder
+            .visible(false)
             .build()
             .map_err(|e| format!("创建灵动岛窗口失败: {e}"))?;
         let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
         win
     };
     // macOS：让岛窗口的 constrainFrameRect:toScreen: 不再钳制 frame，否则贴顶
@@ -3385,7 +3389,7 @@ fn set_enabled_on_main(app: &AppHandle, enabled: bool) -> Result<bool, String> {
             let (x, y, w, h) = island_geometry(app, &cfg.edge, expanded, cfg.pos_frac);
             let _ = apply_window_frame_scaled(&win, x, y, w, h, island_scale(app));
             LAST_EXPANDED.store(expanded, Ordering::Relaxed);
-            let _ = win.show();
+            let _ = crate::clean_desktop::show(&win);
         }
         arm_window_after_show(app);
         let _ = apply_window_flags_on_main(app, &cfg);
@@ -3603,7 +3607,7 @@ fn open_clipboard_tab_on_main(app: &AppHandle) {
         return;
     }
     if let Some(win) = app.get_webview_window(ISLAND_WINDOW_LABEL) {
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
     }
     let _ = app.emit(ISLAND_EXPAND_EVENT, ());
 }
@@ -3819,7 +3823,7 @@ fn update_fullscreen_on_main(
             anchored_window_pos(&cfg.edge, cfg.pos_frac, dock_area_logical(&area, &cfg.edge));
         apply_window_frame_scaled(&win, x, y, ISLAND_WINDOW_W, ISLAND_WINDOW_H, area.scale)?;
         if was_hidden {
-            win.show().map_err(|e| format!("显示灵动岛失败: {e}"))?;
+            crate::clean_desktop::show(&win).map_err(|e| format!("显示灵动岛失败: {e}"))?;
             raise_topmost_on_main(&win, cfg.keep_on_top);
             FULLSCREEN_HIDDEN.store(false, Ordering::Relaxed);
         }

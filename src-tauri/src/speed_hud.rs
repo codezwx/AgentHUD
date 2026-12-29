@@ -340,7 +340,10 @@ fn schedule_eviction(app: &AppHandle) {
     }));
 }
 
-fn set_hud_visible(win: &tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+pub(crate) fn set_hud_visible(win: &tauri::WebviewWindow, visible: bool) -> Result<(), String> {
+    if visible && crate::clean_desktop::defer(win.label()) {
+        return Ok(());
+    }
     if visible {
         crate::webview_args::set_idle(win, false);
         win.show().map_err(|e| e.to_string())?;
@@ -532,19 +535,31 @@ fn default_window_position(mon: Option<&tauri::Monitor>, win_w: f64, win_h: f64)
 #[cfg(windows)]
 static VISIBILITY_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn restore_after_clean(win: &tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    if load_speed_hud_config().hide_fullscreen && fullscreen_on_monitor(win, crate::island::foreground_fullscreen()) {
+        return Ok(());
+    }
+    set_hud_visible(win, true)
+}
+
+#[cfg(windows)]
+fn fullscreen_on_monitor(win: &tauri::WebviewWindow, screen: Option<(i32, i32, i32, i32)>) -> bool {
+    screen.is_some_and(|bounds| {
+        win.current_monitor().ok().flatten().is_some_and(|monitor| {
+            let p = monitor.position();
+            let s = monitor.size();
+            (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32) == bounds
+        })
+    })
+}
+
 // 临时隐藏只改变窗口可见性。关闭或重配后，旧任务不能再次显示窗口。
 #[cfg(windows)]
 fn watch_visibility(win: &tauri::WebviewWindow, auto_hide: bool) {
     let generation = VISIBILITY_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     let sync = |win: &tauri::WebviewWindow, screen: Option<(i32, i32, i32, i32)>| {
-        let hide = screen.is_some_and(|(left, top, right, bottom)| {
-            win.current_monitor().ok().flatten().is_some_and(|monitor| {
-                let p = monitor.position();
-                let s = monitor.size();
-                (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
-                    == (left, top, right, bottom)
-            })
-        });
+        let hide = fullscreen_on_monitor(win, screen);
         if win.is_visible().ok() == Some(hide) {
             let result = set_hud_visible(win, !hide);
             if let Err(e) = result {
@@ -617,8 +632,9 @@ fn ensure_window(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        let win = builder.build().map_err(|e| format!("创建速度悬浮窗失败: {e}"))?;
+        let win = builder.visible(false).build().map_err(|e| format!("创建速度悬浮窗失败: {e}"))?;
         let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        let _ = crate::clean_desktop::show(&win);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -629,7 +645,7 @@ fn ensure_window(app: &AppHandle, cfg: &SpeedHudConfig) -> Result<(), String> {
             .map_err(|e| format!("创建速度悬浮窗失败: {e}"))?;
         let _ = win.set_size(LogicalSize::new(px_w, px_h));
         #[cfg(not(windows))]
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
     }
     Ok(())
 }

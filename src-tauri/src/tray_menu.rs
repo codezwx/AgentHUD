@@ -367,6 +367,7 @@ pub struct TrayMenuState {
     /// HUD 停靠条当前开启态（底栏开关）
     pub hud_bar_enabled: bool,
     pub speed_hud_enabled: bool,
+    pub clean_desktop: bool,
     /// 当前展示币种是否美元（true = $ / false = ¥），与面板 / 今日用量同源
     pub is_usd: bool,
 }
@@ -381,6 +382,7 @@ pub fn tray_menu_state(app: AppHandle) -> TrayMenuState {
         ready_update_version: crate::tray_update_version(),
         hud_bar_enabled: crate::island::load_config().enabled,
         speed_hud_enabled: crate::speed_hud::load_speed_hud_config().enabled,
+        clean_desktop: crate::clean_desktop::active(),
         is_usd: crate::pricing::load_currency() == "usd",
     }
 }
@@ -554,7 +556,7 @@ pub fn tray_menu_action(app: AppHandle, action: String) -> Result<(), String> {
     // HUD 开关是"原地切换"：菜单保持打开，前端按事件把开关态翻到新值
     // （与 CC Switch 托盘面板里切轻量模式后不收起面板同款）。其余动作
     // 都会打开别的窗口 / 退出，先把菜单收起，避免压在新窗口上面。
-    let keep_open = action == "hud-toggle";
+    let keep_open = action == "hud-toggle" || action == "clean-desktop";
     if !keep_open {
         if let Some(win) = app.get_webview_window(TRAY_MENU_WINDOW_LABEL) {
             let _ = win.hide();
@@ -562,6 +564,7 @@ pub fn tray_menu_action(app: AppHandle, action: String) -> Result<(), String> {
         }
     }
     match action.as_str() {
+        "clean-desktop" => return crate::clean_desktop::toggle(&app),
         "open-main" => crate::main_window::open_main_window_from_tray(&app, None),
         "open-main-sync" => crate::main_window::open_main_window_from_tray(&app, Some("sync")),
         "open-main-logs" => crate::main_window::open_main_window_from_tray(&app, Some("logs")),

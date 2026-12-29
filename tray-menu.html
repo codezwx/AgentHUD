@@ -350,6 +350,12 @@
         width: 17px;
         height: 17px;
       }
+      #panel-actions .row {
+        height: 36px;
+      }
+      #panel-actions .about {
+        padding-top: 8px;
+      }
       .row-label {
         flex: 1;
         min-width: 0;
@@ -1004,6 +1010,16 @@
           hidden
         >
           <div class="section-label" id="label-quick">快捷操作</div>
+          <button type="button" class="row" id="act-clean" role="switch" aria-checked="false" data-nav>
+            <span class="row-icon">
+              <svg viewBox="0 0 16 16" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 2l12 12M6.8 3.7C10 3 13.1 5 15 8l-2 2.4M3.6 5.3 1 8c2.6 4 6.7 5.4 10.3 3.3M6.1 6.1a2.7 2.7 0 0 0 3.8 3.8" />
+              </svg>
+            </span>
+            <span class="row-label" id="act-clean-label">一键清爽模式</span>
+            <span class="switch" aria-hidden="true"></span>
+          </button>
+          <div class="section-label" role="alert" id="clean-error" hidden></div>
           <button type="button" class="row" id="act-main" data-action="open-main" data-nav>
             <span class="row-icon">
               <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">

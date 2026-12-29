@@ -1639,7 +1639,7 @@ fn show_hidden_windows(app: &AppHandle, collapse_island: bool) {
             island_collapsed = true;
         }
         if let Some(win) = app.get_webview_window(label) {
-            let _ = win.show();
+            let _ = crate::clean_desktop::show(&win);
         }
     }
     if island_collapsed {
@@ -1798,7 +1798,7 @@ async fn show_island_for_capture(app: &AppHandle) {
             let _ = super::set_expanded_on_main(&app_main, false);
             if let Some(win) = app_main.get_webview_window(super::ISLAND_WINDOW_LABEL) {
                 if !win.is_visible().unwrap_or(true) {
-                    let _ = win.show();
+                    let _ = crate::clean_desktop::show(&win);
                 }
             }
         }
@@ -3337,8 +3337,10 @@ async fn pin_image(app: AppHandle, image: image::RgbaImage) -> Result<PinData, S
         return Err(e);
     }
     if let Some(win) = app.get_webview_window(&format!("{PIN_WINDOW_PREFIX}{id}")) {
-        let _ = win.show();
-        let _ = win.set_focus();
+        if !crate::clean_desktop::defer(win.label()) {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
     }
     Ok(data)
 }

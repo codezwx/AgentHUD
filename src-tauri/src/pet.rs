@@ -593,9 +593,11 @@ fn ensure_pet_window(app: &AppHandle, cfg: &PetConfig) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let win = builder
+            .visible(false)
             .build()
             .map_err(|e| format!("创建宠物窗口失败: {e}"))?;
         let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+        let _ = crate::clean_desktop::show(&win);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -614,7 +616,7 @@ fn ensure_pet_window(app: &AppHandle, cfg: &PetConfig) -> Result<(), String> {
             .build()
             .map_err(|e| format!("创建宠物窗口失败: {e}"))?;
         let _ = win.set_size(LogicalSize::new(size as f64, win_h));
-        let _ = win.show();
+        let _ = crate::clean_desktop::show(&win);
         #[cfg(windows)]
         crate::webview_args::track_visibility(&win);
     }

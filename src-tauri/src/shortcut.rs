@@ -17,6 +17,10 @@ pub struct ShortcutConfig {
     /// 快捷键串，如 "alt+shift+z" / "ctrl+shift+z"（Tauri accelerator 格式）
     #[serde(default = "default_shortcut")]
     pub accelerator: String,
+    #[serde(default)]
+    pub clean_accelerator: String,
+    #[serde(default)]
+    pub keep_island: bool,
 }
 
 fn default_enabled() -> bool {
@@ -31,6 +35,8 @@ impl Default for ShortcutConfig {
         Self {
             enabled: default_enabled(),
             accelerator: default_shortcut(),
+            clean_accelerator: String::new(),
+            keep_island: false,
         }
     }
 }

@@ -77,6 +77,7 @@ document.addEventListener(
 
 /** tray_menu_state 返回：轻量状态 */
 interface TrayMenuState {
+  cleanDesktop: boolean;
   version: string;
   readyUpdateVersion: string | null;
   hudBarEnabled: boolean;
@@ -650,6 +651,11 @@ function syncMenuAlpha(): void {
 // ===== 状态 / 开关 =====
 
 function renderState(): void {
+  const clean = !!trayState?.cleanDesktop;
+  setSwitch(byId("act-clean"), clean);
+  setText("act-clean-label", locale === "zh"
+    ? (clean ? "恢复桌面挂件" : "一键清爽模式")
+    : (clean ? "Restore widgets" : "Clear desktop"));
   if (trayState) {
     aboutVersionEl.textContent = `v${trayState.version}`;
   }
@@ -1352,6 +1358,21 @@ function bindEvents(): void {
     });
   }
 
+  const cleanButton = byId<HTMLButtonElement>("act-clean");
+  cleanButton.addEventListener("click", async () => {
+    cleanButton.disabled = true;
+    const error = byId("clean-error");
+    error.hidden = true;
+    try {
+      await invoke("tray_menu_action", { action: "clean-desktop" });
+    } catch (e) {
+      error.textContent = locale === "zh" ? shortError(e) : "Couldn't switch all windows. Try again.";
+      error.hidden = false;
+    } finally {
+      await refreshState();
+      cleanButton.disabled = false;
+    }
+  });
   btnSettingsEl.addEventListener("click", () => runAction("open-main-settings"));
   btnOpenMainEl.addEventListener("click", () => runAction("open-main"));
   btnQuitEl.addEventListener("click", () => runAction("quit"));
@@ -1560,6 +1581,7 @@ function main(): void {
     /* 静默：开关仍可通过菜单操作，事件只是被动同步 */
   });
 
+  void listen("agenthud://clean-desktop", () => void refreshState());
   void listen("zbar://tray-update-ready", () => {
     if (menuActive) void refreshState();
   }).catch(() => {});

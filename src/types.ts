@@ -657,6 +657,8 @@ export interface ShortcutConfig {
   enabled: boolean;
   /** Tauri accelerator 格式，如 "alt+shift+z" */
   accelerator: string;
+  clean_accelerator: string;
+  keep_island: boolean;
 }
 
 // ===== Cursor 用量统计（与 Rust cursor.rs 结构一一对应）=====

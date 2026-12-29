@@ -63,6 +63,8 @@ export function GeneralSettings() {
   const shortcutCfg = shortcutDraft ?? shortcut.value;
   const shortcutChanged = shortcutCfg && (
     shortcutCfg.accelerator.trim() !== shortcut.value?.accelerator ||
+    (shortcutCfg.clean_accelerator ?? "").trim() !== (shortcut.value?.clean_accelerator ?? "") ||
+    !!shortcutCfg.keep_island !== !!shortcut.value?.keep_island ||
     shortcutCfg.enabled !== shortcut.value?.enabled
   );
   const [savingShortcut, setSavingShortcut] = useState(false);
@@ -138,7 +140,11 @@ export function GeneralSettings() {
     setSavingShortcut(true);
     setShortcutError(null);
     try {
-      const next = { ...shortcutCfg, accelerator: shortcutCfg.accelerator.trim() };
+      const next = {
+        ...shortcutCfg,
+        accelerator: shortcutCfg.accelerator.trim(),
+        clean_accelerator: (shortcutCfg.clean_accelerator ?? "").trim(),
+      };
       await setShortcutConfig(next);
       shortcut.setValue(next);
       setShortcutDraft(null);
@@ -286,6 +292,37 @@ export function GeneralSettings() {
                   }
                 />
               </label>
+            </div>
+            <label className="db-set-note" htmlFor="clean-shortcut">
+              {locale === "zh" ? "一键清爽模式" : "Clear desktop"}
+            </label>
+            <div className="db-set-inline">
+              <input
+                id="clean-shortcut"
+                type="text"
+                className="db-set-input db-set-input--mono"
+                value={shortcutCfg.clean_accelerator ?? ""}
+                disabled={savingShortcut}
+                placeholder={locale === "zh" ? "可选，如 alt+shift+h" : "Optional, e.g. alt+shift+h"}
+                onChange={e => setShortcutDraft({ ...shortcutCfg, clean_accelerator: e.target.value })}
+                spellCheck={false}
+              />
+              <label className="db-set-check">
+                <span>{locale === "zh" ? "保留灵动岛" : "Keep island"}</span>
+                <ToggleSwitch
+                  checked={!!shortcutCfg.keep_island}
+                  disabled={savingShortcut}
+                  title={locale === "zh" ? "清爽模式下保留灵动岛" : "Keep island in clear mode"}
+                  onChange={next => setShortcutDraft({ ...shortcutCfg, keep_island: next })}
+                />
+              </label>
+            </div>
+            <p className="db-set-note">
+              {locale === "zh"
+                ? "托盘右键 → 快捷 → 一键清爽模式，临时隐藏 AgentHUD 挂件和贴图，再次切换恢复。快捷键留空即不绑定，保留灵动岛的设置下次进入时生效。"
+                : "Use Quick actions in the tray to hide or restore AgentHUD widgets and pins. Leave blank for no shortcut. The island preference applies next time."}
+            </p>
+            <div className="db-set-inline">
               <button
                 type="button"
                 className="db-btn db-btn--primary"
