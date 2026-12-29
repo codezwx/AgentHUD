@@ -16,3 +16,16 @@ await withDesktopModule("/src/speed/officeSky.ts", ({officeSky})=>{
   }
 });
 console.log("Office weather passed");
+await withDesktopModule("/src/speed/officeModel.ts",({dailyPose,breakPlan,updateRoster})=>{
+  const w = {id:"gpt",kind:"output",tps:3,streams:1,since:5000,away:null};
+  const [rest] = updateRoster([w],[{...w,kind:"idle",tps:0,streams:0}],9000);
+  assert.equal(dailyPose(rest,9100,null,0,false,false),"stretch");
+  assert.equal(dailyPose(rest,56000,null,0,true,false),"nap");
+  assert.equal(dailyPose(rest,56000,null,2,true,false),"pause");
+  assert.equal(dailyPose(w,56000,null,1,true,false),"work");
+  assert.equal(dailyPose(rest,56000,null,1,true,true),"pause");
+  assert.equal(breakPlan("gpt",0,false,0,1).kind,"coffee");
+  assert.equal(breakPlan("gpt",0,true,1,2).kind,"duo");
+  assert.equal(breakPlan("gpt",0,false,0,4).kind,"sofa");
+});
+console.log("Office routine passed");

@@ -44,6 +44,7 @@ export interface Worker extends Member {
   since: number;
   arrival: number | null;
   away: number | null;
+  idleSince?: number;
 }
 export interface Cue {
   first: string;
@@ -64,6 +65,7 @@ export function updateRoster(old: Worker[], live: Member[], now: number, size = 
     if (next) {
       staying.push({
         ...next,
+        idleSince: isWorking(next) ? undefined : isWorking(m) ? now : m.idleSince,
         since: m.away === null ? m.since : now,
         arrival: m.arrival,
         away: null,
@@ -120,4 +122,28 @@ export function pose(m: Worker, now: number, cue: Cue | null): Motion {
 export type OfficeLayout = 0 | 3 | 6;
 export function deskCount(layout: OfficeLayout, active: number) {
   return layout || (active > 3 ? 6 : 3);
+}
+// Activity is derived from real samples. A quiet interval is not proof of task completion.
+export function dailyPose(m: Worker, now: number, cue: Cue | null, routine: number, night: boolean, reduced: boolean): Motion {
+  if (reduced) return isWorking(m) ? "work" : "pause";
+  if (cue && (cue.first === m.id || cue.other === m.id)) return pose(m,now,cue);
+  if (isWorking(m)) return "work";
+  if (routine===2) return "pause";
+  const idle = now-(m.idleSince ?? m.since);
+  if (m.away===null && m.idleSince!=null && idle < 3500) return "stretch";
+  if (night && m.away===null && idle>16000 && idle%45000<14000) return "nap";
+  return pose(m,now,null);
+}
+
+export function breakPlan(id:string, turn:number, friendly:boolean, routine:number, phase:number) {
+  const social = routine===1;
+  const night = phase===4;
+  const choices = [
+    ...(phase===1 ? ["coffee" as const] : night ? ["sofa" as const] : []),
+    "coffee","walk","sofa",...(friendly ? ["visit" as const,"duo" as const] : []),
+  ] as const;
+  const seed = Array.from(id).reduce((n,c)=>(n*31+c.charCodeAt(0))>>>0,0);
+  const kind = turn===0 && (phase===1 || night) ? choices[0]
+    : friendly && social && turn%2===0 ? (turn%4===0?"duo":"visit") : choices[(seed+turn)%choices.length];
+  return { kind, wait: social ? 7000 : night ? 26000 : 14500 };
 }

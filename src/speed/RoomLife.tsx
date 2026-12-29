@@ -52,6 +52,7 @@ const choices = {
     ["冷光", "Cool"],
     ["霓虹", "Neon"],
   ],
+  routine: [["自然","Natural"],["活泼","Social"],["安静","Quiet"]],
   cat: [
     ["开启", "On"],
     ["关闭", "Off"],
@@ -63,11 +64,12 @@ const names = {
   floor: ["地板", "Floor"],
   furniture: ["桌椅", "Desks"],
   light: ["灯光", "Light"],
+  routine: ["作息","Routine"],
   cat: ["小猫", "Cat"],
 };
 type Option = keyof typeof choices;
 type Decor = Record<Option, number>;
-const defaults: Decor = { weather: 0, time: 0, view: 0, floor: 0, furniture: 0, light: 0, cat: 0 };
+const defaults: Decor = { weather: 0, time: 0, routine: 0, view: 0, floor: 0, furniture: 0, light: 0, cat: 0 };
 const keys = Object.keys(choices) as Option[];
 export function useDecor(room: string) {
   const key = "office-decor-v1/" + (room ? "device/" + room : "all");

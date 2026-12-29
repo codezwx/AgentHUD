@@ -13,7 +13,7 @@ import {
   paired,
   labels,
   neighbor,
-  pose,
+  dailyPose, breakPlan,
   updateRoster,
   type Cue,
   type Worker,
@@ -44,7 +44,7 @@ interface OfficeFrame {
   order: string[];
   cue: Cue | null;
   nextGreeting: number;
-  outing: { id: string; trip: Trip; other?: string; companion?: Trip } | null;
+  outing: { automatic?: boolean; id: string; trip: Trip; other?: string; companion?: Trip } | null;
   rest: number;
   nextTrip: number;
   traveller: number;
@@ -133,6 +133,7 @@ export function Office({
   const now = ts ?? 0;
   const rows = members.map((m) => ({ ...m, color: characterPaint(appearance(m)?.packId, m.color) }));
   const [decor, changeDecor] = useDecor(roomId);
+  const sky = useOfficeSky(decor.weather,decor.time,now);
   const attention = roomAttention(rooms, roomId);
   const [menu, setMenu] = useState<"decor" | "devices" | null>(null);
   const closeDevices = useCallback(() => setMenu(null), []);
@@ -184,6 +185,9 @@ export function Office({
     }
     if (page * size >= next.order.length) setPage(0);
     if (focus && !next.order.includes(focus)) select("");
+    const social = !reduced && decor.routine !== 2;
+    if (next.outing?.automatic && (!social || next.people.some(m =>
+      (m.id===next.outing?.id || m.id===next.outing?.other) && isWorking(m)))) next.outing=null;
     const current = next.order.slice(page * size, page * size + size).map((id, i) => {
       const m = next.people.find((p) => p.id === id);
       return !m ||
@@ -195,16 +199,13 @@ export function Office({
         ? undefined
         : m;
     });
-    if (!reduced && now >= next.nextTrip && !next.outing && !next.cue) {
+    if (social && now >= next.nextTrip && !next.outing && !next.cue) {
       const candidates = current.filter((m) => m?.away === null);
       if (candidates.length) {
         const worker = candidates[next.traveller % candidates.length]!;
         const seat = current.indexOf(worker);
         const friend = neighbor(current, seat);
-        const cycle: Leisure[] = friend
-          ? ["coffee", "visit", "sofa", "duo", "walk"]
-          : ["coffee", "sofa", "walk"];
-        const kind = cycle[next.traveller % cycle.length];
+        const {kind, wait} = breakPlan(worker.id,next.traveller,!!friend,decor.routine,sky.phase);
         const other = kind === "duo" || kind === "visit" ? friend : undefined;
         const { first: trip, second } = planBreak(
           kind,
@@ -214,14 +215,14 @@ export function Office({
           next.rest,
         );
         if (kind === "sofa") next.rest++;
-        next.outing = { id: worker.id, trip, other: other?.id, companion: second };
+        next.outing = { automatic:true, id: worker.id, trip, other: other?.id, companion: second };
         if (other) current[current.indexOf(other)] = undefined;
         current[seat] = undefined;
         next.traveller++;
-        next.nextTrip = Math.max(trip.end, second?.end ?? 0) + 12500;
+        next.nextTrip = Math.max(trip.end, second?.end ?? 0) + wait;
       } else next.nextTrip = now + 4000;
     }
-    if (now >= next.nextGreeting && !next.cue) {
+    if (social && now >= next.nextGreeting && !next.cue) {
       const awake = current.filter((m) => m?.away === null && packFor(m));
       if (awake.length > 1) {
         const first = awake[next.turn % awake.length]!;
@@ -231,7 +232,7 @@ export function Office({
         );
         next.cue = { motion: next.turn % 2 ? "mail" : "wave", first: first.id, other: other?.id, at: now };
         next.turn++;
-        next.nextGreeting = now + 38000;
+        next.nextGreeting = now + (decor.routine===1 ? 18000 : 38000);
       } else next.nextGreeting = now + 8000;
     }
     setFrame(next);
@@ -311,7 +312,7 @@ export function Office({
   }
   const from = seats.findIndex((m) => m && m.id === frame.cue?.first);
   const to = seats.findIndex((m) => m && m.id === frame.cue?.other);
-  const sky = useOfficeSky(decor.weather,decor.time,now);
+
   return (
     <>
       <div className="office-navigation" data-network={rooms.length > 0}>
@@ -443,7 +444,7 @@ export function Office({
             frame.outing?.trip.kind === "visit" &&
             frame.outing.other === m.id &&
             atPoint(frame.outing.trip, now).waiting;
-          const motion = greeting ? "reply" : pose(m, now, frame.cue);
+          const motion = greeting ? "reply" : dailyPose(m,now,frame.cue,decor.routine,sky.phase===4,reduced);
           const friend = greeting
             ? frame.outing?.id
             : motion === "wave"
@@ -501,7 +502,7 @@ export function Office({
           {seats.map((m, i) => {
             const trip = movement[i];
             if (trip === "gone") m = undefined;
-            const motion = m && !trip ? pose(m, now, frame.cue) : "empty";
+            const motion = m && !trip ? dailyPose(m,now,frame.cue,decor.routine,sky.phase===4,reduced) : "empty";
             const status =
               trip === "queued" || (trip && typeof trip !== "string" && trip.kind === "in")
                 ? zh
@@ -514,7 +515,9 @@ export function Office({
                   : trip && typeof trip !== "string" && trip.kind !== "in" && trip.kind !== "out"
                     ? leisureLabels[trip.kind][zh ? 0 : 1]
                     : null;
-            const state = m ? actionLabel(m.kind, zh) : "";
+            const state = m ? !isWorking(m) && (motion==="nap" || motion==="stretch" || motion==="coffee")
+              ? motion==="coffee" ? (zh?"喝咖啡":"Coffee") : labels[motion][zh?0:1]
+              : actionLabel(m.kind, zh) : "";
             const waving = motion === "wave" || motion === "reply";
             const friend = motion === "wave" ? frame.cue?.other : frame.cue?.first;
             const friendIndex = seats.findIndex((w) => w?.id === friend);
