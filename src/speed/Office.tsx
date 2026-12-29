@@ -1,3 +1,4 @@
+import { Upstairs } from "./Upstairs";
 import { useOfficeSky } from "./officeSky";
 import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { officePack, appearance, isWorking, slots, actionLabel, type Member } from "./roster";
@@ -135,6 +136,7 @@ export function Office({
   const [decor, changeDecor] = useDecor(roomId);
   const sky = useOfficeSky(decor.weather,decor.time,now);
   const attention = roomAttention(rooms, roomId);
+  const [area,setArea]=useState(0);
   const [menu, setMenu] = useState<"decor" | "devices" | null>(null);
   const closeDevices = useCallback(() => setMenu(null), []);
   const [layout, setLayout] = useState<OfficeLayout>(() => {
@@ -310,6 +312,9 @@ export function Office({
       cue: { motion, at: now, first: selected.id, other: paired(motion) ? partner?.id : undefined },
     });
   }
+  if(area) return <Upstairs key={area} area={area} people={frame.people} go={setArea}
+    {...{zh,reduced,packs,adapter,now,sky,footer}} furniture={decor.furniture}
+    visit={m=>{ setArea(0); setPage(Math.max(0,Math.floor(frame.order.indexOf(m.id)/size))); select(m.id); }} />;
   const from = seats.findIndex((m) => m && m.id === frame.cue?.first);
   const to = seats.findIndex((m) => m && m.id === frame.cue?.other);
 
@@ -358,7 +363,7 @@ export function Office({
           {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
         </button>}
       {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh, onSplit }} close={closeDevices} />}
-      {menu === "decor" && <RoomMenu sky={sky} {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
+      {menu === "decor" && <RoomMenu go={n=>{setArea(n);setMenu(null);select("");}} sky={sky} {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
         <div
           className="office-directory"

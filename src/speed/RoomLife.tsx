@@ -14,6 +14,7 @@ import "./roomLife.css";
 import type { officeSky } from "./officeSky";
 type Sky = ReturnType<typeof officeSky>;
 
+import { areas } from "./Upstairs";
 const choices = {
   weather: [
     ["随时间", "Auto"],
@@ -207,7 +208,8 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
   </section>;
 }
 
-export function RoomMenu({ decor, changeDecor, zh, close, sky }: {
+export function RoomMenu({ decor, changeDecor, zh, close, sky, go }: {
+  go: (area:number)=>void;
   sky: Sky;
   decor: Decor;
   changeDecor: (value: Decor) => void;
@@ -230,6 +232,9 @@ export function RoomMenu({ decor, changeDecor, zh, close, sky }: {
         <button autoFocus onClick={close}>
           {zh ? "完成" : "Done"}
         </button>
+      </div>
+      <div data-option="areas"><b>{zh?"二层":"2F"}</b>
+        {areas.slice(1).map((names,i)=><button key={i} onClick={()=>go(i+1)}>{names[lang]}</button>)}
       </div>
       {decor.weather===6 && <p className="sky-status" role="status">{sky.live
         ? [sky.live.city, Math.round(sky.live.temp)+"°C",choices.weather[sky.weather][lang],choices.time[sky.phase][lang]].join(" · ")

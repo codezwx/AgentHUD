@@ -29,3 +29,14 @@ await withDesktopModule("/src/speed/officeModel.ts",({dailyPose,breakPlan,update
   assert.equal(breakPlan("gpt",0,false,0,4).kind,"sofa");
 });
 console.log("Office routine passed");
+await withDesktopModule("/src/speed/Upstairs.tsx",({occupants,areas})=>{
+  const idle={id:"worker",tps:0,streams:0};
+  const working={...idle,id:"active",taskActive:true};
+  const all=[idle,working];
+  assert.equal(areas.length,5);
+  assert.deepEqual(occupants(all,1,0),[idle]);
+  assert.deepEqual(occupants(all,2,0),[working]);
+  assert.equal(occupants(all,3,0).length+occupants(all,4,0).length,1);
+  assert.notEqual(occupants(all,3,0).length,occupants(all,3,60000).length);
+});
+console.log("Office upstairs passed");
