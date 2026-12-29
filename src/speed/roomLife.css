@@ -540,3 +540,21 @@
 .room-board [data-state="waiting"] { color:#ffd398; }
 .room-board [data-state="error"] { color:#ffafb6; }
 .live-office .room-board button { color:#9aebdf; font-size:13px; padding:5px 9px; border-radius:8px; }
+.room-panel [data-option] { flex-wrap:wrap; padding:4px 0; min-height:35px; }
+.live-office .room-panel [data-option=weather] button { padding-inline:7px; }
+.room-panel .sky-status { color:#a5efdf; font-size:13px; margin:0 0 6px; }
+.daylight { position:absolute; inset:0; z-index:501; pointer-events:none; transition:opacity 1s; }
+.room[data-phase="1"] .daylight { background:linear-gradient(122deg,#ffe5bb40,transparent 56%),radial-gradient(ellipse at 30% 18%,#ffd49834,transparent 57%); }
+.room[data-phase="3"] .daylight { background:radial-gradient(ellipse at 40% 8%,#ffae5550,transparent 62%),linear-gradient(15deg,#70285b22,transparent); }
+.room[data-phase="4"] .daylight { background:linear-gradient(180deg,#14144744,transparent 65%),radial-gradient(ellipse at 82% 74%,#ffc86616,transparent 41%); }
+.room[data-phase="4"] .studio-panorama { filter:brightness(.55) saturate(.86); }
+.studio-window[data-weather="7"]:after,.studio-window[data-weather="8"]:after {
+  content:""; position:absolute; inset:0; background:linear-gradient(#a5bdd78c,#93aaca35);
+}
+.studio-window[data-weather="7"]:after { background:linear-gradient(#d0e5f583,#e7f8ffc2); }
+.studio-window[data-still=true] .studio-precip { animation:none; }
+.studio-window[data-still=true] .studio-lightning { display:none; }
+@media (prefers-reduced-motion:reduce) {
+  .studio-window .studio-precip { animation:none; }
+  .studio-lightning { display:none; }
+}

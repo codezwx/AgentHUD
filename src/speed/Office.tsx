@@ -1,3 +1,4 @@
+import { useOfficeSky } from "./officeSky";
 import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
 import { officePack, appearance, isWorking, slots, actionLabel, type Member } from "./roster";
 import { formatTpsCompact } from "./format";
@@ -310,7 +311,7 @@ export function Office({
   }
   const from = seats.findIndex((m) => m && m.id === frame.cue?.first);
   const to = seats.findIndex((m) => m && m.id === frame.cue?.other);
-  const hour = new Date(now || Date.now()).getHours();
+  const sky = useOfficeSky(decor.weather,decor.time,now);
   return (
     <>
       <div className="office-navigation" data-network={rooms.length > 0}>
@@ -356,7 +357,7 @@ export function Office({
           {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
         </button>}
       {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh, onSplit }} close={closeDevices} />}
-      {menu === "decor" && <RoomMenu {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
+      {menu === "decor" && <RoomMenu sky={sky} {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
         <div
           className="office-directory"
@@ -425,15 +426,15 @@ export function Office({
         </div>
       )}
       <div
-        className={"room " + (hour < 7 || hour >= 18 ? "night" : "")}
+        className={"room " + (sky.phase === 4 ? "night" : "")}
         data-size={size}
-        data-floor={decor.floor}
+        data-phase={sky.phase} data-floor={decor.floor}
         data-furniture={decor.furniture}
         data-light={decor.light}
         data-vacant={!seats.some((m, i) => m && movement[i] !== "gone")}
       >
         <RoomInterior open={open} brewing={brewing} />
-        <RoomLife {...{ decor, now, reduced, size, seats }} />
+        <RoomLife sky={sky} {...{ decor, now, reduced, size, seats }} />
 
         {seats.map((m, i) => {
           const move = movement[i];

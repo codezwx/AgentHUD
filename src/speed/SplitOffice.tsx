@@ -1,3 +1,4 @@
+import { useOfficeSky } from "./officeSky";
 import { RoomLife, useDecor } from "./RoomLife";
 import { roomLabel, roomTitle } from "./roomDirectory";
 import { useMemo, useEffect, useRef, useState, useLayoutEffect, type ReactNode } from "react";
@@ -62,11 +63,11 @@ function MiniStudio({id,children,now}:{id:string;children:ReactNode;now:number})
     observer.observe(host);
     return ()=>observer.disconnect();
   },[]);
-  const hour=new Date(now).getHours();
+  const sky = useOfficeSky(decor.weather,decor.time,now);
   return <span className="split-scene" ref={frame} data-furniture={decor.furniture}>
-    <span className={"room split-backdrop"+(hour<7||hour>=18?" night":"")} data-floor={decor.floor}
+    <span className={"room split-backdrop"+(sky.phase===4?" night":"")} data-phase={sky.phase} data-floor={decor.floor}
       data-light={decor.light} data-furniture={decor.furniture} aria-hidden="true">
-      <RoomLife decor={decor} now={now} size={3} seats={[]} reduced/>
+      <RoomLife sky={sky} decor={decor} now={now} size={3} seats={[]} reduced/>
     </span>
     {children}
   </span>;

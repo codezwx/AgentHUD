@@ -11,6 +11,9 @@ import { sprite } from "./furnishings";
 import windows from "./windows.webp";
 import "./roomLife.css";
 
+import type { officeSky } from "./officeSky";
+type Sky = ReturnType<typeof officeSky>;
+
 const choices = {
   weather: [
     ["随时间", "Auto"],
@@ -18,7 +21,10 @@ const choices = {
     ["下雨", "Rain"],
     ["下雪", "Snow"],
     ["日落", "Sunset"],
-    ["雷雨", "Storm"],
+    ["雷雨", "Storm"], ["实时", "Live"], ["雾", "Fog"], ["多云", "Clouds"],
+  ],
+  time: [
+    ["自动","Auto"], ["清晨","Dawn"], ["白天","Day"], ["黄昏","Dusk"], ["夜晚","Night"],
   ],
   view: [
     ["自动", "Auto"],
@@ -52,7 +58,7 @@ const choices = {
   ],
 };
 const names = {
-  weather: ["天气", "Sky"],
+  weather: ["天气", "Sky"], time: ["时段","Time"],
   view: ["窗景", "View"],
   floor: ["地板", "Floor"],
   furniture: ["桌椅", "Desks"],
@@ -61,7 +67,7 @@ const names = {
 };
 type Option = keyof typeof choices;
 type Decor = Record<Option, number>;
-const defaults: Decor = { weather: 0, view: 0, floor: 0, furniture: 0, light: 0, cat: 0 };
+const defaults: Decor = { weather: 0, time: 0, view: 0, floor: 0, furniture: 0, light: 0, cat: 0 };
 const keys = Object.keys(choices) as Option[];
 export function useDecor(room: string) {
   const key = "office-decor-v1/" + (room ? "device/" + room : "all");
@@ -199,7 +205,8 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
   </section>;
 }
 
-export function RoomMenu({ decor, changeDecor, zh, close }: {
+export function RoomMenu({ decor, changeDecor, zh, close, sky }: {
+  sky: Sky;
   decor: Decor;
   changeDecor: (value: Decor) => void;
   zh: boolean;
@@ -222,6 +229,9 @@ export function RoomMenu({ decor, changeDecor, zh, close }: {
           {zh ? "完成" : "Done"}
         </button>
       </div>
+      {decor.weather===6 && <p className="sky-status" role="status">{sky.live
+        ? [sky.live.city, Math.round(sky.live.temp)+"°C",choices.weather[sky.weather][lang],choices.time[sky.phase][lang]].join(" · ")
+        : zh?"灵动岛天气暂不可用或已过期，使用本机时段。":"Island weather unavailable or stale. Using local time."}</p>}
       {keys.map((k) => (
         <div key={k} data-option={k}>
           <b>{names[k][lang]}</b>
@@ -289,20 +299,21 @@ export function RoomLife({
   size,
   seats,
   reduced,
+  sky,
 }: {
+  sky: Sky;
   decor: Decor;
   now: number;
   size: number;
   seats: (Worker | undefined)[];
   reduced: boolean;
 }) {
-  const hour = new Date(now).getHours();
-  const weather = decor.weather || (hour === 17 || hour === 18 ? 4 : hour >= 8 && hour < 17 ? 1 : 0);
+  const {weather} = sky;
   const view = decor.view || (weather === 4 ? 3 : weather === 1 ? 1 : weather === 3 ? 2 : 0);
   return (
     <>
       <div className="studio-floor" aria-hidden />
-      <div className="studio-window" data-weather={weather} aria-hidden>
+      <div className="studio-window" data-weather={weather} data-still={reduced} aria-hidden>
         {view > 0 && view < 5 && (
           <i
             className="studio-panorama"
@@ -330,6 +341,7 @@ export function RoomLife({
         />
       ))}
       {decor.cat === 0 && <StudioCat {...{ size, seats, reduced, now }} />}
+      <div className="daylight" aria-hidden />
       <div className="room-light" aria-hidden />
     </>
   );
