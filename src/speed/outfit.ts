@@ -1,13 +1,17 @@
 import type { SpeedCharacterPack } from "./types";
 
+// 角色和全员暂用原画，办公室继续使用已保存的换装。
+export const stageWardrobeEnabled = false;
+
 export const uniforms = [
   ["原装", "Original"], ["女仆装", "Maid"], ["职业装", "Business"], ["休闲装", "Casual"],
+  ["春节 · 锦绣", "New Year"], ["圣诞 · 冬青", "Christmas"], ["万圣 · 星月", "Halloween"],
 ] as const;
-export type Style = 0 | 1 | 2 | 3;
+export type Style = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export type Look = { extra:string; style?:Style };
 export function suit(id:string): Style {
   const {extra, style} = look(id);
-  return !extra && (style === 1 || style === 2 || style === 3) ? style : 0;
+  return !extra && (style && Number.isInteger(style) && style > 0 && style < uniforms.length) ? style : 0;
 }
 const listeners=new Set<()=>void>();
 export function subscribeLook(update:()=>void) {

@@ -6,7 +6,6 @@ import { TaskSignal } from "./TaskSignal";
 import { Portrait } from "./OfficeActor";
 import { SeatedPortrait, StillCostume } from "./SeatedPortrait";
 import { characterId } from "./officeModel";
-import { typingAsset } from "./rig/typingPose";
 import type { RigPlayer } from "./rig/RigPlayer";
 import { roster, appearance, isWorking, dressSolo, officePack, type Member } from "./roster";
 import { roomActive, remoteTasks, taskText } from "./network";
@@ -38,9 +37,7 @@ function SplitDesk({ member, seat, pack, reduced, zh }: {
     <span className="split-actor">
       {team && pack?.origin !== "extra" ? <>
         {/* The first cel of the same atlas is also the still image for idle and reduced motion. */}
-        {(!ready || !animated) && <span className="split-still" style={{ backgroundImage:`url("${typingAsset(team)}")` }}>
-          <StillCostume team={team}/>
-        </span>}
+        {(!ready || !animated) && <StillCostume team={team}/>}
         {animated && <SeatedPortrait team={team} seat={seat} stage={stage} active visible={ready}
           ready={setReady} working tps={member.tps} closeUp={false} />}
       </> : pack ? <Portrait id={pack.id} pack={pack} ready={setPose} player={player} direction={1}

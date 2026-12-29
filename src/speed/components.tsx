@@ -94,6 +94,7 @@ export function IconGrip() {
 }
 
 export function MiniToolbar({
+  onDress,
   config,
   pinnedName,
   canPin,
@@ -103,6 +104,7 @@ export function MiniToolbar({
   dragProps,
 }: {
   config: SpeedHudConfig;
+  onDress?: () => void;
   pinnedName: string;
   canPin: boolean;
   onMode: (mode: SpeedHudConfig["mode"]) => void;
@@ -143,6 +145,8 @@ export function MiniToolbar({
           className={"mini-btn"+(config.mode===mode?" is-active":"")} aria-selected={config.mode===mode}
           onClick={()=>onMode(mode)}>{t(`mode.${mode}`)}</button>)}
       </div>
+      {onDress && <button type="button" className="mini-btn dress-character" aria-haspopup="dialog"
+        onClick={onDress}>{t("toolbar.wardrobe")}</button>}
       {config.mode==="character" && <><span className="mini-toolbar__sep" aria-hidden="true" />
       <button
         type="button"

@@ -4,7 +4,7 @@ import { Portrait, useOfficeSheet } from "./OfficeActor";
 import { customLook, defaultLook, look, saveLook, suit, uniforms, type Style, type Look } from "./outfit";
 import type { RigPlayer } from "./rig/RigPlayer";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "./types";
-import { patternSource } from "./rig/costume";
+import { loadArt } from "./wardrobeArt";
 import { hasOfficeSheets, deskAdapter, paintFrame } from "./officeFrames";
 import { SeatedPortrait } from "./SeatedPortrait";
 import { characterId } from "./officeModel";
@@ -39,7 +39,8 @@ function ActionPreview({id,view,style,reduced,zh}:{
       draw();
       if(!reduced && cycle.length>1)timer=window.setInterval(draw,view===4?210:170);
     };
-    if(style) void patternSource().decode().then(run,()=>{if(!cancelled)setFailed(true);});
+    setFailed(false);
+    if(style) void loadArt(style,"walk").then(run,()=>{if(!cancelled)setFailed(true);});
     else run();
     return ()=>{cancelled=true;window.clearInterval(timer);};
   },[sheet,view,style,reduced]);
@@ -50,7 +51,7 @@ function ActionPreview({id,view,style,reduced,zh}:{
 }
 
 export function Wardrobe({zh,packs,adapter,close,back,reduced,initial}:{
-  initial?:string; back:()=>void; zh:boolean; packs:SpeedCharacterPack[]; adapter?:CharacterSourceAdapter; close:()=>void; reduced:boolean;
+  initial?:string; back?:()=>void; zh:boolean; packs:SpeedCharacterPack[]; adapter?:CharacterSourceAdapter; close:()=>void; reduced:boolean;
 }) {
   const [id,select]=useState(options.find(v=>v.packId===initial)?.packId ?? "gpt");
   const list=useRef<HTMLDivElement>(null);
@@ -76,9 +77,9 @@ export function Wardrobe({zh,packs,adapter,close,back,reduced,initial}:{
   const view=team && !extra ? angle : 0;
   const title=zh?"角色衣橱":"Wardrobe";
   return <section className="wardrobe" role="dialog" aria-label={zh?"角色衣橱":"Wardrobe"}
-    onKeyDown={e=>{if(e.key==="Escape")close();}}>
+    onKeyDown={e=>{if(e.key==="Escape"){e.stopPropagation();close();}}}>
     <div className="wardrobe-bar">
-      <button onClick={back}>‹ {zh?"布置":"Room"}</button>
+      {back && <button onClick={back}>‹ {zh?"布置":"Room"}</button>}
       <strong>{title}</strong>
       <button onClick={()=>set(defaultLook)}>{zh?"还原此角色":"Reset"}</button>
       <button className="finish" autoFocus onClick={close}>{zh?"完成":"Done"}</button>
@@ -102,7 +103,7 @@ export function Wardrobe({zh,packs,adapter,close,back,reduced,initial}:{
       </div>
       <div className="look-choices">
         <b>{zh?"选择套装":"Outfits"}</b>
-        <div className="look-cards">{uniforms.map(([cn,en],i)=><button key={cn} data-style={i}
+        <div className="look-cards">{uniforms.slice(0,4).map(([cn,en],i)=><button key={cn} data-style={i}
           aria-pressed={!extra && style===i} onClick={()=>set({extra:"",style:i as Style})}>
           {i ? <i/> : <svg width="54" height="65" viewBox="0 0 48 48" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
             <path d="M18 14h-5L4 23l6 6 5-4v13h18V25l5 4 6-6-9-9h-5q-6 10-12 0Z" strokeLinejoin="round"/>
@@ -110,12 +111,16 @@ export function Wardrobe({zh,packs,adapter,close,back,reduced,initial}:{
           <span>{zh?cn:en}</span>
         </button>)}</div>
 
+        <b>{zh?"节日限定":"Seasonal"}</b>
+        <div className="look-cards seasonal">{uniforms.slice(4).map(([cn,en],i)=><button key={cn} data-style={i+4}
+          aria-pressed={!extra && style===i+4} onClick={()=>set({extra:"",style:(i+4) as Style})}>
+          <i/><span>{zh?cn:en}</span></button>)}</div>
         {alternatives.length>0 && <><b>{zh?"本地外观":"Local outfits"}</b>{alternatives.map(p=><button key={p.dir}
           aria-pressed={extra?.dir===p.dir} onClick={()=>set({extra:p.dir})}>
           {(zh && p.name["zh-Hans"]) || p.name.en || p.id}</button>)}</>}
         {outfit.extra && !extra && <p>{zh?"角色包不可用，沿用原画。":"Pack missing. Using original."}</p>}
         {error ? <p role="alert">{zh?"本机保存失败":"Local save failed"}</p> :
-          <p>{zh?"按角色自动保存。":"Saved per character."}</p>}
+          <p>{zh?"按角色自动保存，仅在办公室生效。":"Saved per character for Office only."}</p>}
       </div>
     </article>
   </section>;

@@ -1,4 +1,7 @@
-import { useLayoutEffect, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { Wardrobe } from "./Wardrobe";
+import { StillCostume } from "./SeatedPortrait";
+import { stageWardrobeEnabled, subscribeLook, suit } from "./outfit";
 import { localDelegations, rehearseCrew } from "./crewWork";
 import { WorkEffects, StarLinks } from "./CrewWorkEffects";
 import { crewAdapter, crewPack } from "./crewAssets";
@@ -7,8 +10,7 @@ import { gestureFor, type CrewGesture } from "./rig/crewMotion";
 import { CharacterStage } from "./CharacterStage";
 import { bandForTps, intensityForTps } from "./speedModel";
 import { makeT } from "./i18n";
-import { packMatchesVendor } from "./vendors";
-import { appearance, snapshotActive, isWorking, actionLabel, type Member } from "./roster";
+import { appearance, officePack, snapshotActive, isWorking, actionLabel, type Member } from "./roster";
 import { characterId } from "./officeModel";
 import { teams, characterPaint } from "./teams";
 import { sprite } from "./furnishings";
@@ -106,6 +108,7 @@ function Actor({
       <Portrait m={m} />
       {current && vendor && (
         <CharacterStage
+          wardrobe={stageWardrobeEnabled}
           key={current.dir}
           adapter={current === builtin ? crewAdapter : undefined}
           initialTime={phase}
@@ -196,10 +199,7 @@ function Player({
   pick,
   total,
 }: PersonProps & CastProps & { detail: boolean; gesture?: CrewGesture; pick: () => void }) {
-  const vendor = appearance(m);
-  const pack = vendor
-    ? (packs.find((p) => p.id === vendor.packId) ?? packs.find((p) => packMatchesVendor(p, vendor)))
-    : undefined;
+  const pack = useSyncExternalStore(subscribeLook, () => officePack(m, packs, stageWardrobeEnabled));
   const [greeting, wave] = useState(false);
   useEffect(() => {
     if (!detail) wave(false);
@@ -288,6 +288,8 @@ function TeamSummary({ members, zh, total }: { members: Member[]; zh: boolean; t
   );
 }
 function GalleryCard({ m, zh, total, pick }: PersonProps & { pick: () => void }) {
+  const team = characterId(appearance(m)?.packId);
+  const style = useSyncExternalStore(subscribeLook, () => stageWardrobeEnabled && team ? suit(team) : 0);
   return (
     <button
       className="crew-card"
@@ -296,7 +298,7 @@ function GalleryCard({ m, zh, total, pick }: PersonProps & { pick: () => void })
       title={hint(m, zh)}
       aria-label={hint(m, zh)}
     >
-      <Portrait m={m} />
+      {team && style ? <StillCostume team={team} /> : <Portrait m={m} />}
       <span className="crew-card-text">
         <strong>{title(m)}</strong>
         <span>{m.source}</span>
@@ -341,6 +343,7 @@ export function Crew({
     previous.current = ordered.map((m) => m.id);
   }, [ordered]);
   const [grid, setGrid] = useState(false);
+  const [dressing, dress] = useState<string | null>(null);
   const [anchor, setAnchor] = useState(0);
   const [focus, select] = useState<string | null>(null);
   const count = ordered.length;
@@ -378,6 +381,7 @@ export function Crew({
   };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (dressing) return;
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       if (e.key === "Escape") {
         if (inspecting) back();
@@ -414,9 +418,9 @@ export function Crew({
           <b>{zh ? "全员集结" : "Crew"}</b>
           <Crest />
         </section>
-        {count > 1 && (
+        {(count > 1 || stageWardrobeEnabled) && (
           <nav>
-            {inspecting ? (
+            {count > 1 && (inspecting ? (
               <button className="crew-back" onClick={back}>
                 ‹　{zh ? "返回全员" : "Back to crew"}
               </button>
@@ -464,7 +468,11 @@ export function Crew({
                   {zh ? "总览" : "All"} {count}
                 </button>
               </>
-            )}
+            ))}
+            {stageWardrobeEnabled && <button className="dress-crew" aria-haspopup="dialog"
+              onClick={() => dress((visible[0] && appearance(visible[0])?.packId) || "gpt")}>
+              {zh ? "衣橱" : "Wardrobe"}
+            </button>}
           </nav>
         )}
         <div className="crew-total">
@@ -552,6 +560,7 @@ export function Crew({
           </nav>
         )}
       </footer>
+      {stageWardrobeEnabled && dressing && <Wardrobe initial={dressing} {...{zh,packs,reduced}} close={()=>dress(null)} />}
     </main>
   );
 }

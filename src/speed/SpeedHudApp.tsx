@@ -5,7 +5,9 @@
  * - 角色：自动跟随最快模型厂商，或按 config.pin 手选固定（按需安装）；
  * - 配置：Tauri 下经 set_speed_hud_config 落盘 + 热推，预览模式下仅本地生效。
  */
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { Wardrobe } from "./Wardrobe";
+import { customLook, stageWardrobeEnabled, subscribeLook } from "./outfit";
 import type { PoseBand, SpeedCharacterPack, SpeedHudConfig, SpeedHudSnapshot } from "./types";
 import {
   IS_TAURI,
@@ -255,12 +257,17 @@ export function SpeedHudApp() {
   const retryDownload = () => { setFailed(null); retry(v => v + 1); };
   // Keep auto-install tied to the actual library, not the temporary display pack.
   const allowBuiltin = config?.mode === "character" && scanned && !config.customImage && q.get("packs") !== "0";
+  const [dressing, dress] = useState<string | null>(null);
+  useEffect(() => { dress(null); }, [config?.mode, config?.customImage]);
+  const localLook = useSyncExternalStore(subscribeLook, () =>
+    stageWardrobeEnabled && allowBuiltin && choice.pack?.origin !== "extra" ? customLook(choice.vendor.packId, packs) : undefined);
   const stage = useMemo(() => {
     const local = characterAdapter();
+    if (localLook) return { pack: localLook, adapter: local };
     return allowBuiltin
       ? workStage(choice.vendor.packId, choice.pack, local)
       : { pack: choice.pack, adapter: local };
-  }, [allowBuiltin, choice.vendor.packId, choice.pack]);
+  }, [allowBuiltin, choice.vendor.packId, choice.pack, localLook]);
   const pinned = !!config?.pin;
   const accent = choice.vendor.accent;
   const accent2 = choice.vendor.accent2;
@@ -384,6 +391,7 @@ export function SpeedHudApp() {
         <Scene favorite={favorite} key={scopeKey} pulse={pulse} mode={config.mode} s={snapshot} vendors={vendors} packs={packs} locale={locale} reduced={reducedMotion} series={series}/>
       ) : (
         <CharacterStage
+          wardrobe={stageWardrobeEnabled}
           key={stage.pack ? stage.pack.dir + ":" + stage.pack.packVersion : config.customImage ?? "none"}
           choice={{ ...choice, pack: stage.pack }}
           adapter={stage.adapter}
@@ -408,6 +416,8 @@ export function SpeedHudApp() {
         </button>
       )}
       <MiniToolbar
+        onDress={stageWardrobeEnabled && config.mode === "character" && !config.customImage && choice.pack?.origin !== "extra"
+          ? () => dress(choice.vendor.packId) : undefined}
         config={config}
         pinnedName={pinned ? displayName : ""}
         canPin={canPin}
@@ -416,6 +426,8 @@ export function SpeedHudApp() {
         t={t}
         dragProps={DRAG}
       />
+      {stageWardrobeEnabled && config.mode === "character" && dressing && <Wardrobe initial={dressing} packs={packs}
+        zh={locale==="zh"} reduced={reducedMotion} close={()=>dress(null)} />}
 
       {stale && <div className="stale-badge" role="status">{t("badge.stale")}</div>}
       {configError && <div className="hud-error" role="alert">{configError}</div>}

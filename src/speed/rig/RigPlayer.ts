@@ -1,6 +1,7 @@
-import { suit, type Style } from "../outfit";
-import { characterId, type CharacterId } from "../officeModel";
-import { garmentUV, material, patternSource, seatedPattern } from "./costume";
+import { suit } from "../outfit";
+import { characterId } from "../officeModel";
+import { loadArt, seatedAtlas } from "../wardrobeArt";
+import { costumeAtlas } from "./dressRig";
 /**
  * 本地 Agent Speed 角色包播放器（rig.json + atlas.png，WebGL2）。
  *
@@ -44,8 +45,6 @@ layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec2 a_uv;
 layout(location = 2) in vec4 a_bones;
 layout(location = 3) in vec4 a_weights;
-layout(location = 4) in vec2 a_cloth;
-out vec2 v_cloth;
 uniform vec4 u_boneMat[${MAX_BONE_SLOTS}];
 uniform vec2 u_boneT[${MAX_BONE_SLOTS}];
 uniform vec2 u_canvas;
@@ -75,34 +74,20 @@ void main() {
   vec2 ndc = vec2(p.x / u_canvas.x * 2.0 - 1.0, 1.0 - p.y / u_canvas.y * 2.0);
   gl_Position = vec4(ndc / ${OVERSCAN}, 0.0, 1.0);
   v_uv = a_uv / u_atlas;
-  v_cloth = a_cloth;
 }`;
 
 const FRAG_SRC = `#version 300 es
 precision highp float;
 uniform sampler2D u_tex;
-uniform sampler2D u_pattern;
-uniform int u_surface;
-in vec2 v_cloth;
 uniform float u_opacity;
 in vec2 v_uv;
 out vec4 outColor;
 void main() {
   vec4 c = texture(u_tex, v_uv);
-  if (u_surface != 0) {
-    // Colour only the original textile fragments. Preserve their cut-outs,
-    // ink outlines, folds and the original draw order relative to the arms.
-    vec4 cloth = texture(u_pattern, u_surface == 2 ? v_uv * 2.0 : v_cloth);
-    float value = dot(c.rgb, vec3(.299,.587,.114));
-    float diffuse = .70 + .39*value + .09*pow(value,6.0);
-    float ink = smoothstep(.02,.16,value);
-    c.rgb = mix(c.rgb,cloth.rgb*diffuse,cloth.a*(.68+.32*ink));
-  }
   outColor = vec4(c.rgb * c.a, c.a) * u_opacity;
 }`;
 
 interface GpuPart {
-  surface: number;
   vao: WebGLVertexArrayObject;
   buffers: WebGLBuffer[];
   indexCount: number;
@@ -115,8 +100,6 @@ interface PoseResources {
   pose: string;
   rig: CompiledRig;
   texture: WebGLTexture;
-  tailored?: CharacterId;
-  layer?: {style:Style; texture:WebGLTexture};
   parts: GpuPart[];
   indexCount: number;
   vertexCount: number;
@@ -143,6 +126,7 @@ export interface RigPlayerOptions {
   initialTime?: number;
   crossfade?: boolean;
   office?: boolean;
+  wardrobe?: boolean;
   externalPack?: boolean;
   motion?: SpeedCharacterPack["motion"];
   canvas: HTMLCanvasElement;
@@ -232,7 +216,6 @@ export class RigPlayer {
   private uCanvas: WebGLUniformLocation | null = null;
   private uAtlas: WebGLUniformLocation | null = null;
   private uOpacity: WebGLUniformLocation | null = null;
-  private uSurface: WebGLUniformLocation | null = null;
   private uTex: WebGLUniformLocation | null = null;
 
   private readonly office: boolean;
@@ -275,7 +258,7 @@ export class RigPlayer {
   constructor(opts: RigPlayerOptions) {
     this.drive = opts.drive;
     this.office = !!opts.office;
-    this.wardrobe = this.office && !opts.externalPack;
+    this.wardrobe = (this.office || !!opts.wardrobe) && !opts.externalPack;
     this.crossfade = !!opts.crossfade;
     this.seated = opts.motion?.seated === true;
     this.motion = new CharacterMotion(opts.motion, opts.initialTime);
@@ -297,8 +280,6 @@ export class RigPlayer {
       this.uTex = gl.getUniformLocation(prog, "u_tex");
       gl.useProgram(prog);
       gl.uniform1i(this.uTex, 0);
-      gl.uniform1i(gl.getUniformLocation(prog,"u_pattern"),1);
-      this.uSurface=gl.getUniformLocation(prog,"u_surface");
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND);
@@ -395,7 +376,9 @@ export class RigPlayer {
   async setPose(packId: string, pose: string): Promise<boolean> {
     const adapter = this.adapter;
     if (this.disposed || !adapter) return false;
-    const key = `${packId}/${pose}`;
+    const actor=this.wardrobe ? characterId(packId) : null;
+    const style=actor ? suit(actor) : 0;
+    const key = `${packId}/${pose}` + (style ? "/"+style : "");
     if (!this.gl || this.contextLost) {
       this.emitStatus({ phase: "error", packId, pose, error: "WebGL2 不可用", loadMs: null, webgl2: false });
       return false;
@@ -423,7 +406,7 @@ export class RigPlayer {
       const [rigRaw, atlasBuf] = await Promise.all([
         adapter.loadRig(packId, pose),
         adapter.loadAtlas(packId, pose),
-        this.wardrobe && suit(packId) ? patternSource().decode().catch(() => {}) : undefined,
+        loadArt(style,pose==="seated"?"desk":"rig",packId),
       ]);
       if (this.disposed || seq !== this.requestSeq) return false;
       const rig = compileRig(rigRaw);
@@ -445,8 +428,15 @@ export class RigPlayer {
         if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) image.close();
         return false;
       }
-      built = this.uploadPose(key, packId, pose, rig, image, performance.now() - started);
-      if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) image.close();
+      try {
+        const outfit=actor && style ? pose==="seated"
+          ? { image:seatedAtlas(image,actor,style),rig }
+          : costumeAtlas(image,rig,actor,pose,style)
+          : undefined;
+        built = this.uploadPose(key, packId, pose, outfit?.rig ?? rig, outfit?.image ?? image, performance.now() - started);
+      } finally {
+        if (typeof ImageBitmap !== "undefined" && image instanceof ImageBitmap) image.close();
+      }
       if (this.disposed || seq !== this.requestSeq) {
         this.destroyPose(built);
         return false;
@@ -588,8 +578,6 @@ export class RigPlayer {
     gl.bindTexture(gl.TEXTURE_2D, null);
 
     const parts: GpuPart[] = [];
-    const actor = this.wardrobe ? characterId(packId) : null;
-    const tailored = actor ?? undefined;
     let indexCount = 0;
     let vertexCount = 0;
     try {
@@ -640,19 +628,12 @@ export class RigPlayer {
         makeBuf(weights4, gl.ARRAY_BUFFER, gl.STATIC_DRAW);
         gl.enableVertexAttribArray(3);
         gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 0, 0);
-        const fabric=tailored ? garmentUV(rig,part) : undefined;
-        if (fabric) {
-          makeBuf(fabric, gl.ARRAY_BUFFER, gl.STATIC_DRAW);
-          gl.enableVertexAttribArray(4);
-          gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 0, 0);
-        }
-        const surface=fabric?1:pose==="seated" && part.name==="portrait"?2:0;
         // 索引（Uint32Array + drawElements UNSIGNED_INT；类型不符时同样显式转）
         const indices = part.triangles instanceof Uint32Array ? part.triangles : Uint32Array.from(part.triangles);
         makeBuf(indices, gl.ELEMENT_ARRAY_BUFFER, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
-        parts.push({ surface, vao, buffers, indexCount: part.triangles.length, opacity: part.opacity });
+        parts.push({ vao, buffers, indexCount: part.triangles.length, opacity: part.opacity });
       }
       gl.useProgram(prog);
     } catch (e) {
@@ -668,30 +649,7 @@ export class RigPlayer {
       gl.deleteTexture(texture);
       throw e;
     }
-    return { key, packId, pose, rig, texture, parts, indexCount, vertexCount, loadMs, tailored };
-  }
-
-  // Replacing a garment must not restart a gesture, motion clock or the rig.
-  private syncCostume(gl: WebGL2RenderingContext, res: PoseResources) {
-    if (!res.tailored) return;
-    const style=suit(res.tailored);
-    if (style===(res.layer?.style??0)) return res.layer;
-    if (res.layer) {
-      gl.deleteTexture(res.layer.texture);
-      res.layer=undefined;
-    }
-    const image=material(style);
-    if (!image) return;
-    const texture=gl.createTexture();
-    if(!texture) return;
-    const source=res.pose==="seated" ? seatedPattern(image,res.tailored) : image;
-    gl.bindTexture(gl.TEXTURE_2D,texture);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,source);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    res.layer={style,texture};
-    return res.layer;
+    return { key, packId, pose, rig, texture, parts, indexCount, vertexCount, loadMs };
   }
 
   private destroyPose(res: PoseResources): void {
@@ -703,7 +661,6 @@ export class RigPlayer {
         for (const b of p.buffers) gl.deleteBuffer(b);
       }
       gl.deleteTexture(res.texture);
-      if(res.layer) gl.deleteTexture(res.layer.texture);
     } catch {
       /* 上下文可能已丢失，忽略清理错误 */
     }
@@ -797,27 +754,15 @@ export class RigPlayer {
       gl.uniform4f(this.uStep, Math.sin(phase) * stride * .022, Math.cos(phase) * stride * .039, x, y);
     }
     gl.uniform2f(this.uAtlas, rig.atlasW, rig.atlasH);
-    gl.activeTexture(gl.TEXTURE1);
-    const layer=this.syncCostume(gl,res);
-    gl.bindTexture(gl.TEXTURE_2D,layer?.texture ?? res.texture);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D,res.texture);
-    let surface=-1;
     for (const part of res.parts) {
       const opacity = partOpacity(part, values);
       if (opacity < 0.002) continue;
-      const current=layer ? part.surface : 0;
-      if (surface!==current) {
-        surface=current;
-        gl.uniform1i(this.uSurface,surface);
-      }
       gl.uniform1f(this.uOpacity, opacity);
       gl.bindVertexArray(part.vao);
       gl.drawElements(gl.TRIANGLES, part.indexCount, gl.UNSIGNED_INT, 0);
     }
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D,null);
-    gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(null);
     gl.bindTexture(gl.TEXTURE_2D, null);
   }

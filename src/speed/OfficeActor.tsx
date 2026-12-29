@@ -1,6 +1,6 @@
 import { appearance, isWorking } from "./roster";
 import { suit, subscribeLook } from "./outfit";
-import { patternSource } from "./rig/costume";
+import { loadArt } from "./wardrobeArt";
 import { useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState, type RefObject, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "./types";
@@ -62,6 +62,7 @@ export function Portrait({
   const ref = useRef<HTMLCanvasElement>(null);
 
   const [phase, set] = useState<"loading" | "ready" | "error">("loading");
+  const outfit=useSyncExternalStore(subscribeLook,()=>pack?.origin==="extra"?0:suit(id),()=>0 as const);
   const pose = pack ? officePose(pack, action) : "wait";
   useLayoutEffect(() => {
     const canvas = ref.current!;
@@ -105,7 +106,7 @@ export function Portrait({
     return () => {
       cancelled = true;
     };
-  }, [id, pack, adapter, pose]);
+  }, [id, pack, adapter, pose, outfit]);
   useLayoutEffect(() => {
     const rig = player.current;
     if (!rig) return;
@@ -240,18 +241,13 @@ export function OfficeActor({
   const live = animate && !!loadedPose && loadedPose !== "error";
   const fallback = !live && (!pack || (loadedPose === "error" && pack.origin !== "extra"));
   const style=useSyncExternalStore(subscribeLook,()=>id && pack?.origin!=="extra" ? suit(id) : 0,()=>0 as const);
-  const [loaded,refresh]=useState(false);
+  const [loaded,refresh]=useState(0);
   useLayoutEffect(()=>{
     if(!style) return;
-    const source=patternSource();
-    if(source.naturalWidth) return;
-    const onLoad=()=>refresh(true);
-    source.addEventListener("load",onLoad);
-    source.addEventListener("error",onLoad);
-    return ()=>{
-      source.removeEventListener("load",onLoad);
-      source.removeEventListener("error",onLoad);
-    };
+    let done=false;
+    const onLoad=()=>{if(!done)refresh(n=>n+1);};
+    void loadArt(style,"walk").then(onLoad,onLoad);
+    return ()=>{done=true;};
   },[style]);
   const still = fallback && !style ? deskPortrait(id, isWorking(m)) : undefined;
   const team = characterId(id);

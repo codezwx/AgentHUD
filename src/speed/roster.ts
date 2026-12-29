@@ -54,11 +54,11 @@ export function appearance(m: Pick<Member, "vendor" | "artwork">) {
   return m.artwork ?? m.vendor;
 }
 
-export function officePack(m: Member, packs: SpeedCharacterPack[]) {
+export function officePack(m: Member, packs: SpeedCharacterPack[], useSavedLook = true) {
   const vendor = appearance(m);
-  return vendor
-    ? (customLook(vendor.packId,packs) ?? packs.find(p => p.id === vendor.packId) ?? packs.find(p => packMatchesVendor(p, vendor)))
-    : undefined;
+  if (!vendor) return undefined;
+  const override = useSavedLook ? customLook(vendor.packId, packs) : undefined;
+  return override ?? packs.find(p => p.id === vendor.packId) ?? packs.find(p => packMatchesVendor(p, vendor));
 }
 
 // A single performer can wear the user's chosen skin. In a group the distinct

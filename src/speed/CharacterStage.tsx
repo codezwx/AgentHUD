@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { subscribeLook, suit } from "./outfit";
 import type { CharacterSourceAdapter, PoseBand } from "./types";
 import type { CharacterChoice } from "./speedModel";
 import { pickAvailablePose } from "./speedModel";
@@ -34,6 +35,7 @@ interface Props {
   initialTime?: number;
   crossfade?: boolean;
   gesture?: CrewGesture;
+  wardrobe?: boolean;
 }
 
 interface LoadedImage {
@@ -60,6 +62,7 @@ export function CharacterStage({
   initialTime,
   crossfade,
   gesture,
+  wardrobe = false,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const playerRef = useRef<RigPlayer | null>(null);
@@ -70,6 +73,8 @@ export function CharacterStage({
 
   const pack = choice.pack;
   const packKey = pack ? pack.id : null;
+  const dressable = wardrobe && !!pack && pack.origin !== "extra" && !customImage;
+  const style = useSyncExternalStore(subscribeLook, () => dressable ? suit(pack.id) : 0);
   const accent = choice.vendor.accent;
   const accent2 = choice.vendor.accent2;
 
@@ -132,6 +137,7 @@ export function CharacterStage({
     const player = new RigPlayer({
       canvas,
       motion: pack?.motion,
+      wardrobe: dressable,
       initialTime,
       crossfade,
       reducedMotion,
@@ -160,11 +166,11 @@ export function CharacterStage({
     };
     // canTryPack 由 packKey/failed/usingImage 推导；reducedMotion 中途变化用下方 effect 同步
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canTryPack, packKey, usingImage, imageFailed, adapter]);
+  }, [canTryPack, packKey, usingImage, imageFailed, adapter, dressable]);
 
   useEffect(() => {
     playerRef.current?.setCrewGesture(gesture);
-  }, [gesture, canTryPack, packKey, adapter]);
+  }, [gesture, canTryPack, packKey, adapter, dressable]);
 
   // 播放器参数：强度 / 冻结时钟 / 减少动态
   useEffect(() => {
@@ -202,7 +208,7 @@ export function CharacterStage({
     const player = playerRef.current;
     if (!player || !pack || !desiredPoseKey || failedKey === pack.id) return;
     void player.setPose(pack.id, desiredPoseKey);
-  }, [pack, desiredPoseKey, failedKey, canTryPack, packKey, adapter]);
+  }, [pack, desiredPoseKey, failedKey, canTryPack, packKey, adapter, dressable, style]);
 
   const effectiveSource: StageInfo["source"] = imageReady
     ? "image"

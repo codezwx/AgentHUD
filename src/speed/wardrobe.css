@@ -1,4 +1,4 @@
-.live-office .wardrobe {
+.speed-hud .wardrobe {
   position:absolute;
   inset:66px 11px 10px;
   z-index:615;
@@ -13,16 +13,16 @@
 }
 .wardrobe-bar,.look-angles { display:flex; align-items:center; gap:6px; }
 .wardrobe-bar strong { margin-right:auto; font-size:18px; margin-left:7px; }
-.live-office .wardrobe button { padding:8px 11px; font-size:14px; border-radius:10px; color:#d8e5fa; background:#ffffff0b; }
-.live-office .wardrobe button:disabled { opacity:.46; cursor:default; }
-.live-office .wardrobe button:hover:not(:disabled) { background:#ffffff1c; }
-.live-office .wardrobe .finish,.live-office .wardrobe .finish:hover:not(:disabled) { color:#102838; background:#a2e9d8; padding-inline:18px; }
+.speed-hud .wardrobe button { padding:8px 11px; font-size:14px; border-radius:10px; color:#d8e5fa; background:#ffffff0b; }
+.speed-hud .wardrobe button:disabled { opacity:.46; cursor:default; }
+.speed-hud .wardrobe button:hover:not(:disabled) { background:#ffffff1c; }
+.speed-hud .wardrobe .finish,.speed-hud .wardrobe .finish:hover:not(:disabled) { color:#102838; background:#a2e9d8; padding-inline:18px; }
 .wardrobe article { flex:1; min-height:0; display:grid; grid-template-columns:96px 1fr 205px; gap:13px; }
 .wardrobe .look-list,.wardrobe .look-choices { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#4a627d transparent; }
-.live-office .look-list button { width:100%; padding:8px 3px; margin-bottom:4px; background:transparent; font-size:15px; }
-.live-office .wardrobe button[aria-pressed=true] { background:#25494e; color:#b5f9e9; box-shadow:inset 0 0 0 1.5px #8fe5ca; }
+.speed-hud .look-list button { width:100%; padding:8px 3px; margin-bottom:4px; background:transparent; font-size:15px; }
+.speed-hud .wardrobe button[aria-pressed=true] { background:#25494e; color:#b5f9e9; box-shadow:inset 0 0 0 1.5px #8fe5ca; }
 .look-preview { display:grid; grid-template-rows:1fr 36px; gap:8px; }
-.live-office .look-angles button { flex:1; padding:8px 2px; white-space:nowrap; font-size:13px; }
+.speed-hud .look-angles button { flex:1; padding:8px 2px; white-space:nowrap; font-size:13px; }
 .look-stage .pose-demo { position:absolute; left:50%; bottom:7%; width:auto; transform-origin:50% 85%; }
 .look-stage .pose-demo[data-mode="coffee"][data-reduced="false"] { animation:office-sip 4s ease-in-out infinite; }
 .wardrobe .look-stage {
@@ -42,10 +42,30 @@
 .look-stage small { position:absolute; bottom:10px; left:10px; }
 .look-choices b { display:block; color:#c2d4e8; font-size:14px; margin-bottom:7px; }
 .look-cards { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:12px; }
-.live-office .look-cards button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; height:112px; padding:4px; }
-.look-cards i { display:block; width:36px; height:74px; background:url("/office-motion/wardrobe.png") center/100px 100px no-repeat; }
-.look-cards [data-style="1"] i { background-position:0 center; }
-.look-cards [data-style="2"] i { width:30px; }
-.look-cards [data-style="3"] i { width:34px; background-position:right center; }
+.speed-hud .look-cards button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; height:88px; padding:3px; font-size:13px; }
+.look-cards i { display:block; width:56px; height:56px; background:url("/office-wardrobe/typing.webp") 0 0/168px 112px no-repeat; }
+.look-cards.seasonal {grid-template-columns:repeat(3,1fr);gap:4px;}
+.look-cards.seasonal button i {background-position-y:bottom;}
+.speed-hud .look-cards.seasonal button { font-size:11px; height:85px; white-space:nowrap; }
+.look-cards :is([data-style="2"],[data-style="5"]) i { background-position-x:center; }
+.look-cards :is([data-style="3"],[data-style="6"]) i { background-position-x:right; }
 .look-choices p { font-size:13px; line-height:1.5; color:#adbdce; margin:9px 0; }
 .look-choices > button { width:100%; margin:4px 0; overflow-wrap:anywhere; }
+.speed-hud .wardrobe {
+  font:600 16px/1.2 var(--font-sans);
+  color:#ecf6ff;
+}
+.speed-hud .wardrobe button { font-family:inherit; font-weight:600; cursor:pointer; border:0; min-width:0; }
+.speed-hud .wardrobe button:focus-visible { outline:2px solid #7fefcf; outline-offset:-2px; }
+.speed-hud > .wardrobe { inset:38px 18px 52px; }
+.speed-hud .dress-character { background:#caf7ee; color:#153a44; }
+.live-crew header nav:has(.dress-crew) { left:53%; }
+.live-crew header nav:has(.dress-crew) button { padding-inline:10px; white-space:nowrap; }
+.live-crew header nav:has(.dress-crew):has(.crew-play) button { padding-inline:8px; }
+.mode-character:hover .mini-toolbar:has(.dress-character) { opacity:1; }
+.live-crew header nav .dress-crew { color:#ffe3ae; }
+.live-crew header nav .dress-crew:hover { color:#372215; }
+.crew-card .split-still {
+  position:absolute; width:50%; aspect-ratio:1; top:50%; transform:translateY(-48%);
+  left:-2%; z-index:-1; background-size:200% 200%; pointer-events:none;
+}
