@@ -1,4 +1,6 @@
-import { useRef, useState } from "react";
+import { RoomLife, useDecor } from "./RoomLife";
+import { roomLabel, roomTitle } from "./roomDirectory";
+import { useRef, useState, useLayoutEffect, type ReactNode } from "react";
 import { TaskSignal } from "./TaskSignal";
 import { Portrait } from "./OfficeActor";
 import { SeatedPortrait } from "./SeatedPortrait";
@@ -13,8 +15,9 @@ import type { VendorDef } from "./vendors";
 import "./splitOffice.css";
 
 export function splitPage(rooms: SpeedDevice[], page: number) {
+  const pins = new Set(rooms.filter(d=>roomLabel(d.id).pinned).map(d=>d.id));
   const ordered = rooms.filter(d => d.included && d.models)
-    .sort((a,b) => Number(b.local)-Number(a.local) || a.id.localeCompare(b.id));
+    .sort((a,b) => Number(!!a.lastSeen)-Number(!!b.lastSeen) || Number(pins.has(b.id))-Number(pins.has(a.id)) || Number(b.local)-Number(a.local) || a.id.localeCompare(b.id));
   const pages = Math.max(1, Math.ceil(ordered.length/4));
   const current = Math.min(page, pages-1);
   return { current, pages, visible: ordered.slice(current*4, current*4+4) };
@@ -45,6 +48,30 @@ function SplitDesk({ member, seat, pack, reduced, zh }: {
   </span>;
 }
 
+// Keep the original studio artwork and per-device choices. Scale the stage
+// independently of the desk portraits, so tall panes never stretch faces.
+function MiniStudio({id,children,now}:{id:string;children:ReactNode;now:number}) {
+  const [decor]=useDecor(id);
+  const frame=useRef<HTMLSpanElement>(null);
+  useLayoutEffect(()=>{
+    const host=frame.current!;
+    const observer=new ResizeObserver(([{contentRect:r}])=>{
+      const scale=Math.max(r.width/540,r.height/406);
+      host.style.setProperty("--mini-zoom",String(scale));
+    });
+    observer.observe(host);
+    return ()=>observer.disconnect();
+  },[]);
+  const hour=new Date(now).getHours();
+  return <span className="split-scene" ref={frame} data-furniture={decor.furniture}>
+    <span className={"room split-backdrop"+(hour<7||hour>=18?" night":"")} data-floor={decor.floor}
+      data-light={decor.light} data-furniture={decor.furniture} aria-hidden="true">
+      <RoomLife decor={decor} now={now} size={3} seats={[]} reduced/>
+    </span>
+    {children}
+  </span>;
+}
+
 export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced, packs = [], favorite }: {
   packs?: SpeedCharacterPack[]; favorite?: VendorDef;
   rooms: SpeedDevice[]; snapshot: SpeedHudSnapshot | null; vendors: VendorDef[];
@@ -59,23 +86,24 @@ export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced, pac
     </div>
     <div className="split-office" data-size={visible.length} data-reduced={reduced}>
       {visible.map(d => {
-        const rows = dressSolo(roster(snapshot,vendors,d), favorite);
+        const rows = d.lastSeen ? [] : dressSolo(roster(snapshot,vendors,d), favorite);
         const active = roomActive(d) || rows.some(m => m.taskActive);
-        const counts = summaries.get(d.id);
-        return <button type="button" className="split-room" key={d.id} onClick={() => select(d.id)}
+        const counts = d.lastSeen ? undefined : summaries.get(d.id);
+        return <button type="button" className="split-room" key={d.id} disabled={!!d.lastSeen} onClick={() => select(d.id)}
           data-active={active} title={d.name + (counts ? " · " + taskText(counts,zh) : "")}>
           <span className="split-title">
-            <b>{d.name || d.id.slice(0,8)}</b>
+            <b>{roomTitle(d)}</b>
             {d.local && <small>{zh ? "本机" : "Local"}</small>}
-            <strong>{d.estimated && "≈"}{formatTpsCompact(d.tps)} t/s</strong>
+            <strong>{d.lastSeen?(zh?"离线":"Offline"):(d.estimated?"≈":"")+formatTpsCompact(d.tps)+" t/s"}</strong>
           </span>
-          <span className="split-scene">
-            {!rows.length && <em>{zh ? "空闲" : "Idle"}</em>}
+          <MiniStudio id={d.id} now={snapshot?.ts??Date.now()}>
+            {!d.lastSeen && !rows.length && <em>{zh ? "空闲" : "Idle"}</em>}
             {rows.slice(0,3).map((m, i) => <SplitDesk key={m.id} member={m} seat={i}
-              pack={officePack(m,packs)} reduced={reduced} zh={zh} />)}
-          </span>
+              pack={officePack(m,packs)} reduced={reduced || (visible.length>2 && i>0)} zh={zh} />)}
+          </MiniStudio>
           <span className="split-summary">
-            <span>{rows.length} {zh ? "个工位" : rows.length === 1 ? "desk" : "desks"}</span>
+            {d.lastSeen ? <span>{zh?"上次在线 ":"Last seen "}{new Date(d.lastSeen).toLocaleString()}</span> :
+            <span>{rows.length} {zh ? "个工位" : rows.length === 1 ? "desk" : "desks"}</span>}
             {counts && <>
               <TaskSignal waiting={counts.waiting} errors={counts.errors} reduced={reduced} />
               <b data-active={counts.waiting > 0}>{zh ? "等待 " : "Waiting "}{counts.waiting}</b>

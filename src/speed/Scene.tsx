@@ -46,8 +46,9 @@ export function Scene({
   const rooms = mode === "office" ? (s?.network?.devices.filter((d) => d.included && d.models) ?? []) : [];
   const offline = useRoomHistory(mode==="office" ? s?.network : null, s?.ts??0);
   const room = rooms.find((d) => d.id === device);
-  const divided = split && rooms.length > 1;
-  useEffect(() => { if (rooms.length < 2) setSplit(false); }, [rooms.length]);
+  const roomCount=rooms.length+offline.length;
+  const divided = split && roomCount > 1 && rooms.length>0;
+  useEffect(() => { if (roomCount < 2) setSplit(false); }, [roomCount]);
   const roomRows = room ? dressSolo(roster(s, vendors, room), favorite) : rows;
   useEffect(() => {
     if (!room) switchDevice("");
@@ -126,7 +127,7 @@ export function Scene({
           </div>
         )}
       </header>
-      {divided ? <SplitOffice rooms={rooms} snapshot={s} vendors={vendors} zh={zh} reduced={reduced} packs={packs} favorite={favorite}
+      {divided ? <SplitOffice rooms={[...rooms,...offline]} snapshot={s} vendors={vendors} zh={zh} reduced={reduced} packs={packs} favorite={favorite}
         select={id => { setSplit(false); switchDevice(id); }} /> : mode === "office" && (
         <Office
           key={previewing ? "sample-" + sample : "live-" + (room?.id ?? "")}

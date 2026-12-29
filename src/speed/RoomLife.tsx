@@ -141,7 +141,7 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
     <div className="device-panel-head">
       <strong>{title} · {online.length}</strong>
       {multiple && <button type="button" onClick={()=>order(!sort)}>{sort?(zh?"速度 ↓":"Speed ↓"):(zh?"名称 ↑":"Name ↑")}</button>}
-      {multiple && onSplit && <button type="button" className="device-split" onClick={onSplit}>
+      {rooms.length>1 && onSplit && <button type="button" className="device-split" onClick={onSplit}>
         <DeviceIcon kind="split" />{zh ? "分屏查看" : "Split view"}
       </button>}
       <button type="button" className="device-close" aria-label={zh ? "关闭" : "Close"} onClick={close}>

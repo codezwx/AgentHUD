@@ -112,17 +112,17 @@
   --fabric: #994e48;
   --piping: #ffcf90;
 }
-.room[data-furniture="1"] {
+:is(.room,.split-scene)[data-furniture="1"] {
   --wood: #94dfdb;
   --fabric: #28737a;
   --piping: #b7fff3;
 }
-.room[data-furniture="2"] {
+:is(.room,.split-scene)[data-furniture="2"] {
   --wood: #ffaec2;
   --fabric: #963e6d;
   --piping: #ffe4ed;
 }
-.room[data-furniture="3"] {
+:is(.room,.split-scene)[data-furniture="3"] {
   --wood: #535261;
   --fabric: #252733;
   --piping: #e6bc68;

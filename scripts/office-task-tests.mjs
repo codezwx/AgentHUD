@@ -101,6 +101,13 @@ await withDesktopModule("/src/speed/SplitOffice.tsx", ({splitPage,SplitOffice}) 
   }));
   assert.match(view(false),/data-team="gpt"/);
   assert.match(view(true),/gpt-seated.webp/);
+  assert.equal(view(true).match(/split-backdrop/g).length,2);
+  assert.match(view(true),/studio-sofa/);
+  const away=renderToStaticMarkup(createElement(SplitOffice,{
+    rooms:[rooms[0],{...rooms[1],lastSeen:10000,models:[]}],zh:true,select(){},snapshot:null,vendors:[],reduced:true,
+  }));
+  assert.match(away,/上次在线/);
+  assert.match(away,/disabled/);
   assert.doesNotMatch(view(true),/<canvas|chibi/);
   assert.equal(html.match(/class="task-signal"/g).length,3);
   assert.match(html,/等待 1/);
