@@ -52,12 +52,13 @@ export function diagnosticRows({sources,series,hints,plans,failures,failed,now}:
         : price.length===1 ? tr("参考价 $","List $")+price[0]+tr("/月","/mo") : "";
       const linked=live && plans.some(p=>p.tracking?.marker===h?.marker);
       const lastRefreshFailed=failures?.includes(title);
-      const status=linked ? tr("已关联","Linked")
+      const status=failed || lastRefreshFailed ? tr("同步失败","Sync failed")
+        : probe==="expired" && !live ? tr("登录过期","Expired")
+        : linked ? tr("已关联","Linked")
         : desktop ? tr("跟随客户端","Following desktop")
         : live ? tr("账号已识别","Identified")
         : cached ? tr("仅本机缓存","Cached only")
         : balance ? tr("仅余额","Balance only")
-        : probe==="expired" ? tr("登录过期","Expired")
         : probe==="unsupported" || probe==="unverified" ? tr("登录未验证","Unverified")
         : fresh ? tr("近期额度","Recent usage")
         : probe==="missing" ? tr("未检测到登录","No login found")

@@ -179,7 +179,8 @@ async function run() {
   check(saved[0].tracking?.marker==="first" && !saved[1].tracking && button("停止同步"),"bind only identified accounts");
   marker = "other";
   button("立即同步").click(); await pause();
-  check(find(".db-plans__state").innerText.includes("等待原账号"),"switched login");
+  const statusFor=label=>[...document.querySelectorAll(".db-plans__row")].find(row=>row.querySelector("b").innerText===label)?.querySelector(".db-plans__state").innerText;
+  check(statusFor("Codex Plus")?.includes("等待原账号") && statusFor("Cursor Pro")==="手动维护","switched login and manual status");
   marker = "first"; tier = "Pro";
   saved = [{...saved[0],label:"Codex Pro",tracking:{marker,tier,provider:"codex"},review_price:true,review_date:true},saved[1]];
   button("立即同步").click(); await pause();
@@ -462,6 +463,17 @@ async function run() {
   await pause(); await pause();
   check(find(".db-plans").open && find(".db-subscription-stats").innerText.includes("$44.75") &&
     find(".db-subscription-stats").innerText.includes("$537.00") && badges(".db-plans__row")==="#1,#2","manager totals and linked identities");
+  const actual=saved;
+  saved=[{...saved[0],review_price:true,history:[{...saved[0],action:"sync",label:"Old tier",date:"2028-01-01",renewal:"2029-04-20"}]},saved[1]];
+  let retries=0;
+  root.render(<I18nProvider><SubscriptionBook key="full" standalone now={goNow} series={[...goRows].reverse()}
+    sources={["opencodego"]} failures={["OpenCode"]} refreshLive={()=>retries++}/></I18nProvider>);
+  await pause();
+  button("重试同步").click(); await pause();
+  check(retries===1 && find(".db-plans__history").textContent.includes("Old tier → OpenCode Go Plus") &&
+    find(".db-plans__history").textContent.includes("2029-04-20 → 2029-05-20") &&
+    find(".db-plans__state").innerText.includes("同步失败") && !find('.db-plans__state[data-live="true"]'),"sync history, retry and failed status override cached data");
+  saved=actual;
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

@@ -9,6 +9,7 @@ import { PlanComparison } from "./PlanComparison";
 import { CodexExpiry } from "./CodexExpiry";
 import { SubscriptionDiagnostics } from "./SubscriptionDiagnostics";
 import { DetectedPlans } from "./DetectedPlans";
+import { SubscriptionChanges } from "./SubscriptionChanges";
 import { draftsReady } from "./subscriptionDrafts";
 import { sourceLabelOf } from "./model";
 import { detectPlans, freeCursor, goAccounts, listPrice, localDate, suggestedLinks, matchesSource, trackingOf, parseCents, type LocalHint, type Reading } from "./planDetection";
@@ -208,6 +209,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
   const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before, sync:zh ? "自动同步前" : "Before sync" };
   const totals=planTotals(active);
   const cost=(period:"monthly"|"yearly")=>totals.map(row=>formatCost(row[period],row.currency)).join(" + ") || "—";
+  const retrySync=()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);};
   if (onManage) return <section className="db-plans__sync">
     <span>{t.title} · {active.length}<small>{zh?"月均":"Monthly average"} {cost("monthly")} · {t.due} {summary.due}</small></span>
     <button type="button" className="db-btn" onClick={onManage}>{zh?"订阅管理":"Manage subscriptions"} →</button>
@@ -238,9 +240,11 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
       </span>
       {checked && <small>{zh ? "上次检查 " : "Checked "}{checked}</small>}
       <button type="button" className="db-linkbtn" disabled={busy || refreshing}
-        onClick={()=>{setError(false);setChecked("");refreshLive?.();setReload(n=>n+1);}}>
+        onClick={retrySync}>
         {refreshing ? (zh ? "同步中…" : "Syncing…") : (zh ? "立即同步" : "Sync now")}</button>
     </div>}
+    {expanded && <SubscriptionChanges plans={sorted} busy={busy || !!refreshing} retry={retrySync}
+      failed={[...new Set([...(failures??[]),...(hintFailed?[zh?"本机订阅读取":"Local plan lookup"]:[])])]} />}
     {expanded && codex && !edit && <CodexExpiry key={codex.marker}
       hint={active.some(p=>p.review_date && p.tracking?.marker===codex.marker) ? {...codex,until:null} : codex}
       disabled={busy || !!refreshing}
@@ -298,6 +302,8 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
       const days = renewalDays(p.renewal, now);
       const current = p.tracking && liveHints.find(h=>h.marker===p.tracking?.marker && p.tracking?.provider===h.source);
       const number = goNumber(current);
+      const failed=p.tracking && (hintFailed || failures?.includes(sourceLabelOf(p.tracking.provider)));
+      const needsReview=p.review_date || p.review_price;
       const title = p.tracking && sourceLabelOf(p.tracking.provider)+" "+p.tracking.tier;
       const matches = available.filter(h=>matchesSource(p,h.source));
       const choices = matches.length || p.source ? matches : available;
@@ -310,12 +316,14 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
       const action = pending?.id === p.id ? pending.action : undefined;
       return <div className="db-plans__row" key={p.id}>
         <b>{number && <span className="db-go-account">#{number}</span>}{p.label}</b>
-        {p.tracking ? <span className="db-plans__state" data-live={activePlan(p) && p.tracking.marker===current?.marker}>
+        {p.tracking ? <span className="db-plans__state" data-live={activePlan(p) && !failed && !needsReview && p.tracking.marker===current?.marker}>
           {title && !p.label.toLowerCase().startsWith(title.toLowerCase()) && title+" · "}
           {!activePlan(p) ? (zh ? "同步暂停" : "Sync paused")
-            : current ? (current.until ? (zh ? "自动同步" : "Auto-sync") : (zh ? "仅同步套餐" : "Tier only"))
+            : failed ? (zh?"同步失败":"Sync failed")
+            : needsReview ? (zh?"变更待确认":"Review changes")
+            : current ? (current.until && current.until>now ? (zh ? "自动同步" : "Auto-sync") : (zh ? "仅同步套餐" : "Tier only"))
             : (zh ? "等待原账号或新数据" : "Waiting for linked account")}
-        </span> : p.source && <span>{sourceLabel(p.source)}</span>}
+        </span> : <span className="db-plans__state">{p.source && sourceLabel(p.source)+" · "}{zh?"手动维护":"Manual"}</span>}
         {current?.previous_until && current.previous_until>now && !current.until &&
           <span className="db-plans__state">{zh ? "上次识别到期日 · 待核对 " : "Last known expiry · verify "}{localDate(current.previous_until)}</span>}
         {p.review_price ? <button type="button" className="db-linkbtn" data-due="soon"
