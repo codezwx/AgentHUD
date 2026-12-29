@@ -95,7 +95,7 @@ async fn read(p: &Preferences) -> Result<(Vec<Task>, Signals), String> {
         .collect();
     items.sort_by_key(|t| std::cmp::Reverse(t.last));
     items.truncate(32);
-    let signals = get_task_signals(items.iter().map(|t| t.id.clone()).collect()).await?;
+    let signals = get_task_signals(items.iter().map(|t| t.id.clone()).collect(), None).await?;
     Ok((items, signals))
 }
 

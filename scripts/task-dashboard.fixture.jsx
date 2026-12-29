@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { I18nProvider } from "../src/i18n";
 import { SubscriptionBook } from "../src/dashboard/quota/SubscriptionBook";
+import { TaskHistory } from "../src/dashboard/sessions/TaskHistory";
 import { TaskCenter } from "../src/dashboard/sessions/TaskCenter";
 import { LiveSpeedSettings } from "../src/dashboard/settings/LiveSpeedSettings";
 import { RemoteTaskBoard } from "../src/dashboard/sessions/RemoteTaskBoard";
@@ -42,6 +43,7 @@ mockIPC((cmd, args) => {
   switch (cmd) {
     case "get_sync_config": return { enabled:false };
     case "get_speed_hud_snapshot": return { network:{ status:"ws", devices:[] } };
+    case "get_task_history": return {feed:{sessions},matches:["child"],partial:true};
     case "get_task_signals": return { key:["waiting", 6000] };
     case "task_alert_preferences": return args.update;
     case "get_remote_task_board": return { status:"ws", devices:[
@@ -91,10 +93,12 @@ async function run() {
   localStorage.setItem("zbar-locale","zh");
   const root = createRoot(find("#root"));
   const view = { current: null };
+  let history;
   const render = show => root.render(<I18nProvider>
     <SubscriptionBook now={new Date(2028,0,1).getTime()} sources={["codex","cursor","claude"]} series={[{source:"codex",plan:"Plus"},{source:"codex",plan:"Plus"},{source:"cursor",plan:"Pro"}]} />
+    <TaskHistory value={history} onChange={v=>{ history=v;render(true); }} />
     <RemoteTaskBoard direct />
-    <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
+    <main className="db-main" style={{ height:180, overflow:"auto" }}>{show && <TaskCenter archive={history} view={view} sessions={sessions} currency="usd" now={126000} open={session => { opened = session.session_id; }} />}</main>
   </I18nProvider>);
   root.render(<I18nProvider><LiveSpeedSettings disabled={false}
     config={{liveSync:true, liveTasks:true}} onOpenRemoteTasks={() => render(true)}
@@ -119,6 +123,18 @@ async function run() {
   check(find(".db-task-alerts small").innerText.endsWith("1"),"mute a project without enabling");
   find(".db-task-alerts summary").click();await pause();
   check(metrics()[2] === "6", "all requests");
+  find(".db-archive summary").click();
+  await setInput(find(".db-archive input[type=search]"),"text");
+  button("查询当天").click();await pause();
+  check(metrics()[2]==="4" && find("#root").innerText.includes("部分日志"),"history match keeps parent and partial notice");
+  button("返回实时").click();await pause();
+  find(".db-center-card .db-archive summary").click();
+  await setInput(find('[name=minTokens]'),"1500");
+  check(metrics()[2]==="4","history group token range");
+  await setInput(find('[name=maxCost]'),"1.5");
+  check(metrics()[2]==="0","history group cost range");
+  button("清除筛选").click(); await pause();
+  find(".db-center-card .db-archive summary").click();
   button("等待回答 · 1").click();
   await pause();
   check(metrics()[2] === "4" && find(".db-center__attention [aria-pressed=true]"), "priority filter");

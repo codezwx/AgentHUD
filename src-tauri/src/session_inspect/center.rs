@@ -1,6 +1,7 @@
 //! Read only indexed, unambiguous local task roots. No client-supplied file
 //! paths or log content cross the task-center IPC boundary.
 pub(crate) mod alerts;
+pub(crate) mod history;
 use super::{lineage, now_ms, open_source, task_key};
 use std::{
     collections::{HashMap, HashSet},
@@ -68,7 +69,14 @@ fn task_status(
     key: &str,
     now: i64,
 ) -> Signal {
-    let valid = roots.iter().any(|(root, real)| {
+    if !approved(roots, source, path) { return None; }
+    cached_signal(key, path, now, || {
+        crate::island::notify::latest_task_status(source, path.clone(), now - HISTORY, now)
+    })
+}
+
+fn approved(roots: &[(&PathBuf, PathBuf)], source: &str, path: &PathBuf) -> bool {
+    roots.iter().any(|(root, real)| {
         let Some(relative) = lineage::checked_relative(root, path) else {
             return false;
         };
@@ -85,12 +93,6 @@ fn task_status(
             _ => false,
         };
         valid_name && lineage::readable_log(real, relative, path)
-    });
-    if !valid {
-        return None;
-    }
-    cached_signal(key, path, now, || {
-        crate::island::notify::latest_task_status(source, path.clone(), now - HISTORY, now)
     })
 }
 
@@ -154,19 +156,22 @@ fn inspect(
         {
             continue;
         }
-        if let Some(signal) = task_status(&roots, source, &path, &key, now) {
+        let result = if now < now_ms() - 60_000 {
+            approved(&roots, source, &path).then(|| crate::island::notify::latest_task_status(source, path, now - HISTORY, now)).flatten()
+        } else { task_status(&roots, source, &path, &key, now) };
+        if let Some(signal) = result {
             out.insert(key, signal);
         }
     }
 }
 
 #[tauri::command]
-pub(crate) async fn get_task_signals(targets: Vec<Target>) -> Result<Signals, String> {
+pub(crate) async fn get_task_signals(targets: Vec<Target>, as_of: Option<i64>) -> Result<Signals, String> {
     if targets.len() > 32 {
         return Err("too many tasks".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let now = now_ms();
+        let now = as_of.unwrap_or_else(now_ms).clamp(0, now_ms());
         let mut out = Signals::new();
         for source in ["codex", "claude"] {
             if !targets.iter().any(|t| t.0 == source) {

@@ -754,7 +754,11 @@ pub fn collect_live_sessions(
     today: bool,
     include_points: bool,
 ) -> Result<SessionFeed, String> {
-    let now = now_ms();
+    collect_at(window_hours, include_tasks, today, include_points, None)
+}
+
+fn collect_at(window_hours: Option<i64>, include_tasks: bool, today: bool, include_points: bool, archive: Option<i64>) -> Result<SessionFeed, String> {
+    let now = archive.unwrap_or_else(now_ms);
     let hours = clamp_window(window_hours);
     let from = session_start(now, hours, today);
     let pricing = crate::load_pricing().unwrap_or_default();
@@ -768,7 +772,7 @@ pub fn collect_live_sessions(
     let mut failed_sources: Vec<String> = Vec::new();
     // 每个来源聚合完成后立即释放其明细，只保留跨来源的会话结果。
     for source in SOURCES {
-        if let Some(import) = crate::request_logs::import_fn_for_source(source) {
+        if let Some(import) = crate::request_logs::import_fn_for_source(source).filter(|_| archive.is_none()) {
             if let Err(error) = import() {
                 eprintln!("[agenthud-session-inspect] {source}: {error}");
             }

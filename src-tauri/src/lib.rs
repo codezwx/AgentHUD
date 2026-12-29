@@ -4364,6 +4364,7 @@ pub fn run() {
             session_inspect::trends::get_project_trends,
             session_inspect::trends::get_project_budgets,
             session_inspect::center::get_task_signals,
+            session_inspect::center::history::get_task_history,
             session_inspect::center::alerts::task_alert_preferences,
             subscriptions::local_subscriptions,
             subscription_hints::subscription_hints,

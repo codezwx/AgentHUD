@@ -38,3 +38,9 @@
 .db-task-alerts label { display:inline-flex; align-items:center; gap:5px; }
 .db-task-alerts input { accent-color:var(--db-accent); }
 .db-task-alerts .db-analysis-select { max-width:100%; }
+.db-archive { margin: 10px 0; color: var(--db-text-dim); font-size: 13px; }
+.db-archive summary { cursor: pointer; font-weight: 600; color: var(--db-accent); overflow-wrap:anywhere; }
+.db-history-fields { display:flex; flex-wrap:wrap; align-items:end; gap: 10px; margin:10px 0; }
+.db-history-fields label { display:grid; gap:5px; font-size:12px; }
+.db-history-fields label input.db-search { width:134px; min-width:0; }
+.db-history-fields input.db-search { color-scheme:inherit; max-width:100%; }

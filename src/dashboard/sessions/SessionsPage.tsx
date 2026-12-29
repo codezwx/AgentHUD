@@ -4,6 +4,7 @@ import { Metric } from "./SessionMetric";
 import "./sessionAnalysis.css";
 import { estimatedCost, projectName, reminderWindow, targetName } from "./taskTimeline";
 import { lazy, memo, Suspense, useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
+import { TaskHistory, type Archive } from "./TaskHistory";
 import type { CenterView } from "./TaskCenter";
 import type { TFn } from "../../i18n";
 import { useI18n } from "../../i18n";
@@ -637,8 +638,13 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [target, setTarget] = useState<SessionTarget | null>(null);
   const daily = tab === "daily";
-  const { feed, loading, refreshing, error, lastUpdatedAt, reload } =
+  const [history, setHistory] = useState<Archive|null>(null);
+  const archive = daily ? null : history;
+  const live =
     useSessionsFeed(windowHours, tab === "tasks" || tab === "center" || daily, daily, tab === "context" || daily);
+  const feed = archive?.feed ?? live.feed;
+  const { lastUpdatedAt, reload } = live;
+  const { loading, refreshing, error } = archive ? {loading:false, refreshing:false, error:null} : live;
   const { currency } = useCurrencyPref();
 
   const sessions = useMemo(() => feed?.sessions ?? [], [feed]);
@@ -704,7 +710,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
           {daily && onOpenQuota && (
             <button type="button" className="db-btn" onClick={onOpenQuota}>{t("dashboard.quota")}</button>
           )}
-          {!daily && <DropdownMenu
+          {!daily && !archive && <DropdownMenu
             label={t("dashboard.sessions.window")}
             ariaLabel={t("dashboard.sessions.window")}
             options={WINDOWS.map((hours) => ({
@@ -716,7 +722,8 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
           />}
           {/* 刷新：「刷新于 …」不再常驻页头，时间收进原生提示（title 与
               aria-label 同值）；还没有成功取过数时只显示「刷新」 */}
-          <button
+          {archive ? <button type="button" className="db-btn" onClick={()=>{setHistory(null);setLanding(undefined);}}>
+            {archive.day} · {t("dashboard.sessions.tabLive")} ↗</button> : <button
             type="button"
             className="db-btn"
             onClick={reload}
@@ -736,7 +743,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
               className={`h-3.5 w-3.5 ${loading || refreshing ? "db-spin" : ""}`}
             />
             {t("dashboard.sessions.refresh")}
-          </button>
+          </button>}
         </div>
       </header>
 
@@ -756,13 +763,14 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
             role="tab"
             aria-selected={tab === value}
             className={`db-seg__btn ${tab === value ? "db-seg__btn--active" : ""}`}
-            onClick={() => setTab(value)}
+            onClick={() => { if (value==="daily" || value==="live") setHistory(null); setTab(value); }}
           >
             {t(key)}
           </button>
         ))}
       </div>
 
+      {tab === "center" && <TaskHistory value={archive} onChange={v=>{setHistory(v);setLanding(undefined);}} />}
       {error && (
         <AlertBanner type="error">
           {t("dashboard.sessions.error", { error })}
@@ -788,7 +796,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
           label={t("dashboard.sessions.metricTokens")}
           value={sessionTokens(totalTokens)}
           title={totalTokens.toLocaleString()}
-          sub={t("dashboard.sessions.windowOption", { hours: windowHours })}
+          sub={archive?.day ?? t("dashboard.sessions.windowOption", { hours: windowHours })}
         />
         <Metric
           label={t("dashboard.sessions.metricRequests")}
@@ -804,8 +812,8 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         />
       </div>}
 
-      {tab === "tasks" && <BudgetPanel sessions={sessions} currency={currency} />}
-      {tab === "center" && <Suspense fallback={null}><RemoteTaskBoard direct={initialTab === "center"} /></Suspense>}
+      {tab === "tasks" && !archive && <BudgetPanel sessions={sessions} currency={currency} />}
+      {tab === "center" && !archive && <Suspense fallback={null}><RemoteTaskBoard direct={initialTab === "center"} /></Suspense>}
 
       {loading && feed == null ? (
         <Card>
@@ -827,7 +835,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         <EmptyState
           title={t("dashboard.sessions.emptyTitle")}
           hint={t("dashboard.sessions.emptyHint")}
-          action={
+          action={archive ? undefined :
             <button type="button" className="db-btn mt-1" onClick={reload}>
               {t("dashboard.sessions.refresh")}
             </button>
@@ -835,7 +843,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
         />
       ) : tab === "center" ? (
         <Suspense fallback={<Skeleton className="h-24 w-full" />}>
-          <TaskCenter view={centerView} sessions={sessions} currency={currency} now={now} windowHours={windowHours} open={session => {
+          <TaskCenter archive={archive} view={centerView} sessions={sessions} currency={currency} now={now} windowHours={windowHours} open={session => {
             if (session.task_key && (session.source === "codex" || session.source === "claude")) {
               setLanding({ source: session.source, task_key: session.task_key, time: session.last_at });
               setTab("tasks");
@@ -893,7 +901,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
       ) : tab === "tasks" ? (
         <Card className="db-timeline-card" title={t("dashboard.sessions.tabTasks")} hint={t("dashboard.sessions.tasks.desc")} sub="Codex · Claude Code">
           <Suspense fallback={<Skeleton className="h-24 w-full" />}>
-            <TaskTimeline
+            <TaskTimeline today={!!archive}
               reminder={landing}
               onDismiss={() => setLanding(undefined)}
               generatedAt={now}

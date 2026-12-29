@@ -1,4 +1,5 @@
 import { AnalysisSelect } from "../AnalysisSelect";
+import type { Archive } from "./TaskHistory";
 import { TaskAlerts } from "./TaskAlerts";
 import { useEffect, useLayoutEffect, useRef, type RefObject, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -47,17 +48,18 @@ export function centerGroups(sessions: LiveSession[]) {
 export function matchesTask(group: TaskGroup, query: string) {
   const term = query.trim().toLowerCase();
   return !term || group.members.some(({ session: s }) =>
-    [s.title, s.session_id, s.model_id, s.project].some(v => v?.toLowerCase().includes(term)));
+    [s.title, s.session_id, s.model_id, s.project, s.source, ...(s.task_models ?? []).map(m=>m.model_id)].some(v => v?.toLowerCase().includes(term)));
 }
 
 const size = 12;
-type Props = { view?: RefObject<CenterView | null>; sessions: LiveSession[]; currency: Currency; now: number; windowHours?: number; open: (s: LiveSession) => void };
+const defaults = { minTokens:"",maxTokens:"",minCost:"",maxCost:"",from:"",to:"",sort:"" };
+type Props = { archive?: Archive|null; view?: RefObject<CenterView | null>; sessions: LiveSession[]; currency: Currency; now: number; windowHours?: number; open: (s: LiveSession) => void };
 const states = ["waiting", "error", "interrupted", "done"] as const;
 type Signal = typeof states[number];
 type Signals = Record<string, [Signal, number]>;
 export type CenterView = {
   page: number; project: string; source: string; state: string; clue: string; query: string;
-  compact: boolean; expanded: string; memberPage: number; top: number; signals: Signals;
+  ranges: typeof defaults; compact: boolean; expanded: string; memberPage: number; top: number; signals: Signals;
 };
 
 export function centerSignals<T extends ReturnType<typeof centerGroups>[number]>(items: T[], signals: Signals, now: number) {
@@ -101,7 +103,7 @@ function MemberList({ group, currency, missing, open, page, setPage }: {
   </div>;
 }
 
-export function TaskCenter({ sessions, currency, open, now, windowHours, view }: Props) {
+export function TaskCenter({ archive, sessions, currency, open, now, windowHours, view }: Props) {
   const { t, locale } = useI18n();
   const text = copy[locale];
   const [restored] = useState(() => view?.current);
@@ -112,6 +114,10 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
   function filter(setter: (value:string) => void) {
     return (value:string) => { setter(value); setPage(0); };
   }
+  const zh = locale==="zh";
+  const [ranges,setRanges] = useState(restored?.ranges ?? defaults);
+  const range = (key:keyof typeof defaults, value:string) => {setRanges({...ranges,[key]:value});setPage(0);};
+  const advanced = Object.values(ranges).some(Boolean);
   const [project,setProject] = useState(restored?.project ?? "");
   const [source,setSource] = useState(restored?.source ?? "");
   const [state,setState] = useState(restored?.state ?? "");
@@ -123,9 +129,9 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
   })), [sessions, currency]);
   const [signals,setSignals] = useState<Signals>(restored?.signals ?? {});
   useLayoutEffect(() => {
-    if (view) view.current = { page, project, source, state, clue, query, expanded,
+    if (view) view.current = { ranges, page, project, source, state, clue, query, expanded,
       compact, memberPage, signals, top: view.current?.top ?? 0 };
-  }, [view, page, project, source, state, clue, query, expanded, compact, memberPage, signals]);
+  }, [ranges, view, page, project, source, state, clue, query, expanded, compact, memberPage, signals]);
   useLayoutEffect(() => {
     const main = anchor.current?.closest(".db-main");
     if (!view || !main) return;
@@ -141,20 +147,40 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
       .sort((a,b) => b.group.end - a.group.end).slice(0,32)
       .map(({ group: { root: s } }) => [s.source, s.session_id, s.task_key]);
     if (!targets.length) { setSignals({}); return; }
-    void invoke<Signals>("get_task_signals", { targets })
+    void invoke<Signals>("get_task_signals", { targets, asOf:archive ? now : null })
       .then(data => { if (current) setSignals(data); })
       .catch(() => { if (current) setSignals({}); });
     return () => { current = false; };
-  }, [items, now]);
+  }, [items, now, archive]);
   const labeled = useMemo(() => centerSignals(items, signals, now), [items, signals, now]);
   const sources = useMemo(() => [...new Set(items.map(x => x.group.root.source))].sort(), [items]);
   const projects = useMemo(() => [...new Set(items.map(x => x.group.root.project).filter((v): v is string => !!v))].sort(), [items]);
   // Apply each facet to all the other facets, never just the current page.
-  const scoped = labeled.filter(({ group }) =>
+  const hits = useMemo(()=>archive?.term ? new Set(archive.matches) : null,[archive]);
+  function inRange(item: typeof labeled[number]) {
+    const {group, missing, status} = item;
+    if (hits && !group.members.some(m=>m.session.task_key && hits.has(m.session.task_key))) return false;
+    if (!advanced) return true;
+    if ((ranges.minTokens && group.tokens<+ranges.minTokens) || (ranges.maxTokens && group.tokens>+ranges.maxTokens)) return false;
+    if ((ranges.minCost || ranges.maxCost) && missing) return false;
+    if ((ranges.minCost && group[currency]<+ranges.minCost) || (ranges.maxCost && group[currency]>+ranges.maxCost)) return false;
+    if (ranges.from || ranges.to) {
+      const event = group.root.task_key && signals[group.root.task_key];
+      if (status!=="done" || !event) return false;
+      const time = new Date(event[1]).toTimeString().slice(0,5);
+      if ((ranges.from && time<ranges.from) || (ranges.to && time>ranges.to)) return false;
+    }
+    return true;
+  }
+  const scoped = labeled.filter(item=>inRange(item)).filter(({ group }) =>
     (!project || group.root.project === project) && (!source || group.root.source === source) && matchesTask(group, query));
   const byClue = scoped.filter(v => !clue || v.clues.some(c => c.kind === clue));
   const byState = scoped.filter(v => !state || v.status === state);
   const visible = byClue.filter(v => !state || v.status === state);
+  if (ranges.sort) {
+    const value = (g:TaskGroup)=>ranges.sort==="cost"?g[currency]:ranges.sort==="tokens"?g.tokens:g.end;
+    visible.sort((a,b)=>value(b.group)-value(a.group));
+  }
   const totals = { tokens: 0, requests: 0, sessions: 0, cost: 0, missing: 0, active: 0 };
   for (const { group, missing, status } of visible) {
     totals.tokens += group.tokens;
@@ -164,7 +190,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
     totals.missing += missing;
     if (status === "active") totals.active++;
   }
-  const filtered = !!(source || project || state || clue || query.trim());
+  const filtered = !!(advanced || source || project || state || clue || query.trim());
   const pages = Math.max(1, Math.ceil(visible.length / size));
   const current = Math.min(page, pages - 1);
   return <>
@@ -172,7 +198,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
       <Metric label={t("dashboard.sessions.metricRunning")} value={String(totals.active)}
         sub={visible.length + " " + text.tasks} />
       <Metric label={t("dashboard.sessions.metricTokens")} value={sessionTokens(totals.tokens)}
-        title={totals.tokens.toLocaleString()} sub={windowHours ? t("dashboard.sessions.windowOption", { hours: windowHours }) : undefined} />
+        title={totals.tokens.toLocaleString()} sub={archive ? archive.day : windowHours ? t("dashboard.sessions.windowOption", { hours: windowHours }) : undefined} />
       <Metric label={t("dashboard.sessions.metricRequests")} value={totals.requests.toLocaleString()}
         sub={t("dashboard.sessions.metricSessions") + " " + totals.sessions} />
       <Metric label={t("dashboard.sessions.metricCost")} value={estimatedCost(totals.cost, currency, totals.missing)}
@@ -181,7 +207,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
           filtered ? (locale === "zh" ? "筛选结果" : "Filtered tasks") : text.projects} />
     </div>
     <Card title={t("dashboard.sessions.tabCenter")} hint={text.scope} className="db-center-card">
-    <TaskAlerts projects={projects} />
+    {!archive && <TaskAlerts projects={projects} />}
     <div className="db-center__attention" role="group" aria-label={locale === "zh" ? "优先处理" : "Needs attention"}>
       {(["waiting", "error"] as const).map(kind => {
         const count = byClue.filter(v => v.status === kind).length;
@@ -191,7 +217,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
           {text[kind]} · {count}
         </button>;
       })}
-      <span>{locale === "zh" ? "等待最久的任务优先，其次为出错任务" : "Longest waits first, then errors"}</span>
+      <span>{ranges.sort ? "" : locale === "zh" ? "等待最久的任务优先，其次为出错任务" : "Longest waits first, then errors"}</span>
     </div>
     <div className="db-center__filters">
       <AnalysisSelect name={text.projects} value={project} active={!!project} onChange={filter(setProject)}
@@ -210,6 +236,21 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
       <input className="db-search" type="search" aria-label={t("dashboard.sessions.search")}
         placeholder={t("dashboard.sessions.search")} value={query} onChange={e => filter(setQuery)(e.target.value)} />
     </div>
+    <details className="db-archive">
+      <summary>{zh?"完成时间、用量与排序":"Completion, usage & order"}{advanced?" · ✓":""}</summary>
+      <div className="db-history-fields">
+        {([["from","完成起始","Finished after"],["to","完成截止","Finished by"],["minTokens","最低 Tokens","Min tokens"],["maxTokens","最高 Tokens","Max tokens"],
+          ["minCost","最低费用","Min cost"],["maxCost","最高费用","Max cost"]] as const).map(([key,cn,en])=>{
+          const time=key==="from"||key==="to";
+          return <label key={key}>{zh?cn:en}{key.endsWith("Cost")?" · "+currency.toUpperCase():""}
+            <input className="db-search" type={time?"time":"number"} min={time?undefined:"0"} step={time?60:"any"}
+              value={ranges[key]} name={key} onChange={e=>range(key,e.target.value)} /></label>;
+        })}
+        <AnalysisSelect name={zh?"任务排序":"Task order"} value={ranges.sort} active={!!ranges.sort} onChange={v=>range("sort",v)}
+          options={["","latest","tokens","cost"].map((value,i)=>({value,label:(zh?["优先处理","最近请求","用量最高","已知费用最高"]:["Attention","Latest","Most tokens","Highest known cost"])[i]}))}/>
+      </div>
+      <small>{zh?"完成时间仅匹配有结束事件的本轮任务，按本地时刻筛选。费用范围排除缺价任务。":"Local completion time requires a turn-end event. Cost filters exclude partial estimates."}</small>
+    </details>
     <div className="db-center__tools">
       <strong>{visible.length} {text.tasks}</strong>
       <details className="db-center__guide"><summary>{locale === "zh" ? "状态与效率说明" : "About signals"}</summary>
@@ -219,7 +260,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
         {compact ? (locale === "zh" ? "详细视图" : "Show details") : (locale === "zh" ? "紧凑视图" : "Compact view")}
       </button>
       {filtered && <button type="button" className="db-linkbtn" onClick={() => {
-        setSource(""); setProject(""); setState(""); setClue(""); setQuery(""); setPage(0);
+        setSource(""); setProject(""); setState(""); setClue(""); setQuery(""); setRanges(defaults); setPage(0);
       }}>{locale === "zh" ? "清除筛选" : "Clear filters"}</button>}
     </div>
     {!visible.length && <p>{text.empty}</p>}
