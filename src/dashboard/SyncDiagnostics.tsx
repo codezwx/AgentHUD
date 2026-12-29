@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useI18n } from "../i18n";
 import type { DeviceInfo } from "../types";
 import { Card } from "./primitives";
+import { SharingPreview } from "./SharingPreview";
 import "./syncDiagnostics.css";
 
 type Features = {
@@ -349,6 +350,7 @@ export function SyncDiagnostics({ devices, localId, paused }: Props) {
             " · "}
         {liveHint()}
       </p>
+      <SharingPreview sharing={live?.sharing} details={live?.details} />
       {peers.length > 0 && (
         <div className="sync-check-list">
           {peers.map((p, i) => (

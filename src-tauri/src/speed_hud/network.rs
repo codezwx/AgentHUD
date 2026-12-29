@@ -1,7 +1,7 @@
 //! In-memory live speed exchange. Only local_snapshot() may feed the wire.
 pub(crate) mod office;
 pub(crate) mod diagnostics;
-mod task_counts;
+pub(crate) mod task_counts;
 mod task_alerts;
 use task_counts::Counts;
 use super::{SpeedHudConfig, SpeedHudModel, SpeedHudPerformance, SpeedHudSnapshot};

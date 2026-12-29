@@ -9,6 +9,14 @@ const states = {
   active:["近期活跃","Active"],idle:["空闲","Idle"],waiting:["等待确认","Waiting"],
   done:["本轮结束","Finished"],error:["出错","Error"],interrupted:["中断","Stopped"],
 };
+export function OfficeTaskLine({row: r, zh}: {row: OfficeTask; zh: boolean}) {
+  return <div data-state={r.status}>
+    <span>{r.source}</span><span title={r.project}>{r.project || "—"}</span>
+    <span>{Math.floor(r.seconds/60)}:{String(r.seconds%60).padStart(2,"0")}</span>
+    <span>{states[r.status]?.[zh?0:1] ?? "—"}</span>
+  </div>;
+}
+
 export function OfficeBoard({rooms,zh}:{rooms:SpeedDevice[];zh:boolean}) {
   const [local,update]=useState<OfficeTask[]|null>();
   const [only,filter]=useState(false);
@@ -40,11 +48,7 @@ export function OfficeBoard({rooms,zh}:{rooms:SpeedDevice[];zh:boolean}) {
       <b>{d.estimated&&"≈"}{formatTpsCompact(d.tps)} tok/s</b>
       {sources.length>0 && <small>{zh?"输出 / 并发":"Output / streams"} · {sources.join(" · ")}</small>}
       {count && <small>{taskText(count,zh)}</small>}
-      {shown?.map((r,i)=><div key={i} data-state={r.status}>
-        <span>{r.source}</span><span title={r.project}>{r.project||"—"}</span>
-        <span>{Math.floor(r.seconds/60)}:{String(r.seconds%60).padStart(2,"0")}</span>
-        <span>{states[r.status]?.[zh?0:1]??"—"}</span>
-      </div>)}
+      {shown?.map((r,i)=><OfficeTaskLine key={i} row={r} zh={zh}/>)}
       {!rows && <small>{d.local?(local===null?(zh?"读取失败":"Unavailable"):"…"):(zh?"未共享项目明细":"Project details not shared")}</small>}
       {rows?.length===0 && <small>{zh?"近 5 分钟无任务":"No recent tasks"}</small>}
     </section>;

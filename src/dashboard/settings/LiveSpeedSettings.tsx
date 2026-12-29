@@ -6,6 +6,7 @@ import { networkLabel, remoteTasks, sharingDiagnosis, taskText } from "../../spe
 import type { SpeedHudConfig, SpeedHudSnapshot } from "../../speed/types";
 import { useI18n } from "../../i18n";
 import { ToggleSwitch } from "./controls";
+import { SharingPreview } from "../SharingPreview";
 
 export function LiveSpeedSettings({config, disabled, update, onOpenRemoteTasks}:{
   onOpenRemoteTasks: () => void;
@@ -70,6 +71,8 @@ export function LiveSpeedSettings({config, disabled, update, onOpenRemoteTasks}:
         <h2 className="db-set-row__title">{t("speedHud.live")}</h2>
         <p className="db-set-row__desc">{t("speedHud.liveHint")}</p>
         {!enabled && <p className="db-set-row__desc">{diagnosis}</p>}
+        <SharingPreview sharing={enabled && !!config.liveTasks}
+          details={enabled && !!config.liveTasks && !!config.liveTaskDetails} />
       </div>
       <ToggleSwitch checked={enabled} disabled={disabled} title={t("speedHud.live")}
         onChange={liveSync=>void update(liveSync ? {liveSync} : {liveSync,liveTasks:false,liveTaskDetails:false,liveTaskAlerts:null})}/>

@@ -50,9 +50,14 @@ let rejectImport = false, rejectDraft = false;
 const features = {serverRevision:1,syncProtocol:15,liveProtocol:1,websocket:true,taskCounts:true,taskRows:true};
 let diagnostic = {status:"unreported",knownRevision:1,capabilities:null}, probes=0, snapshots=0;
 let liveMode="ws", showPeers=true;
+let summaries=0, detailReads=0, previewCounts={waiting:1,errors:2,done:3,interrupted:0};
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
+    case "preview_task_counts": summaries++; return previewCounts;
+    case "get_office_tasks":
+      detailReads++;
+      return [{source:"codex", project:"PreviewFolder", status:"waiting", seconds:70, note:"private-message"}];
     case "sync_server_diagnostics": probes++; return diagnostic;
     case "sync_live_diagnostics":
       snapshots++;
@@ -136,6 +141,20 @@ async function run() {
     update={() => { throw Error("navigation must not change sharing"); }} /></I18nProvider>);
   await pause();
   check(find("#root").innerText.includes("办公室 → 设备"), "office sharing location");
+  check(summaries===0 && detailReads===0,"no preview reads on settings load");
+  button("本机共享预览").click(); await pause();
+  const previewText=()=>find(".db-sharing-preview").innerText;
+  check(summaries===1 && detailReads===0 && previewText().includes("等待 1 · 出错 2 · 结束 3 · 中断 0") &&
+    previewText().includes("仅开启计数"), "opt-in summary does not read folders");
+  button("预览项目明细（含文件夹名）").click(); await pause();
+  check(detailReads===1 && previewText().includes("PreviewFolder") && previewText().includes("1:10") &&
+    !previewText().includes("private-message"),"preview uses office field allowlist");
+  button("隐藏项目明细").click(); await pause();
+  check(!previewText().includes("PreviewFolder"),"closing details drops folder names");
+  previewCounts=null;
+  button("刷新预览").click(); await pause();
+  check(summaries===2 && detailReads===1 && previewText().includes("暂无可采样"),"no sample differs from zero");
+  button("收起预览").click(); await pause();
   button("在任务中心查看远端任务 →").click();
   await pause();
   await pause();
@@ -562,6 +581,10 @@ async function run() {
     cardText().includes("未确认") && !cardText().includes("不支持"),"legacy server keeps live evidence");
   check(["Studio","客户端兼容","已收到计数","客户端版本未上报","未纳入范围"].every(x=>cardText().includes(x)),"device scope and protocol");
   check(cardText().includes("已有本机同步记录"),"legacy sync evidence");
+  previewCounts={waiting:0,errors:0,done:0,interrupted:0};
+  button("本机共享预览").click();await pause();
+  check(previewText().includes("等待 0") && detailReads===1 && probes===1,"preview from diagnostics stays local");
+  button("收起预览").click();await pause();
   diagnostic={status:"ok",knownRevision:1,capabilities:features};
   liveMode="http"; showPeers=false;
   button("重新检测").click(); await pause();

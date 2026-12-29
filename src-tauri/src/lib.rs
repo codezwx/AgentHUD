@@ -4347,6 +4347,7 @@ pub fn run() {
             speed_hud::speed_local_image_data,
             speed_hud::get_speed_hud_snapshot,
             speed_hud::network::get_remote_task_board,
+            speed_hud::network::task_counts::preview_task_counts,
             speed_hud::network::diagnostics::sync_server_diagnostics,
             speed_hud::network::diagnostics::sync_live_diagnostics,
             speed_hud::network::office::get_office_tasks,

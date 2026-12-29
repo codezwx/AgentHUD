@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct Counts {
+pub(crate) struct Counts {
     pub(super) waiting: u8,
     pub(super) errors: u8,
     pub(super) done: u8,
@@ -31,6 +31,31 @@ impl Counts {
         }
         result
     }
+}
+
+// Use exactly the same sources and five-minute window for the opt-in preview
+// and the sender. A cold monitor is distinct from four observed zero counts.
+fn read_counts() -> Option<Counts> {
+    let paths = super::super::live::task_paths();
+    if paths.is_empty() {
+        return None;
+    }
+    let states = crate::session_inspect::center::recent_states(
+        &paths,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    Some(Counts::summarize(&states))
+}
+
+#[tauri::command]
+pub(crate) async fn preview_task_counts() -> Result<Option<Counts>, ()> {
+    tauri::async_runtime::spawn_blocking(|| {
+        // Refresh local sources even when the HUD and live exchange are off.
+        let _ = super::super::local_snapshot();
+        read_counts()
+    })
+    .await
+    .map_err(|_| ())
 }
 
 // The speed exchange must not block on log tails. At most one pending read,
@@ -70,12 +95,7 @@ impl Probe {
             let (tx, rx) = mpsc::channel();
             self.pending = Some(rx);
             tauri::async_runtime::spawn_blocking(move || {
-                let paths = super::super::live::task_paths();
-                let states = crate::session_inspect::center::recent_states(
-                    &paths,
-                    chrono::Utc::now().timestamp_millis(),
-                );
-                let _ = tx.send(Counts::summarize(&states));
+                let _ = tx.send(read_counts().unwrap_or_default());
             });
         }
         self.ready
@@ -85,6 +105,23 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "read local task state only, no publishing"]
+    fn registered_local_preview() {
+        let before = super::super::super::load_speed_hud_config();
+        let counts = tauri::async_runtime::block_on(preview_task_counts()).unwrap();
+        if let Some(counts) = counts {
+            assert!(counts.valid());
+            assert_eq!(serde_json::to_value(counts).unwrap().as_object().unwrap().len(), 4);
+        }
+        let after = super::super::super::load_speed_hud_config();
+        assert_eq!(
+            (before.live_sync, before.live_tasks, before.live_task_details),
+            (after.live_sync, after.live_tasks, after.live_task_details)
+        );
+        println!("Local preview available: {}, settings unchanged", counts.is_some());
+    }
+
     #[test]
     fn only_counts_leave_probe_and_disable_discards_pending_work() {
         let counts = Counts::summarize(&[
