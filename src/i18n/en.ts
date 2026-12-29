@@ -1632,6 +1632,7 @@ export const en: typeof zh = {
     "dashboard.speed": "Model speed",
     "dashboard.compare": "Quota comparison",
     "dashboard.quota": "Quota cockpit",
+    "dashboard.subscriptions": "Subscriptions",
     "dashboard.logs.tier.standard": "Standard",
     "dashboard.logs.tier.fast": "Fast",
     "dashboard.logs.tier.ultrafast": "Ultrafast",

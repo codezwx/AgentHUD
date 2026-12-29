@@ -1,3 +1,8 @@
+.db-subscription-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(172px,100%),1fr)); gap:12px; }
+.db-subscription-stats > div { display:grid; gap:8px; align-content:start; padding:16px; border:1px solid var(--db-border); border-radius:12px; background:var(--db-hover); }
+.db-subscription-stats span { color:var(--db-text-dim); font-size:13px; }
+.db-subscription-stats strong { font-size:clamp(18px,2vw,24px); overflow-wrap:anywhere; }
+.db-subscription-stats > div:nth-child(3) strong { color:var(--db-accent); }
 .db-plans { border: 1px solid var(--db-border); padding: 12px 16px; border-radius: 12px; color: var(--db-text); font-size: 13px; }
 .db-plans summary { font-weight: 600; cursor: pointer; }
 .db-plans summary strong { display:inline-block; font-size:12px; }

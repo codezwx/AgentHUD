@@ -36,6 +36,7 @@ import {
   OverviewIcon,
   PricingIcon,
   QuotaIcon,
+  SubscriptionIcon,
   ReportIcon,
   SessionsIcon,
   SettingsIcon,
@@ -121,6 +122,7 @@ type View =
   | "speed"
   | "compare"
   | "quota"
+  | "subscriptions"
   | "report"
   | "sync"
   | "accounts"
@@ -145,6 +147,7 @@ const NAVIGATABLE_VIEWS: readonly string[] = [
   "speed",
   "compare",
   "quota",
+  "subscriptions",
   "report",
   "sync",
   "accounts",
@@ -169,6 +172,7 @@ const NAV_ITEMS: {
   { view: "speed", labelKey: "dashboard.speed", Icon: SpeedIcon },
   { view: "compare", labelKey: "dashboard.compare", Icon: CompareIcon },
   { view: "quota", labelKey: "dashboard.quota", Icon: QuotaIcon },
+  { view: "subscriptions", labelKey: "dashboard.subscriptions", Icon: SubscriptionIcon },
   { view: "report", labelKey: "dashboard.report", Icon: ReportIcon },
   { view: "sync", labelKey: "dashboard.sync", Icon: SyncIcon },
   { view: "accounts", labelKey: "dashboard.accounts", Icon: AccountsIcon },
@@ -183,7 +187,7 @@ const NAV_ITEMS: {
  *  模型速度〕〔周额度对比、额度驾驶舱、用量报告〕〔同步与设备…关于〕。
  *  分隔项上方留 12px 并画一条内缩发丝线（样式见 db-nav__item--group-start）；
  *  调整 NAV_ITEMS 顺序时同步维护 */
-const NAV_GROUP_STARTS: ReadonlySet<number> = new Set([4, 7]);
+const NAV_GROUP_STARTS: ReadonlySet<number> = new Set([4, 8]);
 
 /**
  * 把主题应用到本窗 <html>（appearance.ts loadTheme 同语义：仅 "dark" 视为
@@ -540,8 +544,9 @@ export function DashboardApp({ syncPreload }: { syncPreload: Promise<void> }) {
                 <SpeedPage />
               ) : view === "compare" ? (
                 <ComparePage agentVisibility={agentVisibility} />
-              ) : view === "quota" ? (
-                <QuotaPage onOpenTask={openRoute} agentVisibility={agentVisibility} />
+              ) : view === "quota" || view === "subscriptions" ? (
+                <QuotaPage subscriptions={view==="subscriptions"} onSubscriptions={()=>openRoute("subscriptions")}
+                  onOpenTask={openRoute} agentVisibility={agentVisibility} />
               ) : view === "report" ? (
                 <ReportPage agentVisibility={agentVisibility} />
               ) : view === "sync" ? (

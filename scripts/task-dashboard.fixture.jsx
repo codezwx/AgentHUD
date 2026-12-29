@@ -453,6 +453,15 @@ async function run() {
   check(find(".db-plan-fields input[inputmode=decimal]").value==="390.00" &&
     find(".db-plan-fields input[type=date]").value==="2029-03-31" && saved[0].cents===43200,"existing record awaits confirmation");
   find(".db-plan-actions .db-linkbtn").click(); await pause();
+  let navigated=false;
+  root.render(<I18nProvider><SubscriptionBook key="summary" onManage={()=>{navigated=true;}} now={goNow} sources={["opencodego"]}/></I18nProvider>);
+  await pause(); await pause();
+  button("订阅管理 →").click();
+  check(navigated && !find(".db-plans"),"cockpit summary opens manager");
+  root.render(<I18nProvider><SubscriptionBook key="full" standalone now={goNow} series={[...goRows].reverse()} sources={["opencodego"]}/></I18nProvider>);
+  await pause(); await pause();
+  check(find(".db-plans").open && find(".db-subscription-stats").innerText.includes("$44.75") &&
+    find(".db-subscription-stats").innerText.includes("$537.00") && badges(".db-plans__row")==="#1,#2","manager totals and linked identities");
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

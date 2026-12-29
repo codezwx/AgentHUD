@@ -64,7 +64,7 @@ const DASHBOARD_NAVIGATE_EVENT: &str = "zbar://dashboard-navigate";
 
 /// 主窗口可跳转页白名单（与 src/dashboard/DashboardApp.tsx 的 View 枚举
 /// 一致，改动任一侧需同步）。不在名单内的 page 只开窗不导航
-const DASHBOARD_PAGES: [&str; 15] = [
+const DASHBOARD_PAGES: [&str; 16] = [
     "overview",
     "logs",
     "sessions",
@@ -72,6 +72,7 @@ const DASHBOARD_PAGES: [&str; 15] = [
     "speed",
     "compare",
     "quota",
+    "subscriptions",
     "report",
     "sync",
     "accounts",
@@ -387,6 +388,7 @@ mod tests {
             "speed",
             "compare",
             "quota",
+            "subscriptions",
             "report",
             "sync",
             "accounts",

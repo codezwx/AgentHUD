@@ -27,6 +27,7 @@ export const dashboard = {
   "dashboard.speed": "模型速度",
   "dashboard.compare": "额度对比",
   "dashboard.quota": "额度驾驶舱",
+  "dashboard.subscriptions": "订阅管理",
   "dashboard.logs.tier.standard": "Standard",
   "dashboard.logs.tier.fast": "Fast",
   "dashboard.logs.tier.ultrafast": "Ultrafast",

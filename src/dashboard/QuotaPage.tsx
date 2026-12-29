@@ -106,7 +106,8 @@ function startOfTrendWindow(nowMs: number): number {
   return d.getTime();
 }
 
-export function QuotaPage({ onOpenTask, agentVisibility }: {
+export function QuotaPage({ onOpenTask, agentVisibility, subscriptions, onSubscriptions }: {
+  subscriptions?: boolean; onSubscriptions?:()=>void;
   onOpenTask: (target: TaskReminder) => void;
   agentVisibility: AgentVisibility;
 }) {
@@ -184,6 +185,11 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
   const onlyGrok =
     scope.sources.length === 1 && scope.sources[0] === "grok";
 
+  if (subscriptions) return <div className="db-page db-qc-page">
+    <header className="db-page__header"><h1>{t("dashboard.subscriptions")}</h1></header>
+    <SubscriptionBook key="full" standalone now={nowMs} series={series} sources={scope.sources}
+      failures={state.refreshFailures} refreshing={state.refreshing} refreshLive={state.refreshLive} />
+  </div>;
   return (
     <div className="db-page db-qc-page">
       <header className="db-page__header db-qc-header">
@@ -226,8 +232,7 @@ export function QuotaPage({ onOpenTask, agentVisibility }: {
         </div>
       </header>
 
-      <SubscriptionBook now={nowMs} series={series} sources={scope.sources} failures={state.refreshFailures}
-        refreshing={state.refreshing} refreshLive={state.refreshLive} />
+      <SubscriptionBook key="summary" onManage={onSubscriptions} now={nowMs} sources={scope.sources} />
       {agentVisibility.copilot && <CopilotQuotaCard />}
 
       {state.codexAnalysisStatus !== "hidden" && (

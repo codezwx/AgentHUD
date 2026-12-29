@@ -159,6 +159,12 @@ export function RefreshIcon({ className }: IconProps) {
   );
 }
 
+export function SubscriptionIcon({className}: IconProps) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden>
+    <rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M3 10h18M7 15h4"/>
+  </svg>;
+}
+
 /** 额度驾驶舱：半圆仪表盘 + 指针（额度余量仪表的通用语义；指针指向
     刻度中段，与页面「剩余额度」的仪表盘隐喻一致） */
 export function QuotaIcon({ className }: IconProps) {

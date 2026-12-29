@@ -78,7 +78,8 @@ export function planTotals(plans: Plan[]) {
 }
 
 const EMPTY_SERIES: Reading[] = [];
-export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures, refreshing, refreshLive }: {
+export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures, refreshing, refreshLive, standalone, onManage }: {
+  standalone?:boolean; onManage?:()=>void;
   now:number; series?:Reading[]; sources:Reading["source"][]; failures?:string[] | null; refreshing?:boolean; refreshLive?:()=>void;
 }) {
   const { locale } = useI18n();
@@ -95,7 +96,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
-  const [expanded,setExpanded] = useState(false);
+  const [expanded,setExpanded] = useState(!!standalone);
   const [hintFailed,setHintFailed] = useState(false);
   const [hints,setHints] = useState<LocalHint[]>([]);
   useEffect(() => {
@@ -205,7 +206,20 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
   const suggestions = plans && plans.length < 128 ? detectPlans(series, plans,
     liveHints, now) : [];
   const actions = { renew:t.renew, cancel:t.stop, pause:t.pause, resume:t.resume, edit:t.before, sync:zh ? "自动同步前" : "Before sync" };
-  return <details className="db-plans db-analysis-fold" onToggle={e=>{ if (e.target===e.currentTarget) setExpanded(e.currentTarget.open); }}>
+  const totals=planTotals(active);
+  const cost=(period:"monthly"|"yearly")=>totals.map(row=>formatCost(row[period],row.currency)).join(" + ") || "—";
+  if (onManage) return <section className="db-plans__sync">
+    <span>{t.title} · {active.length}<small>{zh?"月均":"Monthly average"} {cost("monthly")} · {t.due} {summary.due}</small></span>
+    <button type="button" className="db-btn" onClick={onManage}>{zh?"订阅管理":"Manage subscriptions"} →</button>
+  </section>;
+  return <>
+  {standalone && <section className="db-subscription-stats">
+    {[[zh?"月均订阅费":"Monthly average",cost("monthly")],[zh?"预计全年费用":"Annual estimate",cost("yearly")],
+      [t.due,summary.due],[t.active,active.length]].map(([label,value])=><div key={label}>
+        <span>{label}</span><strong className="num">{plans ? value : "—"}</strong>
+      </div>)}
+  </section>}
+  <details className="db-plans db-analysis-fold" open={expanded} onToggle={e=>{ if (e.target===e.currentTarget) setExpanded(e.currentTarget.open); }}>
     <summary>{t.title} · {sorted.length}
       {active.length < sorted.length && <span> · {t.active} {active.length}</span>}
       {links.length>0 && <span> · {zh ? "可关联" : "Ready to link"} {links.length}</span>}
@@ -279,7 +293,7 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     {error && <p role="alert">{t.error} <button type="button" className="db-btn" onClick={() => {setError(false);setReload(r => r+1);}}>{t.retry}</button></p>}
     {conflict && <p role="alert">{zh ? "记录已更新，请重新打开编辑后保存。" : "This plan changed. Reopen the editor before saving."}</p>}
     {priced.length !== active.length && <p className="db-set-note">{zh ? "套餐已变更，待核对的价格暂不计入费用和 API 对照。" : "Plans awaiting a price check are excluded from costs and API comparisons."}</p>}
-    {planTotals(active).map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
+    {!standalone && totals.map(row => <p key={row.currency} className="num">{t.totals} · {formatCost(row.monthly, row.currency)} / {formatCost(row.yearly, row.currency)}</p>)}
     {sorted.map(p => {
       const days = renewalDays(p.renewal, now);
       const current = p.tracking && liveHints.find(h=>h.marker===p.tracking?.marker && p.tracking?.provider===h.source);
@@ -397,5 +411,5 @@ export function SubscriptionBook({ now, series = EMPTY_SERIES, sources, failures
     </form> : <button type="button" className="db-btn" disabled={!plans || busy || plans.length >= 128} onClick={() => start()}>{t.add}</button>}
     {!edit && plans && <PlanComparison plans={priced} now={now}
       key={new Date(now).getMonth() + ":" + priced.map(p => [p.id,p.source,p.currency,p.annual,p.cents].join()).join()} />}
-  </details>;
+  </details></>;
 }
