@@ -4076,6 +4076,7 @@ pub fn run() {
             }
             // 额度重置提醒后台线程：每 30s 读一次内存登记表，不额外发请求
             quota_reminder::spawn();
+            session_inspect::center::alerts::spawn();
             // 截图覆盖窗口预热：启动 2.5s（避开启动高峰：托盘/主窗/岛都在
             // 抢 WebView 资源）后把隐藏的 shot.html 建好，之后无论走热键还是
             // HUD 按钮，第一次截图都不再冷启动 WebView，也不会出现「前端
@@ -4363,6 +4364,7 @@ pub fn run() {
             session_inspect::trends::get_project_trends,
             session_inspect::trends::get_project_budgets,
             session_inspect::center::get_task_signals,
+            session_inspect::center::alerts::task_alert_preferences,
             subscriptions::local_subscriptions,
             subscription_hints::subscription_hints,
             subscription_hints::drafts::set_subscription_draft,

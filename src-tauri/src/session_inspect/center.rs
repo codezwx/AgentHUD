@@ -1,5 +1,6 @@
 //! Read only indexed, unambiguous local task roots. No client-supplied file
 //! paths or log content cross the task-center IPC boundary.
+pub(crate) mod alerts;
 use super::{lineage, now_ms, open_source, task_key};
 use std::{
     collections::{HashMap, HashSet},

@@ -30,3 +30,11 @@
 .db-center__row:has(.db-center__head [data-status=waiting]) { box-shadow: inset 3px 0 #c18011; padding-inline-start: 12px; }
 .db-center__row:has(.db-center__head [data-status=error]) { box-shadow: inset 3px 0 #dc5151; padding-inline-start: 12px; }
 .db-center__clues .db-linkbtn { font-size: inherit; white-space: normal; text-align: start; }
+.db-task-alerts { font-size:13px; margin-block:8px 14px; color:var(--db-text-dim); }
+.db-task-alerts summary { cursor:pointer; color:var(--db-accent); }
+.db-task-alerts fieldset, .db-task-alerts fieldset > div { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; min-width:0; }
+.db-task-alerts fieldset { margin:8px 0 0; background:var(--db-hover); border:none; border-radius:10px; padding:14px; }
+.db-task-alerts fieldset > div, .db-task-alerts small { flex-basis:100%; }
+.db-task-alerts label { display:inline-flex; align-items:center; gap:5px; }
+.db-task-alerts input { accent-color:var(--db-accent); }
+.db-task-alerts .db-analysis-select { max-width:100%; }

@@ -43,6 +43,7 @@ mockIPC((cmd, args) => {
     case "get_sync_config": return { enabled:false };
     case "get_speed_hud_snapshot": return { network:{ status:"ws", devices:[] } };
     case "get_task_signals": return { key:["waiting", 6000] };
+    case "task_alert_preferences": return args.update;
     case "get_remote_task_board": return { status:"ws", devices:[
       { id:"one", name:"Desktop A", sessions:2, streams:1, taskCounts:{waiting:0,errors:0,done:2,interrupted:0} },
       { id:"two", name:"Desktop B", sessions:1, streams:0, taskCounts:{waiting:1,errors:0,done:0,interrupted:0} },
@@ -109,6 +110,14 @@ async function run() {
   await pause();
   check(!find("#root").innerText.includes("Desktop A") && find("#root").innerText.includes("Desktop B"), "remote attention filter");
   const metrics = () => [...document.querySelectorAll(".db-center__metrics .db-metric__value")].map(n => n.innerText.trim());
+  find(".db-task-alerts summary").click(); await pause();
+  const flags=find(".db-task-alerts").querySelectorAll("input");
+  check(!flags[0].checked && flags[3].checked,"desktop alerts opt-in");
+  flags[8].click(); await pause();
+  await choose("无新请求时长","5 分钟");
+  await choose("项目提醒","静默 · /project");
+  check(find(".db-task-alerts small").innerText.endsWith("1"),"mute a project without enabling");
+  find(".db-task-alerts summary").click();await pause();
   check(metrics()[2] === "6", "all requests");
   button("等待回答 · 1").click();
   await pause();

@@ -1,4 +1,5 @@
 import { AnalysisSelect } from "../AnalysisSelect";
+import { TaskAlerts } from "./TaskAlerts";
 import { useEffect, useLayoutEffect, useRef, type RefObject, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Currency, LiveSession } from "../../types";
@@ -180,6 +181,7 @@ export function TaskCenter({ sessions, currency, open, now, windowHours, view }:
           filtered ? (locale === "zh" ? "筛选结果" : "Filtered tasks") : text.projects} />
     </div>
     <Card title={t("dashboard.sessions.tabCenter")} hint={text.scope} className="db-center-card">
+    <TaskAlerts projects={projects} />
     <div className="db-center__attention" role="group" aria-label={locale === "zh" ? "优先处理" : "Needs attention"}>
       {(["waiting", "error"] as const).map(kind => {
         const count = byClue.filter(v => v.status === kind).length;
