@@ -208,6 +208,12 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
   </section>;
 }
 
+const swatches = {
+  light:["#e6f5ff","#ffd29b","#9ce5ff","linear-gradient(135deg,#ff9ddb,#7168ff)"],
+  floor:["#c7926a","#72493d","#c9af91","#486c97"],
+  furniture:["#eead72","#74cfc3","#f8acbc","#353440"],
+};
+
 export function RoomMenu({ decor, changeDecor, zh, close, sky, go, dress }: {
   dress:()=>void;
   go: (area:number)=>void;
@@ -218,41 +224,75 @@ export function RoomMenu({ decor, changeDecor, zh, close, sky, go, dress }: {
   close: () => void;
 }) {
   const lang = zh ? 0 : 1;
-  return (
-    <section
-      className="room-panel"
-      role="dialog"
-      aria-label={zh ? "办公室布置" : "Decorate room"}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") close();
-      }}
-    >
-      <div>
-        <strong>{zh ? "办公室布置" : "Studio settings"}</strong>
-        <button onClick={dress}>{zh?"角色衣橱":"Wardrobe"}</button>
-        <button onClick={() => changeDecor(defaults)}>{zh ? "还原" : "Reset"}</button>
-        <button autoFocus onClick={close}>
-          {zh ? "完成" : "Done"}
+  const [inside, setInside] = useState(false);
+  const [full, expand] = useState(false);
+  const category = (k: Option) => (
+    <div key={k} className="studio-group" data-option={k} role="group" aria-label={names[k][lang]}>
+      <strong>{names[k][lang]}</strong>
+      <div>{choices[k].map((v, i) => (
+        <button key={i} type="button" aria-pressed={decor[k] === i}
+          onClick={() => changeDecor({ ...decor, [k]: i })}>
+          {(k==="floor" || k==="furniture" || k==="light") &&
+            <i aria-hidden="true" style={{background:swatches[k][i]}}/>}
+          {k==="view" && i>0 && i<5 && <i aria-hidden="true" style={{backgroundImage:"url("+windows+")",backgroundPosition:"center "+(i-1)*100/3+"%"}}/>}
+          {v[lang]}
+        </button>
+      ))}</div>
+    </div>
+  );
+  const title=zh?"办公室布置":"Studio settings";
+  const weather=decor.weather===6 ? sky.live
+    ? [sky.live.city, Math.round(sky.live.temp)+"°C",choices.weather[sky.weather][lang]].join(" · ")
+    : zh?"天气暂不可用":"Weather offline"
+    : choices.weather[decor.weather]?.[lang];
+  const weatherStatus=[weather,choices.time[sky?.phase]?.[lang],choices.light[decor.light]?.[lang]]
+    .filter(Boolean).join(" · ");
+  return <section lang={zh?"zh":"en"} className="studio-edit" role="dialog" aria-label={title} data-full={full}
+    onKeyDown={e=>{ if(e.key==="Escape") full ? expand(false) : close(); }}>
+    <div className="studio-caption">
+      <span role="status" title={weatherStatus}>{weatherStatus}</span>
+      <button aria-pressed={full} onClick={()=>expand(!full)}>
+        <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.6" fill="none" aria-hidden="true">
+          <path d={full?"M1 6h5V1m9 5h-5V1M1 10h5v5m9-5h-5v5":"M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"}/>
+        </svg>
+        {full ? (zh?"返回布置":"Back") : (zh?"放大预览":"Expand")}
+      </button>
+    </div>
+    <div className="studio-tools">
+      <div className="studio-heading">
+        <strong>{zh?"房间布置":"Room"}</strong>
+        <button onClick={()=>changeDecor(defaults)}>{zh?"还原":"Reset"}</button>
+        <button className="studio-done" autoFocus onClick={close}>{zh?"完成":"Done"}</button>
+      </div>
+      <div className="studio-tabs">
+        <button aria-pressed={!inside} onClick={()=>setInside(false)}>{zh?"天气与光线":"Lighting"}</button>
+        <button aria-pressed={inside} onClick={()=>setInside(true)}>{zh?"室内装饰":"Interior"}</button>
+      </div>
+      <div className="studio-options" key={Number(inside)}>
+        {inside ? <>{category("view")}{category("floor")}{category("furniture")}</> :
+          <>{category("weather")}{category("time")}{category("light")}</>}
+      </div>
+    </div>
+    <div className="studio-life">
+      <div className="studio-life-row">
+        {category("routine")}
+        <button role="switch" aria-checked={decor.cat===0} onClick={()=>changeDecor({...decor,cat:decor.cat?0:1})}>
+          {zh?"小猫":"Cat"}<i/>
         </button>
       </div>
-      <div data-option="areas"><b>{zh?"二层":"2F"}</b>
+      <div className="studio-areas" data-option="areas">
+        <strong>{zh?"二层":"2F"}</strong>
         {areas.slice(1).map((names,i)=><button key={i} onClick={()=>go(i+1)}>{names[lang]}</button>)}
       </div>
-      {decor.weather===6 && <p className="sky-status" role="status">{sky.live
-        ? [sky.live.city, Math.round(sky.live.temp)+"°C",choices.weather[sky.weather][lang],choices.time[sky.phase][lang]].join(" · ")
-        : zh?"灵动岛天气暂不可用或已过期，使用本机时段。":"Island weather unavailable or stale. Using local time."}</p>}
-      {keys.map((k) => (
-        <div key={k} data-option={k}>
-          <b>{names[k][lang]}</b>
-          {choices[k].map((v, i) => (
-            <button key={i} aria-pressed={decor[k] === i} onClick={() => changeDecor({ ...decor, [k]: i })}>
-              {v[lang]}
-            </button>
-          ))}
-        </div>
-      ))}
-    </section>
-  );
+      <button className="studio-dress" onClick={dress}>
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+          <path d="M9 6a3 3 0 1 1 3 3v2L2 17v2h20v-2l-10-6"/>
+        </svg>
+        {zh?"角色衣橱":"Wardrobe"}
+        <span>›</span>
+      </button>
+    </div>
+  </section>;
 }
 
 function StudioCat({

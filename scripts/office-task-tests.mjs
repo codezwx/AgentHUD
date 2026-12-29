@@ -52,6 +52,12 @@ await withDesktopModule("/src/speed/RoomLife.tsx", ({ DeviceMenu, RoomMenu }) =>
   assert.match(single,/编辑本机显示名称/);
   const decor = renderToStaticMarkup(createElement(RoomMenu,{decor:{}, zh:true, changeDecor(){}, close(){}}));
   assert.doesNotMatch(decor, /设备房间|远端任务/);
+  for (const text of ["放大预览","天气与光线","室内装饰","角色衣橱","作息","休息室","完成"]) assert.ok(decor.includes(text));
+  const noWeather = renderToStaticMarkup(createElement(RoomMenu,{
+    decor:{weather:6,time:3,light:1},sky:{live:null,phase:3},zh:true
+  }));
+  assert.match(noWeather,/天气暂不可用 · 黄昏 · 暖灯/);
+  assert.match(noWeather,/data-full="false"/);
 });
 await withDesktopModule("/src/speed/roomDirectory.ts", ({ recentRooms,roomTitle })=>{
   const rows=recentRooms({status:"ws",devices:[{...peer,models:[],tps:3}]},[],10000);
