@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { suit } from "./outfit";
 import { Portrait } from "./OfficeActor";
 import { appearance, isWorking, officePack, actionLabel, type Member } from "./roster";
 import { deskPortrait, hasOfficeSheets } from "./officeFrames";
@@ -27,7 +28,7 @@ function Guest({m,area,packs,adapter,reduced,zh,visit}: PeopleProps & {m:Member;
     {id && (pack || hasOfficeSheets(id)) && <Portrait id={id} pack={pack} adapter={adapter}
       reduced={reduced} tps={m.tps} action={area===1?"coffee":area===3?"wave":"pause"}
       ready={setReady} player={player} direction={1} zh={zh} />}
-    {fallback && (!ready || ready==="error") && <img src={fallback} alt="" />}
+    {fallback && ((!ready && id && !suit(id)) || ready==="error") && <img src={fallback} alt="" />}
     <b>{m.vendor?.en??m.name}</b>
   </button>;
 }

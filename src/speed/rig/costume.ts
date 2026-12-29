@@ -23,7 +23,7 @@ const patterns = new Map<Style, HTMLCanvasElement>();
 
 // Decode on demand once for all windows' actors in this webview. While the
 // sheet loads, keep the entire original rig on screen.
-export function fabricPattern(style: Style) {
+function fabricPattern(style: Style) {
   const frame = designs[style];
   if (!frame) return;
   const cached = patterns.get(style);
@@ -41,79 +41,120 @@ export function fabricPattern(style: Style) {
   return canvas;
 }
 
-// Centre neckline, collar height, distance across shoulders and wrist line,
-// in the original 627px typing cel. Each seated illustration has a different
-// head tilt. Reuse its exact weighted triangles including breathing and lean.
-export const fittings: Record<CharacterId, [number,number,number,number]> = {
-  claude:[320,218,265,499], deepseek:[341,262,264,493], gemini:[328,244,255,484],
-  glm:[332,225,268,488], gpt:[329,253,266,504], grok:[321,256,267,493],
-  hunyuan:[324,212,270,498], jev:[329,222,249,494], kimi:[307,241,262,487],
-  llama:[333,257,270,501], minimax:[322,268,255,495], mistral:[349,260,252,499],
-  perplexity:[326,216,257,498], qwen:[349,256,259,504], rwkv:[321,265,261,498],
-  seed:[317,234,275,498], wenxin:[325,254,259,501],
-};
-export function seatedPattern(image:HTMLCanvasElement, id:CharacterId) {
-  const [x,y,width,wrist] = fittings[id];
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 627;
-  const ctx = canvas.getContext("2d")!;
-  const h = wrist-y;
-  // Narrow at the elbows and leave the fingers, cuffs and keyboard exposed.
-  ctx.translate(x,y);
-  ctx.scale(width/260,h/250);
-  ctx.beginPath();
-  ctx.moveTo(-138,0); ctx.lineTo(138,0);
-  ctx.lineTo(135,113); ctx.quadraticCurveTo(78,125,64,219);
-  ctx.lineTo(34,241); ctx.lineTo(19,292); ctx.lineTo(-19,292);
-  ctx.lineTo(-34,241); ctx.lineTo(-64,219);
-  ctx.quadraticCurveTo(-78,125,-135,113); ctx.closePath(); ctx.clip();
-  ctx.drawImage(image,-149,-3,298,592);
+
+// Row outlines of the bodice and skirt in the source sheet. Unwrap onto
+// a rectangular material, not a second character-shaped plane. The original
+// artwork supplies every silhouette, seam boundary, arm and depth ordering.
+const cuts = [
+  [],
+  [[194,42],[225,58],[250,102],[358,122],[427,110],[505,82],[550,78],[633,122],[835,189],[1000,215],[1068,215]],
+  [[186,42],[223,66],[248,144],[350,128],[455,106],[525,94],[662,157],[721,163],[810,166],[1078,126]],
+  [[189,94],[245,136],[295,151],[429,117],[500,123],[660,178],[751,156],[771,151],[1055,205]],
+];
+// Normalised height at the waist. The longer hoodie keeps its ribbed band.
+const beltLine=[0,536,515,555];
+const textures = new Map<Style, HTMLCanvasElement>();
+export function material(style:Style) {
+  const cached=textures.get(style);
+  if(cached) return cached;
+  const cloth=fabricPattern(style);
+  if(!cloth) return;
+  const frame=cuts[style];
+  const canvas=document.createElement("canvas");
+  canvas.width=320; canvas.height=640;
+  const ctx=canvas.getContext("2d")!;
+  let index=1;
+  for(let row=0;row<canvas.height;row++){
+    const v=row/canvas.height;
+    const y=v<.4 ? frame[0][0]+(beltLine[style]-frame[0][0])*v/.4
+      : beltLine[style]+(frame[frame.length-1][0]-beltLine[style])*(v-.4)/.6;
+    while(index<frame.length-1 && y>frame[index][0]) index++;
+    const [ya,a]=frame[index-1], [yb,b]=frame[index];
+    const half=a+(b-a)*(y-ya)/(yb-ya);
+    ctx.drawImage(cloth,cloth.width/2-half,y-top,half*2,1,0,row,canvas.width,1);
+  }
+  textures.set(style,canvas);
   return canvas;
 }
 
-export const CLOTHING = "office-costume";
-const clamp = (v:number) => Math.max(0, Math.min(1,v));
-const pair = (point:unknown):point is number[] => Array.isArray(point) && point.length >= 2 && point.slice(0,2).every(Number.isFinite);
+const clamp=(t:number)=>Math.max(0,Math.min(1,t));
+const pair=(p:unknown):p is number[]=>Array.isArray(p)&&p.length>=2&&p.slice(0,2).every(Number.isFinite);
 
-// Build the garment in the same bind space as the actor. Its mesh uses the
-// actor's chest, lower body and skirt bones; facial and arm animation stays
-// entirely with the original parts. Never change the source rig on disk.
-export function dressMesh(rig:CompiledRig, id:string): CompiledPart | undefined {
-  const {neck,waist,hem,chin,arms} = rig.landmarks;
+// Use bind-space coordinates of the actual cloth vertices. Their original
+// triangle indices, LBS weights, alpha and animation drivers stay unchanged.
+export function garmentUV(rig:CompiledRig,part:CompiledPart) {
+  if (!/^(topwear|bottomwear|neckwear)$/.test(part.name)) return;
+  const {neck,waist,hem,arms}=rig.landmarks;
   const joints=arms as {left?:{shoulder?:number[]};right?:{shoulder?:number[]}}|undefined;
   const left=joints?.left?.shoulder, right=joints?.right?.shoulder;
-  if (!pair(neck)||!pair(waist)||!pair(left)||!pair(right)||typeof hem!=="number"||!Number.isFinite(hem)) return;
-  const indices = ["chest","lower","skirt","skirtHem"].map(name=>rig.bones.findIndex(b=>b.name===name));
-  if (indices.some(i=>i<0)) return;
-  const collar = typeof chin==="number" ? Math.max(chin-3,neck[1]-16) : neck[1]-10;
-  const span = Math.max(135,Math.min(205,Math.abs(right[0]-left[0])));
-  const belt = Math.max(collar+112,waist[1]);
-  const ankle = id!=="deepseek" && rig.parts.some(p=>p.name==="legwear");
-  const bottom = id==="wenxin" ? belt+275 : ankle
-    ? Math.max(belt+264,Math.min(hem,belt+span*2.65)) : Math.max(hem,belt+280);
-  const vertices:number[]=[], uv:number[]=[], bones:number[]=[], weights:number[]=[], triangles:number[]=[];
-  const rows=36, cols=12;
-  for(let row=0;row<=rows;row++) {
-    const t=row/rows, upper=clamp(t/.39), lower=clamp((t-.39)/.61);
-    const x=neck[0]+(waist[0]-neck[0])*upper;
-    const y=collar+(belt-collar)*upper+(bottom-belt)*lower;
-    const radius=span*(.84+.08*upper+.26*lower);
-    const hip=clamp((t-.25)/.22), skirt=clamp((t-.39)/.22), hemWeight=clamp((t-.62)/.38);
-    for(let col=0;col<=cols;col++) {
-      const u=col/cols;
-      vertices.push(x+radius*(2*u-1),y);
-      uv.push(u,t);
-      bones.push(...indices);
-      weights.push(1-hip,hip-skirt,skirt-hemWeight,hemWeight);
-      if(row && col) {
-        const i=row*(cols+1)+col;
-        triangles.push(i-cols-2,i-cols-1,i,i-cols-2,i,i-1);
-      }
-    }
+  if(!pair(neck)||!pair(waist)||!pair(left)||!pair(right)||!Number.isFinite(hem))return;
+  const collar=neck[1]-6, belt=Math.max(collar+105,waist[1]);
+  const span=Math.max(125,Math.min(218,Math.abs(right[0]-left[0])));
+  const length=Math.max(160,Number(hem)-belt);
+  const uv=new Float32Array(part.vertices.length);
+  // Ease into the outer folds instead of clamping a whole group of vertices
+  // to one texel when a cape or a flared skirt exceeds the shoulder span.
+  for(let i=0;i<uv.length;i+=2){
+    const x=part.vertices[i], y=part.vertices[i+1];
+    const f=clamp((y-collar)/(belt-collar)), h=clamp((y-belt)/length);
+    const middle=neck[0]+(waist[0]-neck[0])*f;
+    const width=span*(.94+.26*Math.sin(f*Math.PI)-.09*f+2.68*h);
+    const side=(x-middle)/width;
+    const magnitude=Math.abs(side);
+    const wrap=magnitude<.32?magnitude:.32+.18*Math.tanh((magnitude-.32)/.18);
+    uv[i]=.5+Math.sign(side)*wrap;
+    uv[i+1]=.4*f+.6*h;
   }
-  return {
-    name:CLOTHING,tag:CLOTHING,order:0,vertexCount:vertices.length/2,opacity:[],influences:4,
-    vertices:Float64Array.from(vertices),uv:Float32Array.from(uv),triangles:Uint32Array.from(triangles),
-    bones:Uint16Array.from(bones),weights:Float32Array.from(weights),
-  };
+  return uv;
+}
+
+// Material coordinates are interpolated between measured seams, with the
+// edge of the garment following the underlying drawing instead of a rectangle.
+// Each row is [height, left seam, right seam] in the cell's reference space.
+export type Row = [number,number,number];
+export type Panel = Row[];
+export function wrap(ctx:CanvasRenderingContext2D,image:HTMLCanvasElement,rows:Panel,
+  from:number,to:number,scale:number,origin=0,u0=0,u1=1) {
+  const start=rows[0][0],end=rows[rows.length-1][0];
+  let j=1;
+  for(let line=Math.round(start*scale);line<Math.round(end*scale);line++){
+    const y=(line+.5)/scale;
+    while(j<rows.length-1 && y>rows[j][0])j++;
+    const [a,l,r]=rows[j-1],[b,left,right]=rows[j], f=clamp((y-a)/(b-a));
+    const x=(l+(left-l)*f)*scale+origin;
+    const width=(r+(right-r)*f)*scale+origin-x;
+    if(width<.2)continue;
+    const v=from+(to-from)*clamp((y-start)/(end-start));
+    ctx.drawImage(image,u0*image.width,v*(image.height-1),(u1-u0)*image.width,1,x,line,width,1);
+  }
+}
+
+// Contours measured on each typing cel at 200px. The lower seam turns
+// inwards around both forearms. The open top preserves the chin and locks.
+export const fittings:Record<CharacterId,Panel>={
+  claude:[[71,98,115],[84,90,118],[111,83,129],[129,85,128],[152,82,126],[166,96,115],[176,98,111]],
+  deepseek:[[87,105,118],[96,98,123],[117,85,137],[134,86,136],[150,95,128],[160,87,136],[173,101,116]],
+  gemini:[[77,102,115],[92,94,121],[110,84,132],[127,88,128],[147,83,131],[157,93,122],[172,100,111]],
+  glm:[[75,100,115],[85,95,123],[109,93,123],[126,91,125],[148,91,125],[160,96,120],[174,101,112]],
+  gpt:[[83,97,112],[96,98,111],[110,82,128],[122,79,133],[143,85,126],[157,88,122],[166,97,112],[177,99,110]],
+  grok:[[83,99,113],[97,91,119],[116,78,131],[134,83,126],[151,81,127],[162,95,115],[175,99,109]],
+  hunyuan:[[70,97,111],[83,89,117],[97,90,119],[129,92,121],[154,88,121],[165,94,114],[179,99,110]],
+  jev:[[79,100,112],[89,96,117],[111,98,117],[125,98,117],[138,90,125],[158,87,126],[168,98,114],[176,100,111]],
+  kimi:[[79,92,110],[93,84,117],[115,80,129],[128,85,125],[150,87,122],[160,91,116],[175,100,107]],
+  llama:[[86,101,117],[101,92,122],[121,89,126],[144,89,127],[160,92,121],[165,97,119],[178,101,114]],
+  minimax:[[96,98,116],[105,88,126],[127,76,134],[144,78,134],[160,81,132],[166,95,117],[178,99,113]],
+  mistral:[[91,106,121],[108,89,134],[127,87,141],[142,95,133],[159,94,129],[169,105,118],[177,110,117]],
+  perplexity:[[68,98,114],[86,95,118],[103,90,126],[120,95,123],[137,102,118],[151,95,118],[164,97,117],[176,102,112]],
+  qwen:[[86,107,122],[101,94,126],[120,89,128],[142,96,128],[159,95,128],[168,105,120],[179,108,114]],
+  rwkv:[[93,98,109],[103,89,117],[120,82,127],[137,79,131],[151,84,125],[167,80,128],[177,97,111]],
+  seed:[[80,99,115],[95,85,125],[119,75,136],[134,76,135],[148,83,128],[158,81,128],[172,101,111]],
+  wenxin:[[86,100,112],[100,93,120],[125,86,127],[144,87,128],[157,91,123],[167,91,120],[177,101,110]],
+};
+export function seatedPattern(image:HTMLCanvasElement, id:CharacterId) {
+  const canvas=document.createElement("canvas");
+  canvas.width=canvas.height=627;
+  const ctx=canvas.getContext("2d")!;
+  const rows=fittings[id];
+  wrap(ctx,image,rows,0,.51,627/200);
+  return canvas;
 }

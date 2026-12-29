@@ -1,6 +1,6 @@
-import { garment, dyes, look, suit, type Style } from "../outfit";
+import { suit, type Style } from "../outfit";
 import { characterId, type CharacterId } from "../officeModel";
-import { CLOTHING, dressMesh, fabricPattern, seatedPattern } from "./costume";
+import { garmentUV, material, patternSource, seatedPattern } from "./costume";
 /**
  * 本地 Agent Speed 角色包播放器（rig.json + atlas.png，WebGL2）。
  *
@@ -44,6 +44,8 @@ layout(location = 0) in vec2 a_pos;
 layout(location = 1) in vec2 a_uv;
 layout(location = 2) in vec4 a_bones;
 layout(location = 3) in vec4 a_weights;
+layout(location = 4) in vec2 a_cloth;
+out vec2 v_cloth;
 uniform vec4 u_boneMat[${MAX_BONE_SLOTS}];
 uniform vec2 u_boneT[${MAX_BONE_SLOTS}];
 uniform vec2 u_canvas;
@@ -73,40 +75,37 @@ void main() {
   vec2 ndc = vec2(p.x / u_canvas.x * 2.0 - 1.0, 1.0 - p.y / u_canvas.y * 2.0);
   gl_Position = vec4(ndc / ${OVERSCAN}, 0.0, 1.0);
   v_uv = a_uv / u_atlas;
+  v_cloth = a_cloth;
 }`;
 
 const FRAG_SRC = `#version 300 es
 precision highp float;
 uniform sampler2D u_tex;
+uniform sampler2D u_pattern;
+uniform int u_surface;
+in vec2 v_cloth;
 uniform float u_opacity;
-uniform vec4 u_fabric;
 in vec2 v_uv;
 out vec4 outColor;
 void main() {
   vec4 c = texture(u_tex, v_uv);
-  if (u_fabric.a > 0.0) {
-    float mask = 1.0;
-    if (u_fabric.a > 1.5) {
-      // The seated atlas has a single painted cel in its upper left quadrant.
-      // Restrict the accent to the jacket, below the face and above the hands.
-      vec2 p = v_uv * 2.0;
-      mask = smoothstep(.49,.59,p.y)*(1.0-smoothstep(.78,.855,p.y))
-        *(1.0-smoothstep(.17,.29,abs(p.x-.5)));
-    }
-    float light = dot(c.rgb,vec3(.299,.587,.114));
-    float warm = smoothstep(.035,.12,c.r-c.b)*smoothstep(.5,.82,c.r);
-    vec3 dye = u_fabric.rgb * light * 1.08 + .19 * pow(light,6.0);
-    c.rgb = mix(c.rgb, min(dye,vec3(1.0)), mask*(1.0-warm)*.74);
+  if (u_surface != 0) {
+    // Colour only the original textile fragments. Preserve their cut-outs,
+    // ink outlines, folds and the original draw order relative to the arms.
+    vec4 cloth = texture(u_pattern, u_surface == 2 ? v_uv * 2.0 : v_cloth);
+    float value = dot(c.rgb, vec3(.299,.587,.114));
+    float diffuse = .70 + .39*value + .09*pow(value,6.0);
+    float ink = smoothstep(.02,.16,value);
+    c.rgb = mix(c.rgb,cloth.rgb*diffuse,cloth.a*(.68+.32*ink));
   }
   outColor = vec4(c.rgb * c.a, c.a) * u_opacity;
 }`;
 
 interface GpuPart {
-  name: string;
+  surface: number;
   vao: WebGLVertexArrayObject;
   buffers: WebGLBuffer[];
   indexCount: number;
-  fabric: number;
   opacity: CompiledPart["opacity"];
 }
 
@@ -232,8 +231,8 @@ export class RigPlayer {
   }
   private uCanvas: WebGLUniformLocation | null = null;
   private uAtlas: WebGLUniformLocation | null = null;
-  private uFabric: WebGLUniformLocation | null = null;
   private uOpacity: WebGLUniformLocation | null = null;
+  private uSurface: WebGLUniformLocation | null = null;
   private uTex: WebGLUniformLocation | null = null;
 
   private readonly office: boolean;
@@ -294,11 +293,12 @@ export class RigPlayer {
       this.uStep = gl.getUniformLocation(prog, "u_step");
       this.uCanvas = gl.getUniformLocation(prog, "u_canvas");
       this.uAtlas = gl.getUniformLocation(prog, "u_atlas");
-      this.uFabric = gl.getUniformLocation(prog,"u_fabric");
       this.uOpacity = gl.getUniformLocation(prog, "u_opacity");
       this.uTex = gl.getUniformLocation(prog, "u_tex");
       gl.useProgram(prog);
       gl.uniform1i(this.uTex, 0);
+      gl.uniform1i(gl.getUniformLocation(prog,"u_pattern"),1);
+      this.uSurface=gl.getUniformLocation(prog,"u_surface");
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.CULL_FACE);
       gl.enable(gl.BLEND);
@@ -423,6 +423,7 @@ export class RigPlayer {
       const [rigRaw, atlasBuf] = await Promise.all([
         adapter.loadRig(packId, pose),
         adapter.loadAtlas(packId, pose),
+        this.wardrobe && suit(packId) ? patternSource().decode().catch(() => {}) : undefined,
       ]);
       if (this.disposed || seq !== this.requestSeq) return false;
       const rig = compileRig(rigRaw);
@@ -588,15 +589,11 @@ export class RigPlayer {
 
     const parts: GpuPart[] = [];
     const actor = this.wardrobe ? characterId(packId) : null;
-    const drawing = [...rig.parts];
-    const torso = drawing.findIndex(part=>part.name==="topwear");
-    const dress = actor && torso >= 0 ? dressMesh(rig,actor) : undefined;
-    if (dress) drawing.splice(torso+1,0,dress);
-    const tailored = actor && (dress || pose==="seated") ? actor : undefined;
+    const tailored = actor ?? undefined;
     let indexCount = 0;
     let vertexCount = 0;
     try {
-      for (const part of drawing) {
+      for (const part of rig.parts) {
         vertexCount += part.vertexCount;
         indexCount += part.triangles.length;
         const vao = gl.createVertexArray();
@@ -643,12 +640,19 @@ export class RigPlayer {
         makeBuf(weights4, gl.ARRAY_BUFFER, gl.STATIC_DRAW);
         gl.enableVertexAttribArray(3);
         gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 0, 0);
+        const fabric=tailored ? garmentUV(rig,part) : undefined;
+        if (fabric) {
+          makeBuf(fabric, gl.ARRAY_BUFFER, gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(4);
+          gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 0, 0);
+        }
+        const surface=fabric?1:pose==="seated" && part.name==="portrait"?2:0;
         // 索引（Uint32Array + drawElements UNSIGNED_INT；类型不符时同样显式转）
         const indices = part.triangles instanceof Uint32Array ? part.triangles : Uint32Array.from(part.triangles);
         makeBuf(indices, gl.ELEMENT_ARRAY_BUFFER, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
-        parts.push({ name: part.name, fabric:garment(part.name,pose), vao, buffers, indexCount: part.triangles.length, opacity: part.opacity });
+        parts.push({ surface, vao, buffers, indexCount: part.triangles.length, opacity: part.opacity });
       }
       gl.useProgram(prog);
     } catch (e) {
@@ -676,7 +680,7 @@ export class RigPlayer {
       gl.deleteTexture(res.layer.texture);
       res.layer=undefined;
     }
-    const image=fabricPattern(style);
+    const image=material(style);
     if (!image) return;
     const texture=gl.createTexture();
     if(!texture) return;
@@ -793,36 +797,27 @@ export class RigPlayer {
       gl.uniform4f(this.uStep, Math.sin(phase) * stride * .022, Math.cos(phase) * stride * .039, x, y);
     }
     gl.uniform2f(this.uAtlas, rig.atlasW, rig.atlasH);
-    gl.activeTexture(gl.TEXTURE0);
+    gl.activeTexture(gl.TEXTURE1);
     const layer=this.syncCostume(gl,res);
-    gl.bindTexture(gl.TEXTURE_2D, res.texture);
-    gl.uniform1i(this.uTex, 0);
-    const color = layer ? 0 : look(res.packId).color;
-    const rgb = dyes[color];
-    let lastFabric = -1;
+    gl.bindTexture(gl.TEXTURE_2D,layer?.texture ?? res.texture);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D,res.texture);
+    let surface=-1;
     for (const part of res.parts) {
-      const dress=part.name===CLOTHING;
-      if (dress && !layer) continue;
-      if (layer && (part.name==="topwear" || part.name==="bottomwear" || part.name==="neckwear")) continue;
       const opacity = partOpacity(part, values);
       if (opacity < 0.002) continue;
-      const fabric = color ? part.fabric : 0;
-      if(lastFabric !== fabric) {
-        gl.uniform4f(this.uFabric, rgb[0], rgb[1], rgb[2], fabric);
-        lastFabric = fabric;
+      const current=layer ? part.surface : 0;
+      if (surface!==current) {
+        surface=current;
+        gl.uniform1i(this.uSurface,surface);
       }
       gl.uniform1f(this.uOpacity, opacity);
       gl.bindVertexArray(part.vao);
-      if(!dress) gl.drawElements(gl.TRIANGLES, part.indexCount, gl.UNSIGNED_INT, 0);
-      if(layer && (dress || part.name==="portrait")) {
-        gl.bindTexture(gl.TEXTURE_2D,layer.texture);
-        const scale=dress?1:627;
-        gl.uniform2f(this.uAtlas,scale,scale);
-        gl.drawElements(gl.TRIANGLES, part.indexCount, gl.UNSIGNED_INT, 0);
-        gl.uniform2f(this.uAtlas,rig.atlasW,rig.atlasH);
-        gl.bindTexture(gl.TEXTURE_2D,res.texture);
-      }
+      gl.drawElements(gl.TRIANGLES, part.indexCount, gl.UNSIGNED_INT, 0);
     }
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D,null);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(null);
     gl.bindTexture(gl.TEXTURE_2D, null);
   }

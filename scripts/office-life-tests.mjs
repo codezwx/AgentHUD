@@ -42,57 +42,80 @@ await withDesktopModule("/src/speed/Upstairs.tsx",({occupants,areas})=>{
   assert.notEqual(occupants(all,3,0).length,occupants(all,3,60000).length);
 });
 console.log("Office upstairs passed");
-await withDesktopModule("/src/speed/outfit.ts",({garment,dyes,look,saveLook,customLook,suit,defaultLook})=>{
-  assert.equal(garment("topwear","idle"),1);
-  assert.equal(garment("portrait","seated"),2);
-  for(const part of ["face","eyelids","neck","front hair","irides.left"]) assert.equal(garment(part,"idle"),0);
-  assert.ok(dyes.flat().every(x=>x>=0&&x<=1));
+await withDesktopModule("/src/speed/outfit.ts",({look,saveLook,customLook,suit,defaultLook})=>{
   globalThis.localStorage={getItem:()=>'{ "color":999 }',setItem:()=>{}};
   try{
-    assert.equal(look("gpt").color,0);
-    saveLook("gpt",{extra:"dir",color:0});
+    assert.deepEqual(look("gpt"),defaultLook);
+    saveLook("gpt",{extra:"dir"});
     assert.equal(customLook("gpt",[]),undefined);
     assert.equal(customLook("gpt",[{origin:"extra",dir:"dir",id:"local"}]).id,"local");
     assert.equal(look("claude").extra,"");
     assert.equal(suit("gpt"),0);
     globalThis.localStorage.getItem=()=>JSON.stringify({extra:"",color:4});
-    assert.equal(look("kimi").color,4);
+    assert.equal("color" in look("kimi"),false);
+    globalThis.localStorage.getItem=()=>JSON.stringify({extra:"",color:5,style:3});
+    assert.equal(suit("seed"),3);
     assert.equal(suit("kimi"),0);
     for(const style of [1,2,3]){
-      saveLook("gpt",{extra:"",color:2,style});
+      saveLook("gpt",{extra:"",style});
       assert.equal(suit("gpt"),style);
       assert.equal(suit("claude"),0);
     }
-    saveLook("gpt",{extra:"dir",color:0,style:2});
+    saveLook("gpt",{extra:"dir",style:2});
     assert.equal(suit("gpt"),0);
-    saveLook("gpt",{style:9,extra:"",color:0});
+    saveLook("gpt",{style:9,extra:""});
     assert.equal(suit("gpt"),0);
     saveLook("gpt",defaultLook);
     assert.equal(suit("gpt"),0);
   } finally {delete globalThis.localStorage;}
 });
 console.log("Wardrobe passed");
-await withDesktopModule("/src/speed/rig/costume.ts",({dressMesh,fittings})=>{
+await withDesktopModule("/src/speed/rig/costume.ts",({garmentUV,fittings})=>{
   const root=new URL("../public/office-rig/",import.meta.url);
   const files=readdirSync(root).filter(file=>file.endsWith(".rig"));
   assert.equal(files.length,17);
   for(const file of files){
     const id=file.split("-")[0];
     const rig=JSON.parse(gunzipSync(readFileSync(new URL(file,root))));
-    const original=rig.parts.map(p=>p.name);
-    const mesh=dressMesh(rig,id);
-    assert.ok(mesh && fittings[id],id);
-    assert.deepEqual(rig.parts.map(p=>p.name),original);
-    assert.ok(mesh.vertices.every(Number.isFinite));
-    assert.ok(mesh.triangles.every(n=>n<mesh.vertexCount));
-    assert.ok(mesh.uv.every(n=>n>=0 && n<=1));
-    assert.ok(mesh.bones.every(n=>n<rig.bones.length));
-    for(let i=0;i<mesh.vertexCount;i++){
-      const row=mesh.weights.slice(i*4,i*4+4);
-      assert.ok(row.every(w=>w>=0));
-      assert.ok(Math.abs(row.reduce((a,b)=>a+b,0)-1)<1e-6);
+    assert.ok(fittings[id],id);
+    const snapshot=JSON.stringify(rig.parts);
+    let surfaces=0;
+    for(const part of rig.parts){
+      const uv=garmentUV(rig,part);
+      if(!["topwear","bottomwear","neckwear"].includes(part.name)){
+        assert.equal(uv,undefined,part.name);
+        continue;
+      }
+      assert.ok(uv && uv.length>0 && uv.length===part.vertices.length,id);
+      assert.ok(uv.every(n=>n>=0 && n<=1),id);
+      surfaces++;
+    }
+    assert.ok(surfaces>0,id);
+    assert.ok(JSON.stringify(rig.parts)===snapshot,id);
+  }
+  assert.equal(garmentUV({landmarks:{}},{name:"topwear"}),undefined);
+});
+console.log("17 original office rigs and cloth coordinates passed");
+await withDesktopModule("/src/speed/officeTailoring.ts",({measurements,project})=>{
+  const sheets=JSON.parse(readFileSync(new URL("../src/speed/officeSheets.json",import.meta.url)));
+  assert.deepEqual(Object.keys(measurements).sort(),Object.keys(sheets).sort());
+  for(const id of Object.keys(sheets)){
+    for(const pose of ["office","office-front"]){
+      for(const index of sheets[id][pose].frames.keys()){
+        const tag=[id,pose,index].join("/");
+        const {bodice,skirt,u,holes}=project(id,pose,index);
+        assert.ok(skirt.length>=2 && u[0]>=0 && u[0]<u[1] && u[1]<=1,tag);
+        if(bodice.length) assert.equal(bodice.at(-1)[0],skirt[0][0],tag);
+        for(const rows of [bodice,skirt]){
+          let last=0;
+          for(const [y,l,r] of rows){
+            assert.ok(y>last && y<=180 && l<r && l>=-90 && r<=90,tag);
+            last=y;
+          }
+        }
+        for(const hole of holes)assert.ok(hole.length>=6 && hole.length%2===0 && hole.every(Number.isFinite),tag);
+      }
     }
   }
-  assert.equal(dressMesh({landmarks:{}},"gpt"),undefined);
 });
-console.log("17 office garment meshes passed");
+console.log("All walking, cup and sitting contours passed");

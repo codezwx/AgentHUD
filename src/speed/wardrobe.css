@@ -11,7 +11,7 @@
   flex-direction:column;
   gap:11px;
 }
-.wardrobe-bar,.look-angles,.look-palette { display:flex; align-items:center; gap:6px; }
+.wardrobe-bar,.look-angles { display:flex; align-items:center; gap:6px; }
 .wardrobe-bar strong { margin-right:auto; font-size:18px; margin-left:7px; }
 .live-office .wardrobe button { padding:8px 11px; font-size:14px; border-radius:10px; color:#d8e5fa; background:#ffffff0b; }
 .live-office .wardrobe button:disabled { opacity:.46; cursor:default; }
@@ -22,7 +22,9 @@
 .live-office .look-list button { width:100%; padding:8px 3px; margin-bottom:4px; background:transparent; font-size:15px; }
 .live-office .wardrobe button[aria-pressed=true] { background:#25494e; color:#b5f9e9; box-shadow:inset 0 0 0 1.5px #8fe5ca; }
 .look-preview { display:grid; grid-template-rows:1fr 36px; gap:8px; }
-.look-angles button { flex:1; }
+.live-office .look-angles button { flex:1; padding:8px 2px; white-space:nowrap; font-size:13px; }
+.look-stage .pose-demo { position:absolute; left:50%; bottom:7%; width:auto; transform-origin:50% 85%; }
+.look-stage .pose-demo[data-mode="coffee"][data-reduced="false"] { animation:office-sip 4s ease-in-out infinite; }
 .wardrobe .look-stage {
   position:relative;
   background:radial-gradient(ellipse at 50% 55%,#617998,#263650 70%,#1c2b41);
@@ -45,9 +47,5 @@
 .look-cards [data-style="1"] i { background-position:0 center; }
 .look-cards [data-style="2"] i { width:30px; }
 .look-cards [data-style="3"] i { width:34px; background-position:right center; }
-.look-palette { gap:3px; }
-.live-office .look-palette button { padding:5px; border-radius:50%; }
-.look-palette i { display:block; width:21px; height:21px; border-radius:50%; box-shadow:inset 0 0 0 1px #ffffff60; }
 .look-choices p { font-size:13px; line-height:1.5; color:#adbdce; margin:9px 0; }
 .look-choices > button { width:100%; margin:4px 0; overflow-wrap:anywhere; }
-.look-choices .look-palette + b { margin-top:12px; }

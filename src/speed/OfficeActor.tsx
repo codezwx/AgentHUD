@@ -1,5 +1,7 @@
 import { appearance, isWorking } from "./roster";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject, type CSSProperties } from "react";
+import { suit, subscribeLook } from "./outfit";
+import { patternSource } from "./rig/costume";
+import { useSyncExternalStore, useEffect, useLayoutEffect, useRef, useState, type RefObject, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { SpeedCharacterPack, CharacterSourceAdapter } from "./types";
 import { characterAdapter, installSpeedCharacter, IS_TAURI } from "./api";
@@ -168,7 +170,7 @@ export function OfficeInstall({ m, zh, inline = false }: { m: Worker; zh: boolea
   );
 }
 
-function useOfficeSheet(
+export function useOfficeSheet(
   id: string | undefined,
   pack: SpeedCharacterPack | undefined,
   adapter: CharacterSourceAdapter | undefined,
@@ -237,7 +239,21 @@ export function OfficeActor({
   const animate = !!pack || (!reduced && hasOfficeSheets(id));
   const live = animate && !!loadedPose && loadedPose !== "error";
   const fallback = !live && (!pack || (loadedPose === "error" && pack.origin !== "extra"));
-  const still = fallback ? deskPortrait(id, isWorking(m)) : undefined;
+  const style=useSyncExternalStore(subscribeLook,()=>id && pack?.origin!=="extra" ? suit(id) : 0,()=>0 as const);
+  const [loaded,refresh]=useState(false);
+  useLayoutEffect(()=>{
+    if(!style) return;
+    const source=patternSource();
+    if(source.naturalWidth) return;
+    const onLoad=()=>refresh(true);
+    source.addEventListener("load",onLoad);
+    source.addEventListener("error",onLoad);
+    return ()=>{
+      source.removeEventListener("load",onLoad);
+      source.removeEventListener("error",onLoad);
+    };
+  },[style]);
+  const still = fallback && !style ? deskPortrait(id, isWorking(m)) : undefined;
   const team = characterId(id);
   const [seatReady, setSeatReady] = useState(false);
   const showKeyboard = !!team && !reduced && pack?.origin !== "extra";
@@ -288,11 +304,11 @@ export function OfficeActor({
     if (!trip) {
       node.dataset.drawing = "";
       if (seatedVisible) node.dataset.drawing = "keyboard";
-      else if (pack && action === "coffee" && sheet?.bitmap.width && artwork.current) {
-        paintFrame(artwork.current, sheet, { mode: "coffee", index: 7, flip: false }, true);
+      else if ((pack || style) && action === "coffee" && sheet?.bitmap.width && artwork.current) {
+        paintFrame(artwork.current, sheet, { mode: "coffee", index: 7, flip: false }, true, style);
         node.dataset.drawing = "coffee";
       } else if (fallback && front && artwork.current) {
-        paintFrame(artwork.current, front, { mode: "sit", index: 7, flip: false }, true);
+        paintFrame(artwork.current, front, { mode: "sit", index: 7, flip: false }, true, style);
         artwork.current.style.setProperty("--height", "143px");
         node.dataset.drawing = "sit";
       }
@@ -328,7 +344,7 @@ export function OfficeActor({
       const atlas = drawing?.mode === "front" || (drawing?.mode === "sit" && front) ? front : sheet;
       const mode = atlas && drawing ? drawing.mode : "";
       if (drawing && atlas && artwork.current) {
-        paintFrame(artwork.current, atlas, drawing);
+        paintFrame(artwork.current, atlas, drawing, false, style);
         let height = drawing.mode === "coffee" ? 149 : 143;
         if (drawing.mode === "sit") {
           // Apply one scale to the four drawings. Normalizing each frame
@@ -390,6 +406,8 @@ export function OfficeActor({
     action,
     seated,
     drinking,
+    style,
+    loaded,
     fallback,
     seatedVisible,
     approach,
