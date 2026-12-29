@@ -42,7 +42,7 @@ export interface SessionsFeedState {
   reload: () => void;
 }
 
-export function useSessionsFeed(windowHours: number, includeTasks: boolean, today = false, includePoints = true): SessionsFeedState {
+export function useSessionsFeed(windowHours: number, includeTasks: boolean, today = false, includePoints = true, paused = false): SessionsFeedState {
   const [feed, setFeed] = useState<(SessionFeed & { includePoints: boolean }) | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -91,6 +91,12 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
   }, [windowHours, includeTasks, today, includePoints, lightweight]);
 
   useEffect(() => {
+    if (paused) {
+      snapshot.current=null;
+      pending.current=false;
+      setFeed(null);
+      return;
+    }
     const now = Date.now();
     live.current = reusableLiveFeed(live.current, windowHours, now);
     const cached = lightweight ? live.current : null;
@@ -181,7 +187,7 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
       window.clearTimeout(midnight);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [reload, today, windowHours, lightweight]);
+  }, [reload, today, windowHours, lightweight, paused]);
 
   const current = feed?.window_hours === windowHours && (feed.day_start != null) === today &&
     feed.include_tasks === includeTasks && feed.includePoints === includePoints ? feed : null;
@@ -192,6 +198,7 @@ export function useSessionsFeed(windowHours: number, includeTasks: boolean, toda
     error,
     lastUpdatedAt: current?.generated_at ?? null,
     reload: () => {
+      if (paused || pending.current) return;
       live.current = null;
       reload();
     },

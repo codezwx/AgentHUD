@@ -4484,6 +4484,7 @@ function fmtCostSide(value: number): string {
  *  保留 M/B/K 单位语义，靠减少小数位给字号让空间。 */
 function fmtTokensSide(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0";
+  if (value >= 999_995_000_000) return Number((value / 1e12).toFixed(2)) + "T";
   const trim = (n: number, digits: number) =>
     n.toFixed(digits).replace(/\.?0+$/, "");  if (value >= 1_000_000_000) return `${trim(value / 1_000_000_000, 2)}B`;
   if (value >= 1_000_000) {

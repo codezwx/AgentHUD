@@ -1,3 +1,4 @@
+import { AnalysisSelect } from "../AnalysisSelect";
 /**
  * 主窗口设置页「桌面速度悬浮窗」分区：
  * - 总开关 / 模式（仪表盘·角色）/ 窗口缩放 / 角色来源 / 手选固定 / 额外角色目录（只读）/
@@ -403,33 +404,14 @@ export function SpeedHudSettings({ onOpenRemoteTasks }: { onOpenRemoteTasks: () 
               <p className="db-set-row__desc">{t("speedHud.pinHint")}</p>
             </div>
             <div className="speed-hud-set">
-              <select
-                className="speed-hud-set-select"
-                aria-label={t("speedHud.pin")}
-                value={pinValue}
-                disabled={disabled}
-                onChange={(e) => void update({ pin: e.target.value || null, customImage: null })}
-              >
-                <option value="">{t("speedHud.pinAuto")}</option>
-                {vendors.map((v) => {
-                  const hasPack = mappedVendorIds.has(v.id);
-                  const opt = options.find((o) => o.vendor?.id === v.id);
-                  const name = opt?.pack ? characterDisplayName(opt.pack, v, locale) : vendorLabel(v, locale);
-                  return (
-                    <option key={v.id} value={v.id}>
-                      {hasPack
-                        ? t("speedHud.pinWithPack", { vendor: name })
-                        : t("speedHud.pinDownload", { vendor: name })}
-                    </option>
-                  );
-                })}
-                {extraPackOptions.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.pack ? characterDisplayName(o.pack, vendorForPack(o.pack) ?? AGENT_VENDOR, locale) : o.value}
-                  </option>
-                ))}
-                {orphanPin && <option value={orphanPin}>{orphanPin}</option>}
-              </select>
+              <AnalysisSelect name={t("speedHud.pin")} value={pinValue} disabled={disabled}
+                onChange={v=>void update({pin:v||null,customImage:null})}
+                options={[{value:"",label:t("speedHud.pinAuto")},...vendors.map(v=>{
+                  const opt=options.find(o=>o.vendor?.id===v.id);
+                  const vendor=opt?.pack?characterDisplayName(opt.pack,v,locale):vendorLabel(v,locale);
+                  return {value:v.id,label:mappedVendorIds.has(v.id)?t("speedHud.pinWithPack",{vendor}):t("speedHud.pinDownload",{vendor})};
+                }),...extraPackOptions.map(o=>({value:o.value,label:o.pack?characterDisplayName(o.pack,vendorForPack(o.pack)??AGENT_VENDOR,locale):o.value})),
+                  ...(orphanPin?[{value:orphanPin,label:orphanPin}]:[])]}/>
             </div>
           </section>
 

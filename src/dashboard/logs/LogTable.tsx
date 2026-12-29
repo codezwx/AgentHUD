@@ -7,7 +7,7 @@
  *    title 给与下拉一致的全名；远端行（带 device 字段）在来源下加设备名小徽标
  *    （title 给设备名 + 完整 id，本机行不标——默认口径下本机是主体，逐行全标
  *    只是噪音）；
- *  - token 用项目现成的 locale 感知紧凑格式化（中文 万/亿、英文 K/M/B），
+ *  - token 用项目现成的 locale 感知紧凑格式化（K/M/B/T），
  *    缓存命中率按来源计算，缓存读写的精确值在悬停提示中；
  *  - 花费：按展示币种取一列；有 token 但折算为 0 → 「未定价」（与总览页 Agent 表
  *    同一套口径，避免把"没配价"伪装成"不花钱"）；无 token → 「—」；
@@ -471,10 +471,10 @@ export function LogTable({
                     )}
                   </div>
                 </td>
-                <td className="db-table__num db-logs__col-input num">
+                <td className="db-table__num db-logs__col-input num" title={row.input_tokens.toLocaleString()}>
                   {formatTokensLocale(row.input_tokens, locale)}
                 </td>
-                <td className="db-table__num db-logs__col-output num">
+                <td className="db-table__num db-logs__col-output num" title={row.output_tokens.toLocaleString()}>
                   {formatTokensLocale(row.output_tokens, locale)}
                 </td>
                 <td

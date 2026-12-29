@@ -642,7 +642,7 @@ export function SessionsPage({ initialTab = "live", reminder, onOpenQuota }: {
   const [history, setHistory] = useState<Archive|null>(null);
   const archive = daily ? null : history;
   const live =
-    useSessionsFeed(windowHours, tab === "tasks" || tab === "center" || daily, daily, tab === "context" || daily);
+    useSessionsFeed(windowHours, tab === "tasks" || tab === "center" || daily, daily, tab === "context" || daily, !!archive);
   const feed = archive?.feed ?? live.feed;
   const { lastUpdatedAt, reload } = live;
   const { loading, refreshing, error } = archive ? {loading:false, refreshing:false, error:null} : live;

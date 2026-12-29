@@ -30,7 +30,7 @@ export function RemoteTaskBoard({ direct = false }: { direct?: boolean }) {
       const next = await invoke<Board | null>("get_remote_task_board").catch(() => null);
       if (!alive || document.hidden || version !== revision) return;
       setBoard(next);
-      if (next) timer = window.setTimeout(() => void load(version), 2000);
+      if (next || direct) timer = window.setTimeout(() => void load(version), next ? 2000 : 15000);
     }
     const reset = () => {
       window.clearTimeout(timer);
@@ -46,7 +46,7 @@ export function RemoteTaskBoard({ direct = false }: { direct?: boolean }) {
       document.removeEventListener("visibilitychange", reset);
       void stop.then(off => off?.());
     };
-  }, []);
+  }, [direct]);
   const title = zh ? "远端任务 · 近 5 分钟" : "Remote tasks · Last 5 minutes";
   if (!board) return direct ? <Card title={title}><p className="db-set-note" role="status">
     {board === undefined ? t("common.loading") : zh

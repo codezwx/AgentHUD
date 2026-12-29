@@ -770,6 +770,7 @@ export function fmtMoneyCompact(amount: number, currency: string): string {
 
 export function fmtTokens(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "0";
+  if (value >= 999_500_000_000) return Number((value / 1e12).toFixed(2)) + "T";
   // 顶部横排同样要自动升级单位，否则 1.3B 会一直显示成 1341.4M
   if (value >= 1_000_000_000) {
     const billions = value / 1_000_000_000;

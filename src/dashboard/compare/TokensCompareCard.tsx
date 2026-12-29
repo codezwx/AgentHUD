@@ -92,7 +92,7 @@ export function TokensCompareCard({
                   <div className="db-tokencmp__numbers-main">
                     <span
                       className="num db-tokencmp__total"
-                      title={formatTokensLocale(total, locale)}
+                      title={total.toLocaleString()}
                     >
                       {formatTokensLocale(total, locale)}
                     </span>
@@ -106,7 +106,7 @@ export function TokensCompareCard({
                     </span>
                   </div>
                   {hasRemote && (
-                    <span className="db-tokencmp__split num">
+                    <span className="db-tokencmp__split num" title={row.localTokens.toLocaleString()+" / "+row.remoteTokens.toLocaleString()}>
                       {t("dashboard.compare.tokensLocal")}{" "}
                       {formatTokensLocale(row.localTokens, locale)}
                       {" · "}

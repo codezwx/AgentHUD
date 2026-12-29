@@ -1,0 +1,19 @@
+/* Native popovers keep the capture overlay and draggable editor keyboard-safe. */
+@supports (appearance:base-select) {
+  :is(.shot-rec-select,.layout-editor__select),
+  :is(.shot-rec-select,.layout-editor__select)::picker(select) { appearance:base-select; }
+  :is(.shot-rec-select,.layout-editor__select) { align-items:center; gap:6px; }
+  :is(.shot-rec-select,.layout-editor__select)::picker(select) {
+    padding:4px; margin-block:4px; border-radius:10px; color:var(--db-text,CanvasText);
+    border:1px solid var(--db-control-border,#8896ab52); background:var(--db-card-solid,Canvas);
+    box-shadow:0 9px 30px #08142724,0 2px 5px #0814270a;
+    max-width:90vw; max-height:38vh; scrollbar-width:thin;
+  }
+  .shot-rec-select::picker(select) { background:#131a2a; color:#e6ecfb; }
+  :is(.shot-rec-select,.layout-editor__select) option {
+    border-radius:7px; padding:6px 10px; min-height:30px; font-size:12px; overflow-wrap:anywhere;
+  }
+  :is(.shot-rec-select,.layout-editor__select) option:is(:hover,:checked,:focus) {
+    background:color-mix(in srgb,var(--db-accent,#65b3ff) 16%,transparent);
+  }
+}

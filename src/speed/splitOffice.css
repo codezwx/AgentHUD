@@ -55,3 +55,9 @@
   .live-office .split-office { gap:6px; margin-inline:6px; }
   .split-title small { display:none; }
 }
+.split-room { container-type:inline-size; }
+@container (max-width:230px) {
+  .split-summary[data-counts=true] > span > span { display:none; }
+  .split-summary[data-counts=true] > span { flex-shrink:0; }
+  .split-summary { font-size:12px; gap:5px; padding-inline:7px; }
+}

@@ -58,6 +58,7 @@ interface DropdownMenuProps {
   ariaLabel: string;
   /** 关联外部说明文字（如触发器下方的可见提示） */
   ariaDescribedBy?: string;
+  placeholder?: string;
   /** 触发器前置说明文字（如「设备」）；不传则只显示当前选中项 */
   label?: string;
   /** 禁用：降透明度且不可展开 */
@@ -124,6 +125,7 @@ export function DropdownMenu({
   onChange,
   ariaLabel,
   ariaDescribedBy,
+  placeholder,
   label,
   disabled = false,
   title,
@@ -247,7 +249,7 @@ export function DropdownMenu({
     setOpen(false);
   }
 
-  const selectedLabel = options.find((item) => item.value === value)?.label ?? "";
+  const selectedLabel = options.find((item) => item.value === value)?.label ?? placeholder ?? "";
 
   return (
     <div ref={rootRef} className={`relative ${className}`} onBlur={onBlur}>

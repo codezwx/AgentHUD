@@ -1,3 +1,4 @@
+import { formatTokens as tokenLabel } from "../format";
 /** 速度悬浮窗数值格式化（纯函数；中英文共用，单位保持 tok/s）。 */
 
 export function clamp(v: number, lo: number, hi: number): number {
@@ -37,11 +38,7 @@ export function formatMs(ms: number | null | undefined): string {
 
 export function formatTokens(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
-  const abs = Math.abs(n);
-  if (abs < 1000) return Math.round(n).toString();
-  if (abs < 1_000_000) return (n / 1000).toFixed(abs >= 100_000 ? 0 : 1) + "K";
-  if (abs < 1_000_000_000) return (n / 1_000_000).toFixed(abs >= 100_000_000 ? 0 : 2) + "M";
-  return (n / 1_000_000_000).toFixed(2) + "B";
+  return tokenLabel(Math.round(n));
 }
 
 /** 金额：按货币符号/代码展示，小额保留 2~3 位有效小数。 */

@@ -1,3 +1,4 @@
+import { AnalysisSelect } from "./AnalysisSelect";
 /**
  * 「Agent 与 Skill」管理页（主窗口独立入口）。
  *
@@ -103,7 +104,6 @@ import {
   remoteScopeLabel,
   SCOPE_ORDER,
   scopeLabel,
-  selectClass,
   shortHash,
   toAssetError,
   TOOL_ORDER,
@@ -1726,60 +1726,15 @@ export function AgentAssetsPage() {
             )}
             {/* 筛选行：tool / kind / scope / q */}
             <div className="mb-3 flex flex-wrap items-end gap-2">
-              <select
-                className={selectClass}
-                value={remoteFilterTool}
-                aria-label={t("dashboard.agentAssets.select.tool")}
-                onChange={(event) => {
-                  setRemoteFilterTool(event.target.value);
-                  setRemotePage(1);
-                }}
-              >
-                <option value="">
-                  {t("dashboard.agentAssets.remote.allTools")}
-                </option>
-                {TOOL_ORDER.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                className={selectClass}
-                value={remoteFilterKind}
-                aria-label={t("dashboard.agentAssets.select.kind")}
-                onChange={(event) => {
-                  setRemoteFilterKind(event.target.value as "" | AssetKind);
-                  setRemotePage(1);
-                }}
-              >
-                <option value="">
-                  {t("dashboard.agentAssets.remote.allKinds")}
-                </option>
-                {KIND_DEFS.map((def) => (
-                  <option key={def.id} value={def.id}>
-                    {t(def.labelKey)}
-                  </option>
-                ))}
-              </select>
-              <select
-                className={selectClass}
-                value={remoteFilterScope}
-                aria-label={t("dashboard.agentAssets.select.scope")}
-                onChange={(event) => {
-                  setRemoteFilterScope(event.target.value as "" | AssetScope);
-                  setRemotePage(1);
-                }}
-              >
-                <option value="">
-                  {t("dashboard.agentAssets.remote.allScopes")}
-                </option>
-                {SCOPE_ORDER.map((value) => (
-                  <option key={value} value={value}>
-                    {scopeLabel(t, value)}
-                  </option>
-                ))}
-              </select>
+              <AnalysisSelect value={remoteFilterTool} name={t("dashboard.agentAssets.select.tool")}
+                onChange={v=>{setRemoteFilterTool(v);setRemotePage(1);}}
+                options={[{value:"",label:t("dashboard.agentAssets.remote.allTools")},...TOOL_ORDER.map(item=>({value:item.id,label:item.name}))]}/>
+              <AnalysisSelect value={remoteFilterKind} name={t("dashboard.agentAssets.select.kind")}
+                onChange={v=>{setRemoteFilterKind(v as "" | AssetKind);setRemotePage(1);}}
+                options={[{value:"",label:t("dashboard.agentAssets.remote.allKinds")},...KIND_DEFS.map(def=>({value:def.id,label:t(def.labelKey)}))]}/>
+              <AnalysisSelect value={remoteFilterScope} name={t("dashboard.agentAssets.select.scope")}
+                onChange={v=>{setRemoteFilterScope(v as "" | AssetScope);setRemotePage(1);}}
+                options={[{value:"",label:t("dashboard.agentAssets.remote.allScopes")},...SCOPE_ORDER.map(value=>({value,label:scopeLabel(t,value)}))]}/>
               <input
                 type="search"
                 className={`${inputClass} min-w-[180px] flex-1`}

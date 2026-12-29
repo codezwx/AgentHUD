@@ -3146,6 +3146,35 @@ html.dark .db-shell-lights--blur .db-shell-light {
   color: var(--db-text-dim);
 }
 
+.db-page :is(.db-search,.db-btn,button[aria-haspopup="listbox"],input[type="date"],input[type="time"]) {
+  border-radius:9px;
+  box-sizing:border-box;
+  max-width:100%;
+}
+.db-page :is(input[type="date"],input[type="time"]) {
+  min-height:32px;
+  border:1px solid var(--db-control-border);
+  padding-inline:9px;
+  color:var(--db-text);
+  background-color:var(--db-control-bg);
+  font:inherit;
+  font-variant-numeric:tabular-nums;
+  color-scheme:light;
+}
+.dark .db-page :is(input[type="date"],input[type="time"]) { color-scheme:dark; }
+.db-page :is(button,input):focus-visible { outline:2px solid var(--db-accent); outline-offset:1px; }
+.db-page table :is(td,th):is(.num,.db-table__num) { text-align:right; font-variant-numeric:tabular-nums; }
+.db-page__actions .db-analysis-select,.db-set-row .db-analysis-select { min-width:0; max-width:100%; }
+@media(max-width:900px) {
+  .db-page .db-page__actions, .db-page .db-card__head { flex-wrap:wrap; gap:8px; }
+  .db-page .db-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .db-page .db-metric { padding:14px; min-width:0; }
+  .db-page .db-metric__value { font-size:clamp(17px,3vw,25px); }
+}
+@media(prefers-reduced-motion:reduce) {
+  .db-page :is(button,input,.db-card) { transition:none; }
+}
+
 .db-search:hover {
   background: var(--db-control-bg-hover);
 }

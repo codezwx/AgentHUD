@@ -1,3 +1,4 @@
+import { DropdownMenu } from "../../../../DropdownMenu";
 /**
  * 页⑨「翻译」：翻译来源（已配置平台 / 自定义接口）与测试。
  */
@@ -54,29 +55,13 @@ function TranslationSelect({
   const missing = value !== "" && !options.some(({ id }) => id === value);
   const canClear = missing && Boolean(onClear);
   return (
-    <select
-      className="wset-select"
-      style={{ width: 250 }}
-      value={value}
-      aria-label={label}
-      aria-busy={loading || undefined}
-      disabled={!options.length && !canClear}
-      onChange={(event) => {
-        const next = event.currentTarget.value;
-        if (next === CLEAR_PLATFORM_VALUE) {
-          onClear?.();
-          return;
-        }
-        onChange(next);
-      }}
-    >
-      <option value="" disabled>{placeholder}</option>
-      {missing ? <option value={value} disabled>{missingLabel}</option> : null}
-      {canClear ? <option value={CLEAR_PLATFORM_VALUE}>清除已保存的平台（置空）</option> : null}
-      {options.map(({ id, label: optionLabel }) => (
-        <option key={id} value={id}>{optionLabel}</option>
-      ))}
-    </select>
+    <div style={{width:250,maxWidth:"100%"}} aria-busy={loading||undefined}>
+      <DropdownMenu ariaLabel={label} value={value} placeholder={missing?missingLabel:placeholder}
+        disabled={!options.length && !canClear}
+        options={[...(canClear?[{value:CLEAR_PLATFORM_VALUE,label:"清除已保存的平台（置空）"}]:[]),
+          ...options.map(({id,label})=>({value:id,label}))]}
+        onChange={next=>next===CLEAR_PLATFORM_VALUE?onClear?.():onChange(next)}/>
+    </div>
   );
 }
 

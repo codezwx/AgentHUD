@@ -1,3 +1,4 @@
+import { AnalysisSelect } from "../AnalysisSelect";
 /**
  * 「Agent 与 Skill」页通用弹层容器（供单项预览/上传/导出/下载安装与批量弹层共用）。
  */
@@ -8,7 +9,7 @@ import type { PlannedFile } from "../../api";
 import {
   assetFileRows, batchDetailPage, dimText, filterBatchDetails, formatBytes,
   groupToolInstructions, toolDisplayName, transferWarnings,
-  inputClass, selectClass, summarizeAssetNotices, transferPathRows, useEscape,
+  inputClass, summarizeAssetNotices, transferPathRows, useEscape,
   type AssetNoticeSource, type DetailRow, type TransferResult, type TransferSource,
 } from "./shared";
 
@@ -114,13 +115,9 @@ export function DetailList<T extends DetailRow>({
     <>
       <div className="flex flex-wrap items-center gap-2">
         {labels && (
-          <select className={selectClass} value={category} onChange={e => { setCategory(e.target.value); setRequested(1); }}
-            aria-label={t("dashboard.agentAssets.batch.filterDetails")}>
-            <option value="">{allLabel ?? t("dashboard.agentAssets.batch.allDetails")}</option>
-            {Object.entries(labels).map(([key, label]) => (
-              <option key={key} value={key}>{label}</option>
-            ))}
-          </select>
+          <AnalysisSelect value={category} onChange={v=>{setCategory(v);setRequested(1);}}
+            name={t("dashboard.agentAssets.batch.filterDetails")}
+            options={[{value:"",label:allLabel??t("dashboard.agentAssets.batch.allDetails")},...Object.entries(labels).map(([value,label])=>({value,label}))]}/>
         )}
         <input type="search" className={inputClass + " min-w-0 flex-1"} value={query}
           placeholder={hint} aria-label={hint} onChange={e => { setQuery(e.target.value); setRequested(1); }} />

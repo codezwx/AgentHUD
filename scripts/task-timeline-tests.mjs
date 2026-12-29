@@ -8,6 +8,11 @@ import { desktopSsrServerConfig } from "./desktop-ssr-loader.mjs";
 const server = await createServer(desktopSsrServerConfig);
 try {
   const { sessionTokens } = await server.ssrLoadModule("/src/dashboard/sessions/sessionTokens.ts");
+  const { formatTokensLocale } = await server.ssrLoadModule("/src/format.ts");
+  for (const locale of ["en","zh"]) {
+    assert.deepEqual([NaN,1234,536468630,916000000,999995000000,1310000000000].map(v=>formatTokensLocale(v,locale)),
+      ["—","1.23K","536.47M","916M","1T","1.31T"]);
+  }
   assert.deepEqual([null, 0, 999, 1000, 999995, 7012260, 78978178, 293403182, 536468630, 999995000, 1510000000].map(sessionTokens),
     ["—","0","999","1K","1M","7.01M","78.98M","293.4M","536.47M","1B","1.51B"]);
   const {

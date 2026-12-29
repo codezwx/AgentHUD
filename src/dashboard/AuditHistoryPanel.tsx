@@ -1,3 +1,4 @@
+import { AnalysisSelect } from "./AnalysisSelect";
 import { memo, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
 import { evidenceCount, evidenceDelta, evidenceText, type UsageCount } from "../usageEvidence";
@@ -84,11 +85,8 @@ export const AuditHistoryPanel = memo(function AuditHistoryPanel({ history, sour
     {open && <>
       <small>{text.note}</small>
       <div className="db-audit-tools">
-        <select aria-label={t.source} value={filter} onChange={e => selectSource(e.target.value)}>
-          <option value="*">{text.all}</option>
-          {Array.from(new Set([...(source ? [source] : []), ...history.map(row => row.source)])).map(id =>
-            <option key={id} value={id}>{name(id)}</option>)}
-        </select>
+        <AnalysisSelect name={t.source} value={filter} onChange={selectSource}
+          options={[{value:"*",label:text.all},...Array.from(new Set([...(source?[source]:[]),...history.map(row=>row.source)])).map(value=>({value,label:name(value)}))]}/>
         <label><input type="checkbox" checked={onlyRecovered}
           onChange={e => { setOnlyRecovered(e.target.checked); setPage(0); setSave(undefined); }} /> {text.only}</label>
         <button type="button" disabled={busy || !visible.length || save === "saving"} onClick={() => void exportHistory()}>
@@ -120,11 +118,8 @@ export const AuditHistoryPanel = memo(function AuditHistoryPanel({ history, sour
         {selected ? <>
           <div className="db-audit-tools">
             <strong>{a.trend}</strong>
-            <select aria-label={t.range} value={selected.key} onChange={e => setSeries(e.target.value)}>
-              {trends.map(({ key, points: [{ row }] }) => <option key={key} value={key}>
-                {name(row.source)} · {date(row.from)} — {date(row.to)}
-              </option>)}
-            </select>
+            <AnalysisSelect name={t.range} value={selected.key} onChange={setSeries}
+              options={trends.map(({key,points:[{row}]})=>({value:key,label:name(row.source)+" · "+date(row.from)+" — "+date(row.to)}))}/>
             <button type="button" aria-pressed={metric === "tokens"} onClick={() => setMetric("tokens")}>Token</button>
             <button type="button" aria-pressed={metric === "requests"} onClick={() => setMetric("requests")}>{a.request}</button>
           </div>

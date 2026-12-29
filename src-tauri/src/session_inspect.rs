@@ -766,7 +766,7 @@ pub(crate) fn collect_at(window_hours: Option<i64>, include_tasks: bool, today: 
     let fx = crate::load_fx_rate();
 
     let mut cache = aggregate_cache::Round::begin(
-        &pricing.usd, fx, hours, include_tasks, include_points, today,
+        &pricing.usd, fx, hours, include_tasks, include_points, today || archive.is_some(),
     );
     let mut sessions = Vec::new();
     let mut failed_sources: Vec<String> = Vec::new();
@@ -778,7 +778,7 @@ pub(crate) fn collect_at(window_hours: Option<i64>, include_tasks: bool, today: 
             }
         }
         let mut kimi = HashMap::new();
-        let watched = !today && matches!(source, "codex" | "claude");
+        let watched = archive.is_none() && !today && matches!(source, "codex" | "claude");
         let path = watched.then(|| crate::request_logs::source_db_path(source).ok()).flatten();
         let previous = cache.watches.remove(source);
         let result = (|| -> Result<_, String> {

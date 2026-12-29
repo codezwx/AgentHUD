@@ -1,3 +1,4 @@
+import { formatTokens as compactTokenValue } from "./format";
 /**
  * HUD 停靠条宿主壳（hud-bar）。
  *
@@ -752,10 +753,7 @@ function appendQuotaRow(parent: HTMLElement, q: HudBarQuota, msg: Msg): void {
 /** Token 数缩写（HUD 详情卡用；与注入版 fmtTokensShort 同口径） */
 function fmtTokensShort(n: number): string {
   const v = Math.max(0, Number.isFinite(n) ? n : 0);
-  if (v >= 1e9) return `${(v / 1e9).toFixed(v >= 1e10 ? 0 : 1)}B`;
-  if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M`;
-  if (v >= 1e3) return `${(v / 1e3).toFixed(v >= 1e4 ? 0 : 1)}k`;
-  return String(Math.round(v));
+  return compactTokenValue(Math.round(v));
 }
 
 /** Token 汇总按 agent 缓存 60s：详情卡 30s 重建/反复点击不重复扫库。

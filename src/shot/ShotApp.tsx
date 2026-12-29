@@ -1,3 +1,4 @@
+import "../compactSelect.css";
 import {
   Fragment,
   useCallback,

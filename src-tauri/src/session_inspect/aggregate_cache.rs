@@ -76,7 +76,11 @@ impl Round {
         points: bool,
         today: bool,
     ) -> Self {
-        let prior = LAST.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // One-off day snapshots cannot reuse a rolling window. Leave that
+        // window intact for the visible live dashboard.
+        let prior = if today { None } else {
+            LAST.lock().unwrap_or_else(|e| e.into_inner()).take()
+        };
         let scope = Scope {
             fx,
             hours,

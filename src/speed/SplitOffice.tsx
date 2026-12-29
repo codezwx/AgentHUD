@@ -1,6 +1,6 @@
 import { RoomLife, useDecor } from "./RoomLife";
 import { roomLabel, roomTitle } from "./roomDirectory";
-import { useRef, useState, useLayoutEffect, type ReactNode } from "react";
+import { useMemo, useEffect, useRef, useState, useLayoutEffect, type ReactNode } from "react";
 import { TaskSignal } from "./TaskSignal";
 import { Portrait } from "./OfficeActor";
 import { SeatedPortrait } from "./SeatedPortrait";
@@ -14,8 +14,8 @@ import type { SpeedCharacterPack, SpeedDevice, SpeedHudSnapshot } from "./types"
 import type { VendorDef } from "./vendors";
 import "./splitOffice.css";
 
-export function splitPage(rooms: SpeedDevice[], page: number) {
-  const pins = new Set(rooms.filter(d=>roomLabel(d.id).pinned).map(d=>d.id));
+export function splitPage(rooms: SpeedDevice[], page: number, labels?: Map<string,ReturnType<typeof roomLabel>>) {
+  const pins = new Set(rooms.filter(d=>(labels?.get(d.id)??roomLabel(d.id)).pinned).map(d=>d.id));
   const ordered = rooms.filter(d => d.included && d.models)
     .sort((a,b) => Number(!!a.lastSeen)-Number(!!b.lastSeen) || Number(pins.has(b.id))-Number(pins.has(a.id)) || Number(b.local)-Number(a.local) || a.id.localeCompare(b.id));
   const pages = Math.max(1, Math.ceil(ordered.length/4));
@@ -78,13 +78,21 @@ export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced, pac
   zh: boolean; select: (id:string) => void; reduced: boolean;
 }) {
   const [page,setPage] = useState(0);
-  const {current,pages,visible} = splitPage(rooms,page);
+  const ids=JSON.stringify(rooms.map(d=>d.id));
+  const labels=useMemo(()=>new Map((JSON.parse(ids) as string[]).map(id=>[id,roomLabel(id)])),[ids]);
+  const [hidden,setHidden]=useState(()=>typeof document!=="undefined" && document.hidden);
+  useEffect(()=>{
+    const update=()=>setHidden(document.hidden);
+    document.addEventListener("visibilitychange",update);
+    return ()=>document.removeEventListener("visibilitychange",update);
+  },[]);
+  const {current,pages,visible} = splitPage(rooms,page,labels);
   const summaries = new Map(remoteTasks(visible).map(d => [d.id,d.counts]));
   return <>
     <div className="office-navigation">
       <button type="button" onClick={() => select("")}>{zh ? "退出分屏" : "Exit split view"}</button>
     </div>
-    <div className="split-office" data-size={visible.length} data-reduced={reduced}>
+    <div className="split-office" data-size={visible.length} data-reduced={hidden||reduced}>
       {visible.map(d => {
         const rows = d.lastSeen ? [] : dressSolo(roster(snapshot,vendors,d), favorite);
         const active = roomActive(d) || rows.some(m => m.taskActive);
@@ -92,18 +100,18 @@ export function SplitOffice({ rooms, snapshot, vendors, zh, select, reduced, pac
         return <button type="button" className="split-room" key={d.id} disabled={!!d.lastSeen} onClick={() => select(d.id)}
           data-active={active} title={d.name + (counts ? " · " + taskText(counts,zh) : "")}>
           <span className="split-title">
-            <b>{roomTitle(d)}</b>
+            <b>{roomTitle(d,labels.get(d.id))}</b>
             {d.local && <small>{zh ? "本机" : "Local"}</small>}
             <strong>{d.lastSeen?(zh?"离线":"Offline"):(d.estimated?"≈":"")+formatTpsCompact(d.tps)+" t/s"}</strong>
           </span>
           <MiniStudio id={d.id} now={snapshot?.ts??Date.now()}>
             {!d.lastSeen && !rows.length && <em>{zh ? "空闲" : "Idle"}</em>}
             {rows.slice(0,3).map((m, i) => <SplitDesk key={m.id} member={m} seat={i}
-              pack={officePack(m,packs)} reduced={reduced || (visible.length>2 && i>0)} zh={zh} />)}
+              pack={officePack(m,packs)} reduced={hidden || reduced || (visible.length>2 && i>0)} zh={zh} />)}
           </MiniStudio>
-          <span className="split-summary">
-            {d.lastSeen ? <span>{zh?"上次在线 ":"Last seen "}{new Date(d.lastSeen).toLocaleString()}</span> :
-            <span>{rows.length} {zh ? "个工位" : rows.length === 1 ? "desk" : "desks"}</span>}
+          <span className="split-summary" data-counts={!!counts} title={d.lastSeen?new Date(d.lastSeen).toLocaleString():undefined}>
+            {d.lastSeen ? <span>{zh?"上次在线 ":"Last seen "}{new Date(d.lastSeen).toLocaleString(zh?"zh-CN":"en-GB",{month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false})}</span> :
+            <span>{rows.length}<span> {zh ? "个工位" : rows.length === 1 ? "desk" : "desks"}</span></span>}
             {counts && <>
               <TaskSignal waiting={counts.waiting} errors={counts.errors} reduced={reduced} />
               <b data-active={counts.waiting > 0}>{zh ? "等待 " : "Waiting "}{counts.waiting}</b>

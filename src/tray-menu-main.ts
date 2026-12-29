@@ -449,6 +449,7 @@ function compact(n: number): string {
     const text = value.toFixed(1);
     return text.endsWith(".0") ? text.slice(0, -2) : text;
   };
+  if (n >= 999_950_000_000) return trim(n / 1e12) + "T";
   if (n >= 1_000_000_000) return `${trim(n / 1_000_000_000)}B`;
   if (n >= 1_000_000) return `${trim(n / 1_000_000)}M`;
   if (n >= 1_000) return `${trim(n / 1_000)}K`;

@@ -5,6 +5,7 @@ import { I18nProvider } from "../src/i18n";
 import { SubscriptionBook } from "../src/dashboard/quota/SubscriptionBook";
 import { ProjectWorkload } from "../src/dashboard/sessions/ProjectWorkload";
 import { TaskHistory } from "../src/dashboard/sessions/TaskHistory";
+import { useSessionsFeed } from "../src/dashboard/sessions/useSessionsData";
 import { TaskCenter } from "../src/dashboard/sessions/TaskCenter";
 import { LiveSpeedSettings } from "../src/dashboard/settings/LiveSpeedSettings";
 import { RemoteTaskBoard } from "../src/dashboard/sessions/RemoteTaskBoard";
@@ -39,10 +40,20 @@ let reportText;
 let saved = [], opened, tier = "Plus", marker = "first", multi = false, desktop = "";
 let goHints = [];
 const drafts = new Map();
+let feedState, calls=0;
+function FeedProbe({ paused }) {
+  feedState=useSessionsFeed(6,true,false,false,paused);
+  return null;
+}
 let rejectImport = false, rejectDraft = false;
 mockWindows("main-window");
 mockIPC((cmd, args) => {
   switch (cmd) {
+    case "get_live_sessions": {
+      calls++;
+      if(calls===2) throw Error("offline");
+      return {window_hours:6,include_tasks:true,generated_at:Date.now(),failed_sources:[],sessions};
+    }
     case "get_sync_config": return { enabled:false };
     case "get_speed_hud_snapshot": return { network:{ status:"ws", devices:[] } };
     case "save_report": reportText=args.content;return "sample";
@@ -521,6 +532,14 @@ async function run() {
     find(".db-plans__history").textContent.includes("2029-04-20 → 2029-05-20") &&
     find(".db-plans__state").innerText.includes("同步失败") && !find('.db-plans__state[data-live="true"]'),"sync history, retry and failed status override cached data");
   saved=actual;
+  root.render(<FeedProbe paused={false}/>);await pause();
+  check(calls===1 && feedState.feed?.sessions.length===3,"feed opened");
+  feedState.reload();feedState.reload();await pause();
+  check(calls===2 && feedState.error && feedState.feed?.sessions.length===3,"coalesced failure retains prior feed");
+  root.render(<FeedProbe paused/>);await pause();feedState.reload();await pause();
+  check(calls===2,"archive pauses live requests");
+  root.render(<FeedProbe paused={false}/>);await pause();
+  check(calls===3 && !feedState.error && !!feedState.feed,"refresh recovers after archive");
   report({ ok:true, opened, plans:saved.length, surface:"task-dashboard" });
 }
 run().catch(e => report({ ok:false, error:String(e), page:find("#root")?.innerText.slice(0,600) }));

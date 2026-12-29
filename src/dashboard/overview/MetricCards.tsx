@@ -36,6 +36,7 @@ function MetricCard({
   value,
   unit,
   sub,
+  exact,
   primary = false,
 }: {
   label: string;
@@ -43,6 +44,7 @@ function MetricCard({
   unit?: string;
   sub: ReactNode;
   /** 主指标卡：数值走强调色（其余走中性色） */
+  exact?: number;
   primary?: boolean;
 }) {
   return (
@@ -51,7 +53,7 @@ function MetricCard({
       <div
         className={`db-metric__value ${primary ? "db-metric__value--primary" : ""}`}
       >
-        <span className="num min-w-0 truncate" title={value}>
+        <span className="num min-w-0 truncate" title={exact?.toLocaleString() ?? value}>
           {value}
         </span>
         {unit && <span className="db-metric__unit num shrink-0">{unit}</span>}
@@ -108,7 +110,7 @@ export function MetricCards({
       <MetricCard
         label={t("dashboard.overview.rangeTokens")}
         value={tokens.num}
-        unit={tokens.unit}
+        unit={tokens.unit} exact={summary.rangeTokens}
         primary
         sub={
           <>
@@ -162,7 +164,7 @@ export function MetricCards({
         <MetricCard
           label={t("dashboard.overview.todayTokens")}
           value={todayTokens.num}
-          unit={todayTokens.unit}
+          unit={todayTokens.unit} exact={summary.todayTokens}
           sub={t("dashboard.overview.todayRequests", {
             n: summary.todayRequests.toLocaleString(intlLocale),
           })}

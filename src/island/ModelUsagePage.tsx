@@ -1,3 +1,4 @@
+import { formatTokens as tokenLabel } from "../format";
 /**
  * 灵动岛「用量」页（多视图版）：顶部统计带 + 总览 / 明细 / 时段三视图。
  * 按当前设备范围展示 7 个请求来源的模型用量明细；数据契约见 types.ts
@@ -166,13 +167,9 @@ function pathBaseName(path: string): string {
   return parts.length > 0 ? parts[parts.length - 1] : trimmed;
 }
 
-/** 紧凑计数：< 1 万带千分位，≥ 1 万显示「1.2万」；完整值放 title */
+/** 按 K/M/B/T 展示，精确数量见 title。 */
 function fmtCompactCount(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) return "0";
-  const abs = Math.abs(value);
-  if (abs >= 100_000_000) return `${(value / 100_000_000).toFixed(1)}亿`;
-  if (abs >= 10_000) return `${(value / 10_000).toFixed(1)}万`;
-  return Math.round(value).toLocaleString("zh-CN");
+  return Number.isFinite(value) && value>0 ? tokenLabel(Math.round(value)) : "0";
 }
 
 /** 紧凑花费：< 1 万保留 1–2 位小数，≥ 1 万显示「¥1.23万」 */
