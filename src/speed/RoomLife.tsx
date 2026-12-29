@@ -208,7 +208,8 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
   </section>;
 }
 
-export function RoomMenu({ decor, changeDecor, zh, close, sky, go }: {
+export function RoomMenu({ decor, changeDecor, zh, close, sky, go, dress }: {
+  dress:()=>void;
   go: (area:number)=>void;
   sky: Sky;
   decor: Decor;
@@ -228,6 +229,7 @@ export function RoomMenu({ decor, changeDecor, zh, close, sky, go }: {
     >
       <div>
         <strong>{zh ? "办公室布置" : "Studio settings"}</strong>
+        <button onClick={dress}>{zh?"角色衣橱":"Wardrobe"}</button>
         <button onClick={() => changeDecor(defaults)}>{zh ? "还原" : "Reset"}</button>
         <button autoFocus onClick={close}>
           {zh ? "完成" : "Done"}

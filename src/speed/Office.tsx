@@ -1,3 +1,4 @@
+import { Wardrobe } from "./Wardrobe";
 import { Upstairs } from "./Upstairs";
 import { useOfficeSky } from "./officeSky";
 import { useCallback, useState, type CSSProperties, type ReactNode } from "react";
@@ -137,7 +138,7 @@ export function Office({
   const sky = useOfficeSky(decor.weather,decor.time,now);
   const attention = roomAttention(rooms, roomId);
   const [area,setArea]=useState(0);
-  const [menu, setMenu] = useState<"decor" | "devices" | null>(null);
+  const [menu, setMenu] = useState<"decor" | "devices" | "wardrobe" | null>(null);
   const closeDevices = useCallback(() => setMenu(null), []);
   const [layout, setLayout] = useState<OfficeLayout>(() => {
     try {
@@ -363,7 +364,8 @@ export function Office({
           {attention.errors > 0 && <span data-error>{zh ? "出错 " : "Errors "}{attention.errors}</span>}
         </button>}
       {menu === "devices" && <DeviceMenu {...{ rooms, roomId, switchDevice, zh, onSplit }} close={closeDevices} />}
-      {menu === "decor" && <RoomMenu go={n=>{setArea(n);setMenu(null);select("");}} sky={sky} {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
+      {menu === "wardrobe" && <Wardrobe {...{zh,packs,adapter,reduced}} close={()=>setMenu(null)} />}
+      {menu === "decor" && <RoomMenu dress={()=>setMenu("wardrobe")} go={n=>{setArea(n);setMenu(null);select("");}} sky={sky} {...{ decor, changeDecor, zh }} close={() => setMenu(null)} />}
       {directory && (
         <div
           className="office-directory"

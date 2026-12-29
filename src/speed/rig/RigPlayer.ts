@@ -1,3 +1,4 @@
+import { garment, dyes, look } from "../outfit";
 /**
  * 本地 Agent Speed 角色包播放器（rig.json + atlas.png，WebGL2）。
  *
@@ -76,10 +77,25 @@ const FRAG_SRC = `#version 300 es
 precision highp float;
 uniform sampler2D u_tex;
 uniform float u_opacity;
+uniform vec4 u_fabric;
 in vec2 v_uv;
 out vec4 outColor;
 void main() {
   vec4 c = texture(u_tex, v_uv);
+  if (u_fabric.a > 0.0) {
+    float mask = 1.0;
+    if (u_fabric.a > 1.5) {
+      // The seated atlas has a single painted cel in its upper left quadrant.
+      // Restrict the accent to the jacket, below the face and above the hands.
+      vec2 p = v_uv * 2.0;
+      mask = smoothstep(.49,.59,p.y)*(1.0-smoothstep(.78,.855,p.y))
+        *(1.0-smoothstep(.17,.29,abs(p.x-.5)));
+    }
+    float light = dot(c.rgb,vec3(.299,.587,.114));
+    float warm = smoothstep(.035,.12,c.r-c.b)*smoothstep(.5,.82,c.r);
+    vec3 dye = u_fabric.rgb * light * 1.08 + .19 * pow(light,6.0);
+    c.rgb = mix(c.rgb, min(dye,vec3(1.0)), mask*(1.0-warm)*.74);
+  }
   outColor = vec4(c.rgb * c.a, c.a) * u_opacity;
 }`;
 
@@ -88,6 +104,7 @@ interface GpuPart {
   vao: WebGLVertexArrayObject;
   buffers: WebGLBuffer[];
   indexCount: number;
+  fabric: number;
   opacity: CompiledPart["opacity"];
 }
 
@@ -210,6 +227,7 @@ export class RigPlayer {
   }
   private uCanvas: WebGLUniformLocation | null = null;
   private uAtlas: WebGLUniformLocation | null = null;
+  private uFabric: WebGLUniformLocation | null = null;
   private uOpacity: WebGLUniformLocation | null = null;
   private uTex: WebGLUniformLocation | null = null;
 
@@ -269,6 +287,7 @@ export class RigPlayer {
       this.uStep = gl.getUniformLocation(prog, "u_step");
       this.uCanvas = gl.getUniformLocation(prog, "u_canvas");
       this.uAtlas = gl.getUniformLocation(prog, "u_atlas");
+      this.uFabric = gl.getUniformLocation(prog,"u_fabric");
       this.uOpacity = gl.getUniformLocation(prog, "u_opacity");
       this.uTex = gl.getUniformLocation(prog, "u_tex");
       gl.useProgram(prog);
@@ -616,7 +635,7 @@ export class RigPlayer {
         makeBuf(indices, gl.ELEMENT_ARRAY_BUFFER, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
-        parts.push({ name: part.name, vao, buffers, indexCount: part.triangles.length, opacity: part.opacity });
+        parts.push({ name: part.name, fabric:garment(part.name,pose), vao, buffers, indexCount: part.triangles.length, opacity: part.opacity });
       }
       gl.useProgram(prog);
     } catch (e) {
@@ -740,9 +759,17 @@ export class RigPlayer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, res.texture);
     gl.uniform1i(this.uTex, 0);
+    const color = look(res.packId).color;
+    const rgb = dyes[color];
+    let lastFabric = -1;
     for (const part of res.parts) {
       const opacity = partOpacity(part, values);
       if (opacity < 0.002) continue;
+      const fabric = color ? part.fabric : 0;
+      if(lastFabric !== fabric) {
+        gl.uniform4f(this.uFabric, rgb[0], rgb[1], rgb[2], fabric);
+        lastFabric = fabric;
+      }
       gl.uniform1f(this.uOpacity, opacity);
       gl.bindVertexArray(part.vao);
       gl.drawElements(gl.TRIANGLES, part.indexCount, gl.UNSIGNED_INT, 0);

@@ -1,3 +1,4 @@
+import { customLook } from "./outfit";
 import type { SpeedCharacterPack, SpeedDevice, SpeedHudSnapshot, WorkKind } from "./types";
 import { packMatchesVendor, resolveVendor, type VendorDef } from "./vendors";
 import { modelDisplayName } from "./format";
@@ -56,7 +57,7 @@ export function appearance(m: Pick<Member, "vendor" | "artwork">) {
 export function officePack(m: Member, packs: SpeedCharacterPack[]) {
   const vendor = appearance(m);
   return vendor
-    ? (packs.find(p => p.id === vendor.packId) ?? packs.find(p => packMatchesVendor(p, vendor)))
+    ? (customLook(vendor.packId,packs) ?? packs.find(p => p.id === vendor.packId) ?? packs.find(p => packMatchesVendor(p, vendor)))
     : undefined;
 }
 

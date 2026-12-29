@@ -40,3 +40,18 @@ await withDesktopModule("/src/speed/Upstairs.tsx",({occupants,areas})=>{
   assert.notEqual(occupants(all,3,0).length,occupants(all,3,60000).length);
 });
 console.log("Office upstairs passed");
+await withDesktopModule("/src/speed/outfit.ts",({garment,dyes,look,saveLook,customLook})=>{
+  assert.equal(garment("topwear","idle"),1);
+  assert.equal(garment("portrait","seated"),2);
+  for(const part of ["face","eyelids","neck","front hair","irides.left"]) assert.equal(garment(part,"idle"),0);
+  assert.ok(dyes.flat().every(x=>x>=0&&x<=1));
+  globalThis.localStorage={getItem:()=>'{ "color":999 }',setItem:()=>{}};
+  try{
+    assert.equal(look("gpt").color,0);
+    saveLook("gpt",{extra:"dir",color:0});
+    assert.equal(customLook("gpt",[]),undefined);
+    assert.equal(customLook("gpt",[{origin:"extra",dir:"dir",id:"local"}]).id,"local");
+    assert.equal(look("claude").extra,"");
+  } finally {delete globalThis.localStorage;}
+});
+console.log("Wardrobe passed");
