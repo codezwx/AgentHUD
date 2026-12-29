@@ -243,6 +243,7 @@ fn closed_month(now: i64, year: i32, month: u32) -> Result<(i64, i64), String> {
 #[derive(Default, Serialize)]
 pub(crate) struct MonthlyUsage {
     requests: usize,
+    tokens: i64,
     usd: f64,
     cny: f64,
     missing: usize,
@@ -254,12 +255,14 @@ pub(crate) struct MonthlyUsage {
 impl MonthlyUsage {
     fn record(&mut self, row: &RequestLogRow, prices: &mut SessionPrices<'_>, fx: f64) {
         self.requests += 1;
+        let tokens = agenthud_core::usage::total_tokens_of(
+            &row.source, prompt_tokens(row), row.output_tokens, row.total_tokens,
+        ).max(0);
+        self.tokens = self.tokens.saturating_add(tokens);
         if let Some((amount, _)) = prices.cost(row) {
             self.usd += amount;
             self.cny = self.usd * fx;
-        } else if agenthud_core::usage::total_tokens_of(
-            &row.source, prompt_tokens(row), row.output_tokens, row.total_tokens,
-        ) > 0 {
+        } else if tokens > 0 {
             self.missing += 1;
         }
         if let Some(date) = day_bucket_start(row.started_at) {
@@ -276,7 +279,15 @@ pub async fn subscription_month(source: String, year: i32, month: u32) -> Result
         if !SOURCES.contains(&source.as_str()) {
             return Err("Unknown source".to_owned());
         }
-        let (from, to) = closed_month(now_ms(), year, month)?;
+        use chrono::Datelike;
+        let now = now_ms();
+        let today = crate::local_day::local_naive_at(now).ok_or("Invalid clock")?.date();
+        let (from, to) = if (year, month) == (today.year(), today.month()) {
+            (crate::local_day::local_day_start_on_or_after_date(today.with_day(1).unwrap())
+                .ok_or("Invalid month boundary")?, now)
+        } else {
+            closed_month(now, year, month)?
+        };
         let mut usage = MonthlyUsage::default();
         let Some(conn) = open_source(&source)? else { return Ok(usage) };
         let pricing = crate::load_pricing()?;
@@ -478,6 +489,18 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "reads current local usage aggregates, no log contents"]
+    fn local_subscription_month_totals() {
+        use chrono::Datelike;
+        let now = chrono::Local::now();
+        for source in ["opencode", "codex", "claude"] {
+            let usage = tauri::async_runtime::block_on(subscription_month(source.into(), now.year(), now.month())).ok().unwrap();
+            assert!(usage.active_days <= now.day() as usize && usage.tokens >= 0 && usage.missing <= usage.requests);
+            println!("LOCAL_USAGE {source} {}", serde_json::to_string(&usage).unwrap());
+        }
+    }
+
+    #[test]
     fn subscription_totals_use_local_dates_and_track_unpriced_rows() {
         let start = day_bucket_start(now_ms()).unwrap();
         let prices = BTreeMap::from([("claude-sonnet".into(), ModelPrice {
@@ -494,6 +517,7 @@ mod tests {
         row.started_at -= 1;
         usage.record(&row, &mut prices, 7.0);
         assert_eq!((usage.requests, usage.missing, usage.active_days), (3, 2, 2));
+        assert!(usage.tokens > 0);
         assert!(serde_json::to_value(usage).unwrap().get("dates").is_none());
     }
 

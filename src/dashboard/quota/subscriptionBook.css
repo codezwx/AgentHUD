@@ -54,6 +54,8 @@
 @container (max-width:650px) { .db-plan-fields { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @container (max-width:390px) { .db-plan-fields { grid-template-columns:1fr; } }
 .db-plans .db-search[aria-invalid=true] { border-color: #d85858; }
+.db-plan-platforms { margin:10px 0 14px; }
+.db-plan-platforms small { color:var(--db-text-dim); }
 .db-plan-compare { padding:14px; border-radius:10px; background:var(--db-hover); }
 .db-plan-compare .db-set-note { margin-block:10px; }
 .db-plan-compare__row { font-variant-numeric:tabular-nums; display:flex; flex-wrap:wrap; align-items:center;

@@ -81,7 +81,7 @@ mockIPC((cmd, args) => {
     case "edit_subscription":
       saved = args.remove ? saved.filter(p => p.id !== args.remove) : [{ ...args.plan, id:"test" }];
       return saved;
-    case "subscription_month": return { requests:30, active_days:3, usd:20, cny:140, missing:0 };
+    case "subscription_month": return { requests:30, tokens:2000000, active_days:3, usd:20, cny:140, missing:0 };
     default: return null;
   }
 }, { shouldMockEvents:true });
@@ -465,6 +465,9 @@ async function run() {
   check(find(".db-plans").open && find(".db-subscription-stats").innerText.includes("$44.75") &&
     find(".db-subscription-stats").innerText.includes("$537.00") && badges(".db-plans__row")==="#1,#2","manager totals and linked identities");
   const actual=saved;
+  button("对照本月全部平台").click(); await pause(); await pause();
+  check(document.querySelectorAll(".db-plan-platforms .db-plan-compare__row").length===1 &&
+    find(".db-plan-platforms").innerText.includes("Tokens"),"count OpenCode usage only once for the two accounts");
   find(".db-calendar summary").click(); await pause();
   check(find(".db-calendar-grid").children.length>=35,"monthly calendar days");
   button("下月").click();await pause();

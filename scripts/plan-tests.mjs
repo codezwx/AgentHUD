@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { withDesktopModule } from "./desktop-ssr-loader.mjs";
+await withDesktopModule("/src/dashboard/quota/PlanComparison.tsx",({unitCosts})=>{
+  assert.deepEqual(unitCosts(29,{tokens:2000000,active_days:2},"2028-02"),{day:1,active:14.5,million:14.5});
+  assert.deepEqual(unitCosts(30,{tokens:0,active_days:0},"2028-04"),{day:1,active:null,million:null});
+});
 await withDesktopModule("/src/dashboard/quota/RenewalCalendar.tsx",({calendarEntries})=>{
   const p={label:"Go",renewal:"2028-02-29",currency:"usd",cents:4000};
   const entries=calendarEntries([p,{...p,expiry_only:true},{...p,review_date:true},{...p,status:"paused"},
