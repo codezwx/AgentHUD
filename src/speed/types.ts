@@ -127,6 +127,9 @@ export interface QuotaUsage {
 }
 
 export interface SpeedDevice {
+  sessions?: number;
+  streams?: number;
+  lastSeen?: number;
   taskCounts?: { waiting: number; errors: number; done: number; interrupted: number };
   models?: Pick<SpeedHudModel,"source"|"modelId"|"tps"|"streams"|"estimated">[];
   id: string;

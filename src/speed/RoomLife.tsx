@@ -1,3 +1,4 @@
+import { roomTitle, roomLabel, type RoomLabel } from "./roomDirectory";
 import { appearance, isWorking } from "./roster";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { SpeedDevice } from "./types";
@@ -79,6 +80,13 @@ export function useDecor(room: string) {
   }
   return [decor, changeDecor] as const;
 }
+export function RoomPreview({id}:{id:string}) {
+  const [decor]=useDecor(id);
+  return <span className="room-preview" aria-hidden="true">
+    {decor.view>0 && decor.view<5 && <i style={{backgroundImage:"url("+windows+")",backgroundPosition:"center "+(decor.view-1)*100/3+"%"}}/>}
+    <b style={sprite(24+decor.furniture)}/>
+  </span>;
+}
 function DeviceIcon({ kind }: { kind: "screen" | "group" | "split" | "close" | "check" }) {
   const paths = {
     screen:"M3 4h18v13H3zM12 17v3m-4 0h8",
@@ -96,7 +104,22 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
   rooms: SpeedDevice[]; roomId: string; switchDevice: (id:string) => void; zh: boolean; close: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const multiple = rooms.length > 1;
+  const online = rooms.filter(d=>!d.lastSeen);
+  const multiple = online.length > 1;
+  const [labels,setLabels] = useState(()=>new Map(rooms.map(d=>[d.id,roomLabel(d.id)])));
+  const [sort,order] = useState(false);
+  const [editing,edit] = useState("");
+  const [failed,error] = useState(false);
+  const label=(id:string)=>labels.get(id)??roomLabel(id);
+  const update=(id:string,value:RoomLabel)=>{
+    try {
+      localStorage.setItem("office-label-v1/"+id,JSON.stringify(value));
+      setLabels(new Map(labels).set(id,value));error(false);edit("");
+    } catch {error(true);}
+  };
+  const ordered=[...rooms].sort((a,b)=>Number(!!a.lastSeen)-Number(!!b.lastSeen) ||
+    Number(!!label(b.id).pinned)-Number(!!label(a.id).pinned) ||
+    (sort ? b.tps-a.tps : Number(b.local)-Number(a.local) || roomTitle(a,label(a.id)).localeCompare(roomTitle(b,label(b.id)))));
   const summaries = new Map(remoteTasks(rooms).map(d => [d.id,d.counts]));
   const select = (id:string) => { if (multiple && id !== roomId) switchDevice(id); close(); };
   const title = zh ? "设备" : "Devices";
@@ -116,7 +139,8 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
       }
     }}>
     <div className="device-panel-head">
-      <strong>{title}</strong>
+      <strong>{title} · {online.length}</strong>
+      {multiple && <button type="button" onClick={()=>order(!sort)}>{sort?(zh?"速度 ↓":"Speed ↓"):(zh?"名称 ↑":"Name ↑")}</button>}
       {multiple && onSplit && <button type="button" className="device-split" onClick={onSplit}>
         <DeviceIcon kind="split" />{zh ? "分屏查看" : "Split view"}
       </button>}
@@ -127,22 +151,44 @@ export function DeviceMenu({ rooms, roomId, switchDevice, zh, close, onSplit }: 
     <div className="device-list">
       {multiple && <button type="button" autoFocus={!roomId} aria-pressed={!roomId} onClick={() => select("")}>
         <DeviceIcon kind="group" />
-        <span>{zh ? "全部设备" : "All devices"}</span><span>{rooms.length}</span>
+        <span>{zh ? "全部设备" : "All devices"}</span><span>{online.length}</span>
         {!roomId && <DeviceIcon kind="check" />}
       </button>}
-      {rooms.map(d => {
+      {ordered.map(d => {
         const counts = summaries.get(d.id);
-        const selected = !multiple || roomId === d.id;
-        return <button type="button" key={d.id} autoFocus={selected} aria-pressed={selected} onClick={() => select(d.id)}>
-          <DeviceIcon kind="screen" />
-          <span className="device-name"><span title={d.name}>{d.name || d.id.slice(0,8)}</span>
-            {d.local && <em>{zh ? "本机" : "Local"}</em>}
-          </span>
-          <span className="device-rate">{d.estimated && "≈"}{formatTpsCompact(d.tps)} <span>tok/s</span></span>
-          {selected && <DeviceIcon kind="check" />}
-          {counts && <small>{taskText(counts,zh)}</small>}
-        </button>;
+        const selected = !d.lastSeen && (!multiple || roomId === d.id);
+        const v=label(d.id);
+        const tasks=counts ? counts.done+counts.errors+counts.waiting+counts.interrupted : null;
+        return <div className="room-tile" data-offline={!!d.lastSeen} key={d.id}>
+          <button type="button" className="room-open" autoFocus={selected} aria-pressed={selected} disabled={!!d.lastSeen} onClick={() => select(d.id)}>
+            <DeviceIcon kind="screen" />
+            <RoomPreview id={!multiple && d.local ? "" : d.id}/>
+            <span className="device-name"><span title={d.name}>{roomTitle(d,v)}</span>
+              {d.local && <em>{zh ? "本机" : "Local"}</em>}
+            </span>
+            <span className="device-rate">{d.lastSeen?(zh?"离线":"Offline"):<>{d.estimated && "≈"}{formatTpsCompact(d.tps)} <span>tok/s</span></>}</span>
+            <small className="room-info">{d.lastSeen?new Date(d.lastSeen).toLocaleString():<>
+              <i/> {zh?"在线":"Online"}{v.room && " · "+(v.device||d.name)}
+              {d.sessions!=null && " · "+d.sessions+(zh?" 会话":" sessions")}
+              {tasks!=null && " · "+tasks+(zh?" 个任务":" tasks")}
+            </>}</small>
+            {counts && <small data-warn={!!(counts.waiting||counts.errors)}>{taskText(counts,zh)}</small>}
+          </button>
+          <div className="room-tools">
+            <button type="button" title={zh?"置顶":"Pin"} data-pin={!!v.pinned} onClick={()=>update(d.id,{...v,pinned:!v.pinned})}>{v.pinned?"★":"☆"}</button>
+            <button type="button" title={zh?"编辑本机显示名称":"Edit local names"} onClick={()=>edit(editing===d.id?"":d.id)}>✎</button>
+          </div>
+          {editing===d.id && <form onSubmit={e=>{
+            e.preventDefault(); const data=new FormData(e.currentTarget);
+            update(d.id,{...v,device:String(data.get("device")).trim(),room:String(data.get("room")).trim()});
+          }}>
+            <input name="device" maxLength={28} placeholder={zh?"设备别名":"Device alias"} defaultValue={v.device}/>
+            <input name="room" maxLength={28} placeholder={zh?"房间名称":"Room name"} defaultValue={v.room}/>
+            <button type="submit">{zh?"保存":"Save"}</button>
+          </form>}
+        </div>;
       })}
+      {failed && <p role="alert">{zh?"本机保存失败":"Local save failed"}</p>}
     </div>
     <p>{summaries.size ? (zh ? "远端任务 · 近 5 分钟" : "Remote tasks · Last 5 min")
       : (!multiple && rooms[0]?.local) ? (zh ? "当前仅本机，接入其他设备后可分屏" : "Local only. Connect another device for split view.")

@@ -318,7 +318,7 @@ export function Office({
           aria-expanded={menu === "devices"} onClick={() => {
             showDirectory(false);
             setMenu(menu === "devices" ? null : "devices");
-          }}>{zh ? "设备" : "Devices"} {rooms.length} {menu === "devices" ? "▴" : "▾"}</button>}
+          }}>{zh ? "设备" : "Devices"} {rooms.filter(d=>!d.lastSeen).length} {menu === "devices" ? "▴" : "▾"}</button>}
         <button
           className="switch-desks"
           title={zh ? "切换布局" : "Layout"}

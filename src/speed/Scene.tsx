@@ -1,3 +1,4 @@
+import { useRoomHistory } from "./roomDirectory";
 import "./scene.css";
 import type { usePulse } from "./usePulse";
 import { useEffect, useState } from "react";
@@ -43,6 +44,7 @@ export function Scene({
   const [device, switchDevice] = useState("");
   const [split, setSplit] = useState(false);
   const rooms = mode === "office" ? (s?.network?.devices.filter((d) => d.included && d.models) ?? []) : [];
+  const offline = useRoomHistory(mode==="office" ? s?.network : null, s?.ts??0);
   const room = rooms.find((d) => d.id === device);
   const divided = split && rooms.length > 1;
   useEffect(() => { if (rooms.length < 2) setSplit(false); }, [rooms.length]);
@@ -128,7 +130,7 @@ export function Scene({
         select={id => { setSplit(false); switchDevice(id); }} /> : mode === "office" && (
         <Office
           key={previewing ? "sample-" + sample : "live-" + (room?.id ?? "")}
-          rooms={previewing ? [] : rooms}
+          rooms={previewing ? [] : [...rooms,...offline]}
           roomId={room?.id ?? ""}
           switchDevice={switchDevice}
           onSplit={() => { switchDevice(""); setSplit(true); }}

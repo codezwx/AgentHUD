@@ -1714,6 +1714,20 @@ pub async fn get_speed_hud_snapshot() -> Result<SpeedHudSnapshot, String> {
         .await.map_err(|e| format!("速度快照任务失败: {e}"))
 }
 
+#[test]
+#[ignore = "local HUD totals only, no publishing or account/model identifiers"]
+fn local_room_counts() {
+    let s = local_snapshot();
+    assert!(s.total_tps.is_finite() && s.total_tps >= 0.);
+    let models: Vec<_> = s.models.iter().map(|m| serde_json::json!({
+        "source": match m.source.as_str() { "codex" => "codex", "claude" => "claude", "opencode" => "opencode", _ => "other" },
+        "modelId":"local", "streams":m.streams, "tps":m.tps, "estimated":m.estimated,
+    })).collect();
+    println!("ROOM_LIVE {}", serde_json::json!({
+        "sessions":s.active_sessions, "streams":s.active_streams, "tps":s.total_tps, "estimated":s.estimated, "models":models
+    }));
+}
+
 // The collector is serialized so the publisher and the overlay share one
 // local frame. Remote frames are never placed in this cache.
 fn local_snapshot() -> SpeedHudSnapshot {

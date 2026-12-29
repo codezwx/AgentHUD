@@ -47,8 +47,20 @@ await withDesktopModule("/src/speed/RoomLife.tsx", ({ DeviceMenu, RoomMenu }) =>
   assert.match(single,/本机/);
   assert.match(single,/81 /);
   assert.doesNotMatch(single,/全部设备|分屏查看|等待 1/);
+  assert.match(single,/room-preview/);
+  assert.match(single,/置顶/);
+  assert.match(single,/编辑本机显示名称/);
   const decor = renderToStaticMarkup(createElement(RoomMenu,{decor:{}, zh:true, changeDecor(){}, close(){}}));
   assert.doesNotMatch(decor, /设备房间|远端任务/);
+});
+await withDesktopModule("/src/speed/roomDirectory.ts", ({ recentRooms,roomTitle })=>{
+  const rows=recentRooms({status:"ws",devices:[{...peer,models:[],tps:3}]},[],10000);
+  assert.equal(rows[0].lastSeen,10000);
+  assert.equal(rows[0].taskCounts,undefined);
+  assert.equal(roomTitle(peer,{room:"Studio",device:"123"}),"Studio");
+  assert.equal(recentRooms({status:"ws",devices:[{...peer,included:false}]},rows,11000).length,0);
+  assert.equal(recentRooms({status:"disabled",devices:[]},rows,11000).length,0);
+  assert.equal(recentRooms({status:"ws",devices:[]},rows,11000).length,1);
 });
 await withDesktopModule("/src/speed/Office.tsx", ({ Office }) => {
   const worker = { id:"codex-gpt", vendor:{packId:"gpt",en:"GPT"}, source:"codex",

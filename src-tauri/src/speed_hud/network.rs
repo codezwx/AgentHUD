@@ -308,6 +308,8 @@ struct RoomModel {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Device {
+    sessions: usize,
+    streams: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     task_counts: Option<Counts>,
     id: String,
@@ -484,6 +486,8 @@ fn combine(
     let mut add = |id: &str, name: &str, own: bool, frame: &Frame| {
         let included = included(id);
         network.devices.push(Device {
+            sessions: if included { frame.sessions } else { 0 },
+            streams: if included { frame.streams } else { 0 },
             task_counts: frame.task_counts.filter(|c| cfg.live_tasks && cfg.live_sync && included && !own && c.valid()),
             id: id.into(),
             name: name.into(),
